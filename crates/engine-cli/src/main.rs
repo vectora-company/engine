@@ -9,7 +9,7 @@ use std::{
 };
 
 use indicatif::{ProgressBar, ProgressStyle};
-use rustyline::{DefaultEditor, error::ReadlineError};
+use rustyline::{Config as ReadlineConfig, DefaultEditor, error::ReadlineError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use termimad::print_text;
@@ -21,6 +21,9 @@ use vectora_engine::chat::{
 };
 
 const TOOL_NAME: &str = "calculator";
+const CHAT_API_KEY_ENV: &str = "ENGINE_API_KEY";
+const CHAT_API_KEY_PROMPT: &str =
+    "API key (visible; leave empty to set ENGINE_API_KEY in your shell)";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -537,11 +540,13 @@ fn ask(editor: &mut DefaultEditor, label: &str, default: &str) -> Result<String,
     })
 }
 
+fn setup_editor_config() -> ReadlineConfig {
+    ReadlineConfig::builder().auto_add_history(false).build()
+}
+
 fn setup_wizard(path: &Path) -> Result<Config, Box<dyn Error>> {
-    println!(
-        "Engine CLI setup — secrets are captured without echo and stored separately with user-only permissions."
-    );
-    let mut editor = DefaultEditor::new()?;
+    println!("Engine CLI setup — secrets are stored separately with user-only permissions.");
+    let mut editor = DefaultEditor::with_config(setup_editor_config())?;
     println!(
         "\nChat provider:\n  1) llama.cpp / Laya GGUF\n  2) Ollama\n  3) OpenAI Chat Completions\n  4) OpenAI Responses\n  5) OpenRouter\n  6) Anthropic\n  7) Google Gemini\n  8) Cohere\n  9) OpenAI-compatible endpoint (9router, OmniRouter, or custom gateway)"
     );
@@ -617,20 +622,13 @@ fn setup_wizard(path: &Path) -> Result<Config, Box<dyn Error>> {
     let mut secrets = BTreeMap::new();
     secrets.extend(read_secrets(&secrets_path(path))?);
     let api_key_env = if needs_key {
-        let env_name = ask(
-            &mut editor,
-            "API key environment variable",
-            "ENGINE_API_KEY",
-        )?;
-        if env::var_os(&env_name).is_none() {
-            let secret = rpassword::prompt_password(format!(
-                "Value for {env_name} (leave empty to set it in your shell): "
-            ))?;
+        if env::var_os(CHAT_API_KEY_ENV).is_none() {
+            let secret = ask(&mut editor, CHAT_API_KEY_PROMPT, "")?;
             if !secret.is_empty() {
-                secrets.insert(env_name.clone(), secret);
+                secrets.insert(CHAT_API_KEY_ENV.to_owned(), secret);
             }
         }
-        Some(env_name)
+        Some(CHAT_API_KEY_ENV.to_owned())
     } else {
         None
     };
@@ -913,6 +911,27 @@ mod tests {
         assert_eq!(value["decision"]["backend"], "laya_server");
         assert_eq!(value["chat"]["api_key_env"], Value::Null);
         assert!(value.get("api_key").is_none());
+    }
+
+    #[test]
+    fn gateway_api_key_uses_a_generic_internal_environment_name() {
+        let config = ChatConfig {
+            backend: ChatBackend::OpenAiCompatible,
+            profile: Some(ChatProfile::Custom),
+            base_url: "http://localhost:20128/v1".into(),
+            model: "auto".into(),
+            api_key_env: Some(CHAT_API_KEY_ENV.to_owned()),
+        };
+        let serialized = serde_json::to_value(config).unwrap();
+        assert_eq!(serialized["api_key_env"], "ENGINE_API_KEY");
+        assert!(serialized.get("api_key").is_none());
+    }
+
+    #[test]
+    fn gateway_api_key_prompt_is_visible_and_not_added_to_editor_history() {
+        assert!(CHAT_API_KEY_PROMPT.contains("visible"));
+        assert!(!CHAT_API_KEY_PROMPT.contains("hidden"));
+        assert!(!setup_editor_config().auto_add_history());
     }
 
     #[test]
