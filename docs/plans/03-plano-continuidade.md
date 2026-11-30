@@ -85,6 +85,18 @@ trabalho independente.
 
 ## Estado verificado
 
+**Snapshot documental de 30/11/2026:** conferido contra `main` em
+`e61e180` (PRs até #168 integrados; #169 permanece aberto). A Engine já tem
+capabilities funcionais no núcleo Rust e superfícies Python/TypeScript,
+incluindo providers e fallback de chat, embeddings/rerank, lifecycle e loop de
+runs, policy e verificação, ledger/eventos duráveis, stores SQLite, projeções
+PostgreSQL, vetores, KV/filas/pub-sub, graph storage e operações selecionadas de
+mídia. O estado varia por capability e por serviço; vários recursos seguem
+experimentais ou parciais, a migração incremental para o Vectora App, a publicação formal dos pacotes e
+a release 1.0 continuam em andamento. Veja a [matriz de conformidade](../analyses/02-matriz-conformidade-capabilities.md)
+para limites e gaps. Este snapshot não substitui a revalidação do código e dos
+testes em revisões futuras.
+
 | Capability                                                                                        | Estado                                                                                                                                                                                                                                                                                                                                                               | Evidência                                                                                                             |
 | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Chat OpenAI-compatible, OpenAI Responses, Anthropic, Gemini, Cohere, Ollama, OpenRouter, fallback | Implementada (experimental), bindings Python e TypeScript                                                                                                                                                                                                                                                                                                            | `chat/openai_compatible.rs`, `chat/native_providers.rs`, `chat/fallback.rs`; fixtures e bindings                      |
@@ -93,7 +105,7 @@ trabalho independente.
 | Stores SQLite de lifecycle, loop e policy                                                         | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/sqlite_run.rs`, `sqlite_loop.rs`, `sqlite_policy.rs`                                                         |
 | Ledger SQLite: idempotência, conflito de versão, multiprocesso, restart                           | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/sqlite.rs` (`multiprocess_child_writer`, `concurrent_appends_with_same_expected_version_commit_exactly_one`) |
 | Backup/restore SQLite online e offline coordenado                                                 | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/sqlite/backup.rs` (`backup_online`, `backup_offline`, `verify_backup`, `restore`)                            |
-| Projeção PostgreSQL com SQLite como autoridade                                                    | Parcial: projeção, rebuild/verificação, concorrência entre processos, bootstrap versionado e retenção durante outage estão verificadas contra PostgreSQL real. Ensaio do restore operacional ainda pendente; backup PostgreSQL é gerenciado pelo operador (`pg_dump` ou equivalente).                                                                                | `storage/resilient_ledger.rs`, `storage/sqlite*.rs`, `storage/postgres.rs`; testes multiprocesso e migration real     |
+| Projeção PostgreSQL com SQLite como autoridade                                                    | Parcial: projeção, rebuild/verificação, concorrência entre processos, migration inicial versionada e retenção durante outage estão verificadas contra PostgreSQL real. Ensaio do restore operacional ainda pendente; backup PostgreSQL é gerenciado pelo operador (`pg_dump` ou equivalente).                                                                        | `storage/resilient_ledger.rs`, `storage/sqlite*.rs`, `storage/postgres.rs`; testes multiprocesso e migration real     |
 | Vetorial: cosseno, dimensões 1–65536, filtro de metadados, coleção ausente e dimensão divergente  | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/vector.rs`; filtros equivalentes antes do top-k em LanceDB/Qdrant, contrato 3                                |
 | KV: TTL nativo no NATS (2.11+), CAS por revisão, incremento, prefixo, watch                       | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/messaging.rs` (`allow_message_ttl`, `compare_and_set`, `increment`, `list_keys`, `watch`)                    |
 | Filas: retenção finita (100000), 5 tentativas, DLQ consumível                                     | Implementada                                                                                                                                                                                                                                                                                                                                                         | `storage/messaging.rs` (`max_messages`, `max_attempts`, `receive_dead_letter`)                                        |
@@ -230,21 +242,21 @@ As fases 0 a 6 são a trilha da release 1.0; as fases 7 a 12 completam a visão.
 O GH Bot exercita cada capability assim que ela existe, em stack própria no
 repositório dele; consumo real valida o contrato e não espera release npm.
 
-| Fase                                          | Pilares       | Horizonte      | Depende de | Estado       |
-| --------------------------------------------- | ------------- | -------------- | ---------- | ------------ |
-| 0 Correções imediatas e dívida de verificação | todos         | H0 agora       | n/a        | parcial      |
-| 1 Mídia e providers                           | P1, P7        | H0             | 0          | parcial      |
-| 2 Storage: base equivalente                   | P5            | H0             | 0          | parcial      |
-| 3 Eventos, conversas e replay                 | P4            | H0 (ativa)     | 0, 2       | parcial      |
-| 4 Runtime agêntico, tools e isolamento        | P2, P3        | H1 release 1.0 | 3          | não iniciado |
-| 5 Memória, contexto e RAG                     | P6            | H1             | 2, 3       | não iniciado |
-| 6 Observabilidade, avaliação e release        | P10, P11, P13 | H1             | 1 a 5      | não iniciado |
-| 7 Orquestração e trabalho durável             | P9            | H2             | 3, 4       | não iniciado |
-| 8 Extensibilidade                             | P8            | H2             | 4          | não iniciado |
-| 9 Escala e operação multi-réplica             | P5, P15       | H2             | 2, 7       | não iniciado |
-| 10 Absorção do Vectora App                    | P2 a P9       | H2             | 4 a 8      | não iniciado |
-| 11 Ecossistema                                | P1, P13       | H3 longo prazo | 6          | não iniciado |
-| 12 Governança e longo prazo                   | P12, P16      | contínuo       | todas      | parcial      |
+| Fase                                          | Pilares       | Horizonte      | Depende de | Estado                                                                                                 |
+| --------------------------------------------- | ------------- | -------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
+| 0 Correções imediatas e dívida de verificação | todos         | H0 agora       | n/a        | parcial                                                                                                |
+| 1 Mídia e providers                           | P1, P7        | H0             | 0          | parcial                                                                                                |
+| 2 Storage: base equivalente                   | P5            | H0             | 0          | parcial                                                                                                |
+| 3 Eventos, conversas e replay                 | P4            | H0 (ativa)     | 0, 2       | parcial                                                                                                |
+| 4 Runtime agêntico, tools e isolamento        | P2, P3        | H1 release 1.0 | 3          | parcial: lifecycle, loop, policy e verificação existem; execução de tools, sandbox e subagentes faltam |
+| 5 Memória, contexto e RAG                     | P6            | H1             | 2, 3       | parcial: embeddings, rerank e vector store existem; memória/context planner/RAG integrado faltam       |
+| 6 Observabilidade, avaliação e release        | P10, P11, P13 | H1             | 1 a 5      | parcial: fixtures, replay e CLI existem; observabilidade, avaliação e publicação completas faltam      |
+| 7 Orquestração e trabalho durável             | P9            | H2             | 3, 4       | parcial: filas duráveis existem; scheduler, DAG, jobs e leases faltam                                  |
+| 8 Extensibilidade                             | P8            | H2             | 4          | não iniciado                                                                                           |
+| 9 Escala e operação multi-réplica             | P5, P15       | H2             | 2, 7       | parcial: projeção PostgreSQL e testes multiprocesso existem; operação HA e locking distribuído faltam  |
+| 10 Absorção do Vectora App                    | P2 a P9       | H2             | 4 a 8      | não iniciado                                                                                           |
+| 11 Ecossistema                                | P1, P13       | H3 longo prazo | 6          | não iniciado                                                                                           |
+| 12 Governança e longo prazo                   | P12, P16      | contínuo       | todas      | parcial                                                                                                |
 
 ## Backlog por fases
 
@@ -338,7 +350,7 @@ Origem: [plano de storage](04-plano-storage-ledger.md) e
 7. **Projeção PostgreSQL — parcial.** SQLite permanece autoridade local; a
    outbox e o rebuild idempotente projetam eventos, checkpoints, reservations e
    admissions. Verificação contra divergência, outage isolado, concorrência de
-   projetores em processos independentes e bootstrap da migration versionada têm
+   projetores em processos independentes e migration inicial versionada têm
    cobertura real. O rollback restaura backup gerenciado (`pg_dump`) e faz
    verify/rebuild da projeção
    pelo SQLite. Evidências e limites service-real ficam em
@@ -412,6 +424,10 @@ O contrato, o plano ordenado, checklist e análise da expansão estão em
 e [`docs/analyses/09-runtime-tools-vectora.md`](../analyses/09-runtime-tools-vectora.md).
 
 ### Fase 5 — memória, contexto e RAG
+
+**Estado:** parcial. Embeddings, rerank, ledger e stores vetoriais são
+primitivas implementadas; memória com proveniência, Context Planner, ingestão,
+recuperação lexical/híbrida e pipeline RAG integrado ainda faltam.
 
 Origem: spec 02 (fase S5 do plano de storage). Contratos de memória,
 documento, chunk e proveniência; Context Planner determinístico; compactação

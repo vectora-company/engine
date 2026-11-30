@@ -4,7 +4,7 @@
 
 Esta capability tenta uma lista ordenada e explícita de modelos quando uma
 chamada falha por motivos elegíveis. A implementação é compartilhada pelo
-crate Rust e pelas bindings Python e TypeScript/N-API do bootstrap.
+crate Rust e pelos bindings Python e TypeScript/N-API.
 
 ## Responsabilidades
 

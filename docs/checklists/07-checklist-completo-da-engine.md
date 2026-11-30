@@ -1,6 +1,6 @@
 # Checklist completo do estado da Engine
 
-**Auditoria documental e de código:** 17 de novembro de 2026, checkout da área de trabalho. O inventário cobre 64 Markdown em `docs/`, documentação de raiz, implementação e testes disponíveis. Issues abertas são consultadas no GitHub como fontes de requisitos, não como estrutura deste checklist. As issues abertas atuais são #2, #20 e #58; seus corpos foram comparados com os contratos/código e há requisitos desatualizados em #58. Este estado descreve o checkout auditado, que pode conter capacidades ainda não integradas à branch principal.
+**Estado documental atualizado:** 30 de novembro de 2026, contra `main` em `e61e180` (PRs integrados até #168). O inventário cobre 67 Markdown em `docs/`, seis Markdown na raiz, implementação e testes disponíveis. As contagens e observações detalhadas abaixo foram auditadas em 17/11; onde houve mudança posterior conhecida, ela está registrada, e o plano ativo é a fonte do estado atual. Issues abertas são consultadas no GitHub como fontes de requisitos, não como estrutura deste checklist; #2, #20 e #58 permanecem abertas no estado consultado.
 
 O status não representa aprovação de release, adoção por produto, paridade total com SDKs/serviços ou garantia de produção. Propostas sem aprovação permanecem sugestões.
 
@@ -8,7 +8,7 @@ O status não representa aprovação de release, adoção por produto, paridade 
 
 | Símbolo | Status                        | Interpretação                                                                                                          |
 | ------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| ☑️      | Implementado                  | A capacidade está implementada no checkout auditado para o escopo descrito.                                            |
+| ☑️      | Implementado                  | A capacidade está implementada na revisão indicada para o escopo descrito.                                             |
 | 🟨      | Parcialmente implementado     | Há uma parte funcional, mas faltam operações, paridade ou critérios declarados.                                        |
 | 🔍      | Implementado; precisa revisão | O código existe, porém documentação contraditória, integração real, cobertura ou limites impedem fechar a verificação. |
 | ☐       | Não implementado              | Não há implementação identificada no checkout, ou a proposta ainda não foi aprovada.                                   |
@@ -169,7 +169,7 @@ O status não representa aprovação de release, adoção por produto, paridade 
 
 ## 7. Inventário documental analisado
 
-Foram inventariados os 64 Markdown sob `docs/` e os seis Markdown da raiz;
+Foram inventariados os 67 Markdown sob `docs/` e os seis Markdown da raiz;
 estrutura, links, estados e critérios foram confrontados com o checkout e os
 testes pertinentes. Títulos, corpos e estados das três issues abertas também
 foram comparados com código e specs. Esta auditoria documental continua em
@@ -177,27 +177,29 @@ andamento para os documentos históricos remanescentes. Inventário atual por
 grupo:
 
 - **Índices/arquitetura (2):** `docs/README.md`, `docs/architecture.md`.
-- **Specs (21):** `docs/specs/README.md` e os contratos 01–20.
-- **Planos (9):** `docs/plans/00-prompt-loop-goal.md` até `docs/plans/08-plano-engine-cli.md`.
-- **Checklists (9):** `docs/checklists/00-checklist-de-implementacao.md` até `docs/checklists/08-engine-cli.md`.
-- **Análises (9):** `docs/analyses/00-analise-e-referencias-de-desenvolvimento.md` até `docs/analyses/08-auditoria-engine-cli.md`.
-- **Auditorias (1):** `docs/audits/01-fotografia-historica-do-bootstrap.md` (fotografia histórica do bootstrap).
+- **Specs (22):** `docs/specs/README.md` e os contratos 01–21.
+- **Planos (11):** `docs/plans/00-prompt-loop-goal.md` até `docs/plans/09-plano-runtime-tools-identidade-e-isolamento.md`, mais o plano de conversation events.
+- **Checklists (11):** `docs/checklists/00-checklist-de-implementacao.md` até `docs/checklists/09-runtime-tools-identidade-e-isolamento.md`, mais o checklist de conversation events.
+- **Análises (11):** `docs/analyses/00-analise-e-referencias-de-desenvolvimento.md` até `docs/analyses/09-runtime-tools-vectora.md`, mais a análise de conversation events.
+- **Auditorias (1):** `docs/audits/01-fotografia-historica-do-estagio-inicial.md` (fotografia histórica do estágio inicial; não representa o estado atual).
 - **Goal loop (5):** `docs/goal-loop/README.md`, `docs/goal-loop/01-plano-operacional.md` até `docs/goal-loop/04-criterios-de-encerramento.md`.
 - **Templates (4):** `docs/templates/README.md` e `docs/templates/00-plano-de-capability.md` até `docs/templates/02-checklist-de-etapa.md`.
 - **Raiz (6):** `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`.
 
 ## 8. Estado da revisão documental
 
-Esta revisão organiza o estado por capability, consumidor, contrato e evidência. Os registros de entrega permanecem no histórico do GitHub e não definem a hierarquia da documentação. Foram atualizados nesta etapa:
+Esta revisão organiza o estado por capability, consumidor, contrato e evidência. Os registros de entrega permanecem no histórico do GitHub e não definem a hierarquia da documentação. Foram atualizados nesta etapa (30/11/2026):
 
 - ☑️ `docs/plans/01-plano-portabilidade-llm-rust.md` e `docs/plans/02-plano-loop-agentico.md`: fases e estado organizados por capability.
-- ☑️ `docs/plans/03-plano-continuidade.md`: status de providers, filtros vetoriais, mídia e FalkorDB reconciliado com o checkout.
+- ☑️ `docs/plans/03-plano-continuidade.md`: snapshot atual de `main` e estado das capabilities funcionais versus gaps, com a Engine descrita como desenvolvimento ativo e maturidade por capability.
 - 🔍 `docs/plans/04-plano-storage-ledger.md`, `docs/checklists/00-checklist-de-implementacao.md`, `docs/checklists/03-auditoria-storage-s0-s5.md`, `docs/analyses/02-matriz-conformidade-capabilities.md` e `docs/analyses/05-auditoria-storage-s0-s5.md`: capacidades recentes estão refletidas; permanecem gaps reais de SQL, shutdown de filas e reconexão pub/sub, além de ANN/quantização/busca híbrida.
 - ☑️ Plano/spec/checklist/análise de providers e modalidades foram reestruturados por protocolo e operação; gaps de serviço real e modalidades ausentes estão explícitos.
 - ☑️ Plano/spec/checklist/análise de FalkorDB foram reestruturados por contrato, com configuração de teste e limitação de cancelamento remoto.
 - ☑️ Checklist/spec de mídia agora refletem requests persistíveis/efêmeros, partes de tools e adapter Responses; catálogo e limites de duração/resolução seguem pendentes.
-- 🔍 Revisar os registros históricos em `docs/checklists/01-cliente-openai-compatible.md`, `docs/checklists/02-matriz-conformidade-capabilities.md`, `docs/analyses/01-auditoria-cliente-openai-compatible.md`, `docs/analyses/03-analise-cruzada-akita-engine-vectora-gh-bot.md`, `docs/analyses/04-sabatina-engine-ecossistema.md` e `docs/audits/01-fotografia-historica-do-bootstrap.md`; preservar datas e bases auditadas e deixar explícito quando não descrevem o estado atual.
-- ☑️ Validar os links relativos do inventário de 64 Markdown, incluindo os nomes de documentos reorganizados.
+- ☑️ Preservar como históricos e datados os registros em `docs/checklists/01-cliente-openai-compatible.md`, `docs/checklists/02-matriz-conformidade-capabilities.md`, `docs/analyses/01-auditoria-cliente-openai-compatible.md`, `docs/analyses/03-analise-cruzada-akita-engine-vectora-gh-bot.md`, `docs/analyses/04-sabatina-engine-ecossistema.md` e `docs/audits/01-fotografia-historica-do-estagio-inicial.md`; as datas e bases auditadas foram preservadas e cada documento indica seus limites temporais.
+- ☑️ Reclassificar a fotografia de 09/11 como registro do estágio inicial; preservar seus fatos e explicitar que não representa o estado atual.
+- ☑️ Atualizar referências de status nos Markdown para refletir desenvolvimento ativo e maturidade por capability.
+- ☑️ Validar os links relativos do inventário de 67 Markdown, incluindo o nome atualizado da auditoria histórica.
 
 ## 9. Prioridades abertas derivadas do inventário
 

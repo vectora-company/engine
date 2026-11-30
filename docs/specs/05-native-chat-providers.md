@@ -4,8 +4,7 @@
 
 Este documento registra a primeira fatia de adapters nativos Anthropic Messages
 Google Gemini e Cohere Chat v2. As implementações vivem no núcleo Rust; Python e TypeScript
-encaminham a mesma requisição e os mesmos eventos pelos bindings já incluídos
-no bootstrap.
+encaminham a mesma requisição e os mesmos eventos pelos bindings já disponíveis no repositório.
 
 ## Responsabilidades
 

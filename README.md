@@ -2,30 +2,33 @@
 
 ![Engine](assets/branding/engine-banner.png)
 
-Núcleo em Rust para capacidades reutilizáveis de execução de agentes nos
-produtos Vectora. O repositório está em bootstrap: contratos, limites e
-maturidade das APIs ainda estão sendo definidos, portanto esta crate ainda não
-é um destino estável de integração. A meta declarada para a primeira release é
-uma entrega ampla e completa, não um MVP; o escopo e os gates estão sendo
-consolidados no [plano ativo](docs/plans/03-plano-continuidade.md).
+Runtime agêntico reutilizável em Rust para os produtos Vectora. O núcleo e os
+bindings Python e TypeScript já implementam capacidades funcionais em chat,
+providers, harness, policy, conversas e eventos, mídia e storage. O projeto está
+em desenvolvimento ativo: algumas capacidades estão implementadas, outras são
+experimentais e outras seguem no roadmap. A meta da versão 1.0 é uma entrega
+ampla e completa, não um MVP. O estado de cada capacidade, seus limites e seus
+gates estão no [plano ativo](docs/plans/03-plano-continuidade.md).
 
 Documentação pública: [docs.vectora.company/engine](https://docs.vectora.company/engine/).
 
 O desenvolvimento é incremental e guiado por contratos. Cada capacidade deve
 ter comportamento de referência, casos de conformidade entre implementações,
 medições reproduzíveis e um caminho de rollback antes de substituir qualquer
-comportamento existente. Rust é a implementação canônica. A engine será
-distribuída como crate Rust, pacote Python no PyPI e pacote TypeScript no npm.
-Os bindings Python e TypeScript encaminham chamadas ao mesmo núcleo Rust; não
-mantêm motores nem regras de execução duplicados.
+comportamento existente. Rust é a implementação canônica. Os pacotes Rust,
+Python e TypeScript são superfícies para consumidores; disponibilidade,
+versionamento e maturidade de publicação são específicos de cada pacote e não
+devem ser inferidos da existência de um binding. Os bindings encaminham
+chamadas ao mesmo núcleo Rust; não mantêm motores nem regras de execução
+duplicados.
 
 ## Produtos consumidores
 
-| Consumidor      | Pacote                        | Uso                                               |
-| --------------- | ----------------------------- | ------------------------------------------------- |
-| Vectora Backend | Python no PyPI                | O backend Python delega chamadas ao runtime Rust. |
-| Vectora GH Bot  | TypeScript/Node no npm        | O bot TypeScript delega chamadas ao runtime Rust. |
-| Aplicações Rust | `vectora-engine` no crates.io | Integração direta com a API Rust canônica.        |
+| Consumidor      | Pacote                  | Uso                                               |
+| --------------- | ----------------------- | ------------------------------------------------- |
+| Vectora Backend | Binding Python          | O backend pode consumir o runtime Rust pelo PyO3. |
+| Vectora GH Bot  | Binding TypeScript/Node | O bot pode consumir o runtime Rust pelo N-API.    |
+| Aplicações Rust | Crate `vectora-engine`  | Integração pela API Rust canônica.                |
 
 As bindings traduzem tipos, eventos, erros e cancelamento conforme contratos
 compartilhados e testes de conformidade. Publicar três pacotes não significa
@@ -33,11 +36,12 @@ manter três implementações.
 
 ## Escopo
 
-As capacidades candidatas incluem loop de agente, provedores e streaming,
-ferramentas e políticas de execução, aprovação humana, limites de uso,
-checkpoints, cancelamento, interfaces de memória e recuperação, cliente MCP e
-observabilidade estruturada. A ordem e os contratos são definidos pela
-especificação de arquitetura, não por uma promessa de paridade ou desempenho.
+O código atual inclui providers e streaming, fallback, embeddings e rerank,
+partes do harness e do loop modelo/tool, policy e aprovação, ledger e eventos
+duráveis, stores e adapters de storage, mídia e uma CLI. O plano distingue o que
+está implementado do que está parcial, experimental ou ainda planejado; código
+existente não prova por si só paridade entre bindings, prontidão de produção,
+distribuição publicada ou ganho de desempenho.
 
 Autenticação, contas, cobrança, workspaces, UI, workbenches, onboarding e
 distribuição continuam sendo responsabilidades dos produtos consumidores. A
@@ -101,10 +105,10 @@ checks Rust em Linux, macOS e Windows.
 - `docs/`: decisões de arquitetura e contratos específicos da engine.
 - `.github/workflows/`: CI Rust multiplataforma e tooling do repositório.
 
-O backend atual do Vectora continua sendo a referência de comportamento
-enquanto as capacidades são avaliadas. Não use este repositório como autorização
-para uma reescrita ampla ou para remover o backend existente antes de demonstrar
-conformidade, operação sustentada e rollback.
+O backend atual do Vectora continua sendo a referência de comportamento para a
+migração incremental de cada capability. Não use este repositório como
+autorização para uma reescrita ampla ou para remover o backend existente antes
+de demonstrar conformidade, operação sustentada e rollback.
 
 ## Licença e governança
 

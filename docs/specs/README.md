@@ -6,13 +6,12 @@ Uma engine compartilhada permite que um assistente de engenharia, um bot de GitH
 
 ## Implementação e distribuição
 
-Rust é a única implementação da engine e define a API canônica. A distribuição
-prevista tem três entradas: crate Rust no crates.io; binding Python no PyPI,
-usado pelo backend Python do Vectora; e binding TypeScript/Node no npm, usado
-pelo Vectora GH Bot. PyPI e npm não terão implementações paralelas: os bindings
-encaminham chamadas ao mesmo núcleo Rust e compartilham schemas, semântica de
-erros, cancelamento e testes de conformidade. Cada binding só expõe capacidades
-suportadas pelo contrato Rust versionado.
+Rust é a implementação canônica da Engine; os bindings Python e TypeScript/Node
+encaminham operações para o mesmo núcleo. As superfícies Rust, Python e
+TypeScript já têm código funcional e testes de conformidade para capacidades
+selecionadas. Publicação, versionamento e suporte de cada pacote são milestones
+separados e devem ser confirmados nas releases atuais. Cada binding só expõe
+capacidades suportadas pelo contrato Rust versionado.
 
 | Documento da engine                                                                           | Referência local                                                                                                                                 | Capacidades reutilizáveis                                                                                                                                                    |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -28,7 +27,7 @@ suportadas pelo contrato Rust versionado.
 | [19 — Storage de grafos FalkorDB](19-storage-de-grafos-falkordb.md)                           | [`docs/plans/07-plano-storage-grafos-falkordb.md`](../plans/07-plano-storage-grafos-falkordb.md) e análise da Engine                             | Contrato portátil de property graph e extensão Cypher parametrizada; timeouts/limites propagados aos bindings e TLS Rustls. Cancelamento remoto não é garantido pelo client. |
 | [07 — Embeddings e rerank](07-embeddings-rerank.md)                                           | Backend Python consumidor (`backend/llm/*/embeddings.py`, `*/*rerank.py`)                                                                        | Embeddings, rerank, ordenação, dimensões, scores e fallback explícito por quota.                                                                                             |
 | [08 — Ciclo de vida de execução](08-run-lifecycle.md)                                         | `issues/01-loop-agentico-e-harness.md`                                                                                                           | Identidade versionada da execução e máquina de estados experimental, exposta em Rust, Python e TypeScript.                                                                   |
-| [09 — Montagem de turno](09-turn-assembly.md)                                                 | Backend consumidor (`backend/engine/conversation_loop.py`)                                                                                       | Acumulação Rust de eventos streaming em resposta canônica, com os mesmos bindings do bootstrap.                                                                              |
+| [09 — Montagem de turno](09-turn-assembly.md)                                                 | Backend consumidor (`backend/engine/conversation_loop.py`)                                                                                       | Acumulação Rust de eventos streaming em resposta canônica, pelos bindings Python e TypeScript que encaminham ao núcleo Rust.                                                 |
 | [10 — Contratos de tools e dispatch](10-tool-contracts-e-dispatch.md)                         | `issues/01-loop-agentico-e-harness.md` e `vectora/backend/tools/registry.py`                                                                     | Schemas validados, capabilities default-deny, decisões de invocação e modo de execução do lote.                                                                              |
 | [11 — Rodadas de modelo e resultados de tools](11-model-tool-loop.md)                         | `issues/01-loop-agentico-e-harness.md` e `vectora/backend/engine/conversation_loop.py`                                                           | Coordenação versionada entre respostas do modelo, adapters consumidores e resultados.                                                                                        |
 | [12 — Política e aprovação de tools](12-policy-and-approval.md)                               | `issues/01-loop-agentico-e-harness.md` e `vectora/backend/engine/guardrails.py`, `hitl.py`, `services/policy_compiler.py`                        | Snapshot genérico por run, decisões default-deny e aprovação vinculada à chamada e à policy.                                                                                 |
