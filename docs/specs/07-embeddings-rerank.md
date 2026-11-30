@@ -13,9 +13,9 @@ indexação.
 - O consumidor fornece modelo, endpoint, credenciais, headers, timeout,
   documentos e opções por chamada. A engine não lê settings, `.env`, catálogos
   ou banco de dados e não descobre credenciais.
-- Crate Rust, PyPI/Python e npm/TypeScript chamam a mesma implementação Rust.
-  Os bindings são parte do bootstrap e recebem a nova capacidade sem manter
-  transporte ou parsing duplicado.
+- As APIs Rust, Python e TypeScript chamam a mesma implementação Rust.
+  Os bindings Python e TypeScript encaminham essa capacidade ao núcleo Rust, sem
+  manter transporte ou parsing duplicado.
 - A engine calcula vetores e scores; não grava no LanceDB/Qdrant, não altera
   índices, não conhece coleções e não decide se deve reindexar.
 - O Vectora verifica a compatibilidade da dimensão com o índice persistido. A
@@ -86,7 +86,7 @@ Fixtures locais devem cobrir os formatos e erros de cada protocolo, lote e
 ordem, índice embaralhado, quantidade/dimensão divergente, top-k, score,
 resposta vazia, fallback por quota, erros que não ativam fallback e ausência
 de rede para entrada vazia. A API foi exposta pelas bindings Python e
-TypeScript que fazem parte do bootstrap; as fixtures de bindings exercitam os
+TypeScript disponíveis no repositório; as fixtures de bindings exercitam os
 protocolos sobre o mesmo núcleo Rust sem credenciais reais. A cobertura ainda
 é experimental e não equivale a conformidade completa de todos os erros e
 limites descritos acima.

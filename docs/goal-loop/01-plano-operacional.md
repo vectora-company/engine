@@ -60,7 +60,7 @@ e [`docs/analyses/conversation-events.md`](../analyses/conversation-events.md).
 
 ## Validação experimental pelo GH Bot
 
-O GH Bot é o ambiente controlado para exercitar a Engine durante o bootstrap,
+O GH Bot é o primeiro consumidor para exercitar as capacidades da Engine em
 não uma etapa de adoção posterior à distribuição. Quando a etapa ativa envolver
 uma capability consumível pelo Bot, teste o caminho integrado no checkout local
 e corrija lacunas na Engine e no Bot dentro da mesma stack. Use uma conta GitHub

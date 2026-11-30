@@ -1,9 +1,11 @@
 # Contribuindo com Vectora Engine
 
-Vectora Engine está em bootstrap. Mudanças de contrato precisam ser revisadas
-com a documentação de arquitetura e com os consumidores do contrato. Preserve
-a implementação atual do Vectora até a
-capability correspondente demonstrar conformidade e rollback.
+Vectora Engine está em desenvolvimento ativo, com capacidades funcionais já
+implementadas no núcleo Rust e nos bindings. A maturidade varia por capability;
+consulte o estado verificado em `docs/plans/03-plano-continuidade.md`. Mudanças
+de contrato precisam ser revisadas com a documentação de arquitetura e com os
+consumidores. Preserve a implementação atual do Vectora até a capability
+correspondente demonstrar conformidade e rollback.
 
 ## Preparar o ambiente
 

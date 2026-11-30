@@ -1,11 +1,12 @@
 # Instruções para agentes: Vectora Engine
 
-Este repositório é o núcleo Rust planejado para capacidades reutilizáveis de
-agentes. A spec de referência está em `../issues/08-contratos-backend-e-engine-rust.md`;
-as cópias de issues relevantes ficam em `../issues/`. O Vectora consumidor está
-no diretório irmão `../vectora/`. Consulte esses materiais antes de propor ou
-alterar contratos. Não use issues abertas no GitHub como substitutas dessas
-specs locais.
+Este repositório contém o runtime agêntico da Vectora, implementado
+canonicamente em Rust, com bindings Python e TypeScript. Capacidades de chat,
+storage, harness, policy, mídia, eventos e CLI já têm código e testes; o estado e
+a maturidade variam por capability. Consulte as specs, planos, checklists e
+análises em `docs/`, e confirme comportamento no código e nos testes antes de
+alterar contratos. O Vectora consumidor está no diretório irmão `../vectora/`.
+Issues abertas no GitHub não substituem as specs locais.
 
 ## Fonte de verdade
 

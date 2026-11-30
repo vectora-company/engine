@@ -1,4 +1,4 @@
-# Fotografia histórica do bootstrap da Engine
+# Fotografia histórica do estágio inicial da Engine
 
 > Registro histórico de 2026-11-09. Não descreve o estado atual. Para capacidades
 > e gaps atuais, consulte [`docs/plans/03-plano-continuidade.md`](../plans/03-plano-continuidade.md)
@@ -6,7 +6,7 @@
 
 **Base auditada:** `main` em `43a26552194d979f64d2fe12f1464f14f23f07a2`
 
-**Escopo:** bootstrap Rust, providers, contratos iniciais do harness e testes registrados naquele snapshot.
+**Escopo:** estágio inicial do núcleo Rust, providers, contratos iniciais do harness e testes registrados naquele snapshot.
 
 ## Núcleo e distribuição
 

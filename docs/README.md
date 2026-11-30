@@ -5,6 +5,14 @@ capability. `AGENTS.md` continua sendo a autoridade para as regras do repositór
 
 ## EPIC e capabilities
 
+**Estado do projeto:** a Engine está em desenvolvimento ativo, com capabilities
+funcionais implementadas em Rust e superfícies Python/TypeScript. O nível de
+maturidade varia por capability: algumas estão experimentais ou parciais e há
+gaps explícitos no plano. Isso não significa que a release 1.0 ou a publicação
+de todos os pacotes esteja concluída. O plano ativo registra o estado verificado
+em 30/11/2026 contra `main` (`e61e180`, PRs até #168); revalide código, testes,
+issues e PRs para qualquer afirmação posterior.
+
 O plano da primeira release completa e seu backlog por fases estão em
 [`docs/plans/03-plano-continuidade.md`](plans/03-plano-continuidade.md). O
 estado atual de implementação deve ser confirmado nos códigos, testes e
@@ -58,7 +66,7 @@ cronológica de PRs.
 - [Checklist de implementação](checklists/00-checklist-de-implementacao.md):
   checklist completo para preparar, implementar, verificar e entregar cada
   etapa de um plano.
-- [`docs/checklists/07-checklist-completo-da-engine.md`](checklists/07-checklist-completo-da-engine.md): inventário do estado das capabilities, gaps, issues abertas e documentos da Engine, auditado no checkout em 17/11/2026; revalidar código, issues e testes ao retomar.
+- [`docs/checklists/07-checklist-completo-da-engine.md`](checklists/07-checklist-completo-da-engine.md): inventário do estado das capabilities, gaps, issues abertas e documentos da Engine, atualizado em 30/11/2026; revalidar código, issues e testes ao retomar.
 - [Checklist da auditoria OpenAI-compatible](checklists/01-cliente-openai-compatible.md):
   classificação dos findings antigos e verificação das correções desta etapa.
 - [Análise e referências de desenvolvimento](analyses/00-analise-e-referencias-de-desenvolvimento.md):
@@ -118,7 +126,7 @@ referências locais. Specs definem o escopo da engine; planos ordenam a execuç�
 
 ## Auditorias
 
-- [Fotografia histórica do bootstrap](audits/01-fotografia-historica-do-bootstrap.md)
+- [Fotografia histórica do estágio inicial](audits/01-fotografia-historica-do-estagio-inicial.md)
 
 As auditorias registram observações datadas. Revalide o estado do código antes
 de tratar uma observação histórica como estado atual.
