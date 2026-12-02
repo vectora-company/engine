@@ -1,15 +1,15 @@
-# Política de segurança
+# Segurança
 
-Não publique detalhes de uma vulnerabilidade em uma issue pública. Use um
-[GitHub Security Advisory privado](https://github.com/vectora-company/engine/security/advisories/new)
-para reportar o problema. Inclua o commit afetado, o impacto observado e os
-passos necessários para reproduzi-lo, removendo tokens, dados pessoais e
-segredos.
+Reporte vulnerabilidades por um GitHub Security Advisory privado do repositório. Não publique detalhes exploráveis, credenciais ou dados pessoais em issues públicas.
 
-O projeto confirmará o recebimento pelo próprio advisory e combinará por lá a
-validação, correção e divulgação coordenada. Não inclua exploit funcional nem
-credenciais reais no repositório.
+## Fronteiras de confiança
 
-Mudanças no núcleo devem manter as fronteiras de confiança explícitas, validar
-entradas em cada binding, evitar unsafe sem revisão e preservar autorização,
-cancelamento e tratamento de erros dos contratos consumidores.
+O host consumidor autentica usuários e serviços, define autorização de produto, emite contexto confiável e controla os adapters que realizam efeitos externos. Validar a estrutura de HostIdentityContext ou PolicySnapshot no core não autentica quem os emitiu.
+
+O harness valida contratos de dispatch, policy, aprovação e resultado; não é sandbox nem garante que o host revalidou a autorização imediatamente antes do efeito. Resultados de efeitos externos podem exigir reconciliação.
+
+Providers recebem credenciais por settings do consumidor. Tipos sensíveis devem redigir valores de Debug; mudanças nessas estruturas devem preservar essa propriedade. Não inclua segredos em eventos, erros, logs, exemplos ou fixtures.
+
+A CLI grava segredos em arquivo separado. No Unix, secrets.json recebe modo owner-only; o conteúdo não é criptografado. Variáveis de ambiente têm precedência. Considere isso ao escolher onde executar engine-cli.
+
+O crate principal proíbe unsafe com forbid(unsafe_code). O código nativo dos bindings tem uma fronteira FFI própria que deve ser revisada em alterações.

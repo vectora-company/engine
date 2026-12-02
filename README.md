@@ -1,114 +1,48 @@
 # Vectora Engine
 
-![Engine](assets/branding/engine-banner.png)
+A Vectora Engine é uma biblioteca Rust com bindings nativos para Python e TypeScript/Node. O repositório contém adapters de modelos e storage, contratos de execução e uma CLI para exercitar parte dessas APIs.
 
-Núcleo em Rust para capacidades reutilizáveis de execução de agentes nos
-produtos Vectora. O repositório está em bootstrap: contratos, limites e
-maturidade das APIs ainda estão sendo definidos, portanto esta crate ainda não
-é um destino estável de integração. A meta declarada para a primeira release é
-uma entrega ampla e completa, não um MVP; o escopo e os gates estão sendo
-consolidados no [plano ativo](docs/plans/03-plano-continuidade.md).
+A implementação está no workspace Cargo. Python usa PyO3; TypeScript/Node usa N-API. Ambos chamam o mesmo núcleo Rust. A Engine não depende de um framework externo de agentes: o harness é implementado no próprio crate e ainda não executa sozinho uma aplicação agêntica completa.
 
-Documentação pública: [docs.vectora.company/engine](https://docs.vectora.company/engine/).
+## O que existe no código
 
-O desenvolvimento é incremental e guiado por contratos. Cada capacidade deve
-ter comportamento de referência, casos de conformidade entre implementações,
-medições reproduzíveis e um caminho de rollback antes de substituir qualquer
-comportamento existente. Rust é a implementação canônica. A engine será
-distribuída como crate Rust, pacote Python no PyPI e pacote TypeScript no npm.
-Os bindings Python e TypeScript encaminham chamadas ao mesmo núcleo Rust; não
-mantêm motores nem regras de execução duplicados.
+- Chat por protocolos OpenAI-compatible, OpenAI Responses, Anthropic, Google Gemini, Cohere, Ollama e llama-server.
+- Streaming, fallback configurável, montagem de turnos, requests com mídia persistível ou efêmera, speech e realtime onde o adapter oferece suporte.
+- APIs de embeddings, rerank, geração de imagem e transcrição.
+- Contratos de run, eventos de conversa, dispatch e policy de tools, aprovação, coordenação modelo/tool e verificação.
+- Ledger e stores duráveis em SQLite; projeção retomável do ledger para PostgreSQL.
+- Adapters vetoriais LanceDB e Qdrant; KV, filas e pub/sub com Redis e NATS; graph store FalkorDB.
+- CLI engine-cli com wizard de configuração, chat ReAct de escopo limitado e chamadas de Decision Model.
 
-## Produtos consumidores
+A lista e os limites estão em [referência de capacidades](docs/reference/capabilities.md). A presença de uma API não significa que todo caminho foi testado com serviço real ou integrado por um produto consumidor.
 
-| Consumidor      | Pacote                        | Uso                                               |
-| --------------- | ----------------------------- | ------------------------------------------------- |
-| Vectora Backend | Python no PyPI                | O backend Python delega chamadas ao runtime Rust. |
-| Vectora GH Bot  | TypeScript/Node no npm        | O bot TypeScript delega chamadas ao runtime Rust. |
-| Aplicações Rust | `vectora-engine` no crates.io | Integração direta com a API Rust canônica.        |
+## Estrutura
 
-As bindings traduzem tipos, eventos, erros e cancelamento conforme contratos
-compartilhados e testes de conformidade. Publicar três pacotes não significa
-manter três implementações.
+- crates/vectora-engine: núcleo Rust.
+- crates/engine-cli: ferramenta de desenvolvimento e exercício do núcleo.
+- bindings/python: fachada Python e extensão PyO3.
+- bindings/typescript: API TypeScript e extensão Node N-API.
+- tests/fixtures: fixtures compartilhadas de conformidade.
+- utils e SConstruct: automação e verificações locais.
+- .github/workflows: CI e auditoria de dependências.
 
-## Escopo
+Veja [arquitetura](docs/architecture.md), [referência técnica](docs/README.md) e [contribuição](CONTRIBUTING.md).
 
-As capacidades candidatas incluem loop de agente, provedores e streaming,
-ferramentas e políticas de execução, aprovação humana, limites de uso,
-checkpoints, cancelamento, interfaces de memória e recuperação, cliente MCP e
-observabilidade estruturada. A ordem e os contratos são definidos pela
-especificação de arquitetura, não por uma promessa de paridade ou desempenho.
+## Ambiente e comandos
 
-Autenticação, contas, cobrança, workspaces, UI, workbenches, onboarding e
-distribuição continuam sendo responsabilidades dos produtos consumidores. A
-engine usa MCP como cliente; ela não transforma o app Vectora em servidor MCP.
-Cada capacidade Rust deve ser avaliada sem pressupor que todo workload será
-mais rápido ou barato.
+Requisitos principais: Rust stable com versão mínima declarada no Cargo.toml, protoc, Python compatível com pyproject.toml, Node compatível com bindings/typescript/package.json, pnpm e Podman para preparar serviços locais.
 
-## Preparar o ambiente
+Na raiz do repositório:
 
-No Linux, `dotfiles.sh` detecta a distribuição e configura somente o host:
-pacotes de sistema, Rust, `protoc`, Podman, Python 3.13, Node.js 24, pnpm, uv,
-SCons e pre-commit. Ele não instala dependências do checkout, não chama SCons,
-não compila o projeto e não inicia containers.
+- scons install instala dependências travadas, prepara o CLI, sidecar NATS e imagens de serviços de desenvolvimento.
+- scons build compila o core, CLI e bindings.
+- scons lint executa formatador, Clippy, documentação Rust, verificações Python e TypeScript.
+- scons tests executa testes Cargo, pytest e testes Node.
+- scons ci executa install, build, lint e tests.
+- scons clean remove artefatos de build do Cargo e logs do SCons.
 
-```bash
-./dotfiles.sh --check
-./dotfiles.sh
-```
+Os comandos e a diferença entre verificações locais e CI estão em [desenvolvimento e validação](docs/development.md).
 
-Em macOS e Windows, instale os requisitos de `CONTRIBUTING.md` diretamente.
-`scons install` instala dependências do projeto, baixa o binário NATS e prepara
-imagens Podman de PostgreSQL, Qdrant, Redis e NATS (2.15.3; o TTL por chave do
-KV exige NATS Server 2.11+) para desenvolvimento. Não compila
-bindings nem inicia containers. `scons build` é o alvo explícito para compilar o
-workspace Rust e os bindings presentes.
+## Versões
 
-## Comandos
-
-```bash
-scons                 # mostra os alvos disponíveis
-scons install         # instala dependências do projeto e sidecars de desenvolvimento
-scons build           # compila Rust e bindings Python/TypeScript (e Go quando existir)
-scons lint            # Rust: rustfmt + Clippy; Python: Ruff + ty + Bandit
-scons tests           # testes Cargo, pytest e pacote Node nativo
-scons ci              # install, build, lint e tests
-scons update          # atualiza Cargo e uv.lock; revise os lockfiles
-scons clean           # remove artefatos de build
-```
-
-Comandos Rust equivalentes:
-
-```bash
-cargo fmt --all -- --check
-cargo check --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
-cargo doc --workspace --all-features --no-deps --locked
-```
-
-O pre-commit e o CI verificam sintaxe, lint, formatação, tipos, segurança e
-testes Python e TypeScript. CI também compila os addons nativos e executa os
-checks Rust em Linux, macOS e Windows.
-
-## Organização do repositório
-
-- `crates/`: crates Rust da engine e API canônica.
-- `bindings/python/`: binding para o Vectora Backend, distribuído no PyPI.
-- `bindings/typescript/`: binding Node/TypeScript para o Vectora GH Bot,
-  distribuído no npm.
-- `utils/`: verificações e automações compartilhadas do repositório.
-- `docs/`: decisões de arquitetura e contratos específicos da engine.
-- `.github/workflows/`: CI Rust multiplataforma e tooling do repositório.
-
-O backend atual do Vectora continua sendo a referência de comportamento
-enquanto as capacidades são avaliadas. Não use este repositório como autorização
-para uma reescrita ampla ou para remover o backend existente antes de demonstrar
-conformidade, operação sustentada e rollback.
-
-## Licença e governança
-
-Vectora Engine é open source sob a licença GNU AGPL-3.0, a mesma licença do
-Vectora. Consulte [`LICENSE`](LICENSE). A organização oficial é
-[vectora-company](https://github.com/vectora-company); o fundador e principal
-mantenedor é [brunosrz](https://github.com/brunosrz/).
+As versões declaradas nos manifests são independentes: o workspace Rust e CLI usam 0.0.1; os manifests dos bindings Python e TypeScript usam 0.1.0. Esses números descrevem os pacotes no checkout e não afirmam, por si só, que houve publicação ou que a API está estável.
