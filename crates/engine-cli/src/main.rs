@@ -540,6 +540,11 @@ fn ask(editor: &mut DefaultEditor, label: &str, default: &str) -> Result<String,
     })
 }
 
+fn ask_secret_visible(editor: &mut DefaultEditor, label: &str) -> Result<String, Box<dyn Error>> {
+    let prompt = format!("{label}: ");
+    Ok(editor.readline(&prompt)?)
+}
+
 fn setup_editor_config() -> ReadlineConfig {
     ReadlineConfig::builder().auto_add_history(false).build()
 }
@@ -623,7 +628,7 @@ fn setup_wizard(path: &Path) -> Result<Config, Box<dyn Error>> {
     secrets.extend(read_secrets(&secrets_path(path))?);
     let api_key_env = if needs_key {
         if env::var_os(CHAT_API_KEY_ENV).is_none() {
-            let secret = ask(&mut editor, CHAT_API_KEY_PROMPT, "")?;
+            let secret = ask_secret_visible(&mut editor, CHAT_API_KEY_PROMPT)?;
             if !secret.is_empty() {
                 secrets.insert(CHAT_API_KEY_ENV.to_owned(), secret);
             }
