@@ -1,17 +1,41 @@
-# Binding TypeScript e Node
+# Binding TypeScript e Node.js
 
-O pacote @vectora/engine expõe APIs TypeScript sobre o núcleo Rust por meio de N-API. A camada TypeScript mapeia contratos e chama o addon nativo.
+O pacote `@vectora/engine` expõe para TypeScript/Node parte das APIs Rust do crate `vectora-engine`, por meio de um addon nativo N-API. `src/index.ts` fornece a superfície de alto nível, enquanto `native/src/lib.rs` converte chamadas e valores para o core. A camada não mantém clientes de provider ou loop de agente independentes.
 
-## Desenvolvimento
+## Superfície e estrutura
 
-Na raiz, instale as dependências com scons install. No pacote:
+- `src/index.ts`: funções, interfaces, tipos públicos e exports do pacote.
+- `native/src/lib.rs`: funções e classes N-API implementadas em Rust.
+- `native/index.d.ts`: declarações da ponte nativa geradas/mantidas pelo N-API-RS.
+- `package.json`: nome, versão, scripts, requisito de Node, package manager e targets nativos configurados.
+- `test/`: testes Node do pacote.
 
-    pnpm --dir bindings/typescript build
-    pnpm --dir bindings/typescript typecheck
-    pnpm --dir bindings/typescript test
+Os domínios expostos cobrem partes de chat, streaming, providers, APIs de LLM, harness e storage. Confira os exports e assinaturas atuais em `src/index.ts`; o [guia de bindings](../../docs/reference/bindings.md) e as referências de [chat](../../docs/reference/chat.md), [LLM](../../docs/reference/llm.md), [harness](../../docs/reference/harness.md) e [storage](../../docs/reference/storage.md) explicam os contratos e limites.
 
-A API de alto nível está em src/index.ts; a ponte Rust fica em native/src/lib.rs e os tipos de declaração nativa estão em native/index.d.ts.
+As fixtures compartilhadas em `tests/fixtures/` validam cenários selecionados. Elas não provam equivalência integral com Python, nem que todos os serviços ou providers tenham sido usados em um teste real.
 
-O package.json declara as plataformas N-API empacotadas. A configuração de build não comprova que um artefato foi publicado ou testado em cada plataforma; verifique o release e o CI correspondentes.
+## Requisitos e desenvolvimento
 
-A API cobre chat e streaming, providers, LLM, harness e storage conforme os exports em src/index.ts. Para a lista de domínios e limites, consulte docs/reference/.
+O package declara Node `>=22.13.0` e pnpm `11.5.0`. Os targets N-API configurados abrangem Linux x64/arm64, Windows x64 e macOS x64/arm64. Essa lista é configuração de build; não confirma que cada binário foi publicado ou validado em cada plataforma.
+
+Na raiz, `scons install` instala dependências pnpm com lockfile congelado e prepara as ferramentas do workspace. Para trabalhar dentro do pacote:
+
+```bash
+pnpm --dir bindings/typescript build
+pnpm --dir bindings/typescript typecheck
+pnpm --dir bindings/typescript test
+```
+
+`build` executa N-API-RS para compilar a extensão Rust em modo release e depois gera JavaScript/declarations TypeScript. O build precisa de Rust, dos componentes definidos pelo toolchain e de `protoc` para a cadeia atual de dependências. `typecheck` usa os tipos sem emitir saídas; `test` usa `node:test` nos arquivos `test/*.test.mjs`.
+
+Também existem os alvos raiz `scons build-typescript`, `scons lint` e `scons tests`; consulte [desenvolvimento](../../docs/development.md) para o que cada alvo agrega. O lockfile deve ser atualizado pelo pnpm, não editado manualmente.
+
+## Promises, streams e cancelamento
+
+Operações de I/O são expostas como Promises conforme os tipos exportados. Streams oferecem lifecycle específico quando declarados; consuma e finalize-os conforme a API pública. Encerrar a iteração local não garante que um provider remoto interrompeu a geração ou descartou o request.
+
+Requests persistíveis e efêmeros têm contratos distintos para payloads de mídia. Não retenha bytes temporários em histórico; o host autoriza assets, injeta os contextos de execução e controla o armazenamento. Capabilities e limites variam por provider.
+
+## Versão e distribuição
+
+O manifest deste checkout declara `@vectora/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote (`dist`, loaders/declarations nativos e binários `.node`). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.
