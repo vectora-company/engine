@@ -15,11 +15,15 @@ O workspace organiza quatro domínios principais no core:
 
 Os bindings são fachadas nativas e não runtimes alternativos. A CLI reutiliza APIs do core, mas mantém seu fluxo de configuração e sua interação próprios.
 
-## Bibliotecas e framework de agentes
+## Frameworks Rust e runtime assíncrono
 
-O código não usa framework externo de agentes. O harness é implementação própria de contratos e transições no core Rust; ele não é, isoladamente, um executor de agentes completo. A stack usa Tokio para I/O assíncrono e bibliotecas específicas para HTTP, serialização, banco de dados, mensageria e FFI, entre elas Reqwest, Serde, SQLx, rusqlite, Redis, async-nats, LanceDB, FalkorDB, PyO3 e N-API-RS. Essas bibliotecas fornecem infraestrutura ou protocolos, não um runtime de orquestração de agentes.
+No sentido de frameworks de aplicação da lista de exemplos — Axum, Actix Web, Rocket, Poem, Salvo, Tonic, Loco, Leptos, Dioxus, Yew ou Tauri — a Engine não usa nenhum. Os manifests e o código do workspace não definem servidor REST/gRPC, aplicação web, frontend ou shell desktop. O produto é uma biblioteca Rust com bindings nativos e uma CLI separada.
 
-Essa composição mantém a lógica compartilhada em uma implementação Rust consumível por mais de uma linguagem e oferece controle sobre contratos de providers e storage específicos do projeto. Não há no checkout um ADR comparando formalmente todos os frameworks possíveis nem evidência suficiente para dizer que todos são incompatíveis. Uma integração adicional pode existir na aplicação consumidora, mas outro runtime dentro da Engine requer decisão arquitetural e um caso concreto.
+A Engine usa Tokio como runtime assíncrono: ele fornece execução de futures, tarefas e sincronização usados pelos adapters e pelos bindings. Isso é diferente de um framework de aplicação que define rotas HTTP, endpoints RPC, páginas ou estrutura de um produto. Reqwest é usado como cliente HTTP de saída para providers e serviços; SQLx/rusqlite, Redis, async-nats, LanceDB e FalkorDB são bibliotecas de integração com storage/mensageria; PyO3 e N-API-RS conectam o núcleo às linguagens consumidoras.
+
+Essa divisão acompanha a forma atual do código: consumidores chamam as APIs Rust ou os bindings, enquanto a Engine implementa contratos e clientes de provider/storage. Não há servidor web no crate que precise de roteamento HTTP, nem interface web/desktop para um framework de UI. Um produto consumidor pode colocar Axum, Tonic, Tauri ou outro framework na camada de aplicação se precisar dessas funções, sem obrigar o core a carregar essa arquitetura.
+
+O checkout não contém um ADR que compare formalmente as alternativas citadas, benchmarks entre frameworks ou uma decisão de que elas seriam inadequadas em qualquer cenário. Portanto, a justificativa documentada aqui é o formato e as responsabilidades presentes no código, não uma alegação de superioridade de performance ou de rejeição formal a frameworks.
 
 ## Fluxo de chamada
 
