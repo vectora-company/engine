@@ -168,9 +168,9 @@ test("host identity binding validates freshness and grant scope", () => {
 });
 
 test("conversation event binding conforms to the shared Rust fixtures", async () => {
-  assert.equal(conversationEventContractVersion(), 1);
+  assert.equal(conversationEventContractVersion(), 2);
   const fixtureUrl = new URL(
-    "../../../tests/fixtures/conversation-events-v1.json",
+    "../../../tests/fixtures/conversation-events-v2.json",
     import.meta.url,
   );
   const fixture = JSON.parse(await readFile(fixtureUrl, "utf8"));

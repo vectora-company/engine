@@ -4002,9 +4002,9 @@ def test_host_identity_context_binding_validates_version_and_scope() -> None:
 
 
 def test_conversation_event_binding_uses_versioned_rust_contract() -> None:
-    assert conversation_event_contract_version() == 1
+    assert conversation_event_contract_version() == 2
     fixture_path = (
-        Path(__file__).parents[3] / "tests/fixtures/conversation-events-v1.json"
+        Path(__file__).parents[3] / "tests/fixtures/conversation-events-v2.json"
     )
     fixture = json.loads(fixture_path.read_text())
     for case in fixture["cases"]:

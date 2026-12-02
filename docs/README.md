@@ -14,6 +14,7 @@ Este diretório documenta a implementação presente no checkout e organiza refe
 | [Storage](reference/storage.md)              | Ledger, SQLite, projeção PostgreSQL, vetores, KV, filas, pub/sub e graph.                         |
 | [Bindings](reference/bindings.md)            | Superfícies Python e TypeScript/Node, build e limites de equivalência.                            |
 | [CLI](reference/cli.md)                      | `engine-cli`, comandos, providers do wizard e tratamento local da configuração.                   |
+| [Servidor](reference/server.md)              | `vectora-engine-server`, configuração segura, API HTTP v1, runs, SSE, tools e recuperação.         |
 | [Desenvolvimento](development.md)            | Requisitos, SCons, build, lint, testes, CI e serviços condicionais.                               |
 
 ## Documentos de trabalho consolidados

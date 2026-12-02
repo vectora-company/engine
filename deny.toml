@@ -38,6 +38,7 @@ allow = [
 ]
 exceptions = [
     { crate = "engine-cli", allow = ["AGPL-3.0-only"] },
+    { crate = "vectora-engine-server", allow = ["AGPL-3.0-only"] },
     { crate = "vectora-engine", allow = ["AGPL-3.0-only"] },
     { crate = "vectora-engine-node", allow = ["AGPL-3.0-only"] },
     { crate = "vectora-engine-python", allow = ["AGPL-3.0-only"] },

@@ -10,7 +10,7 @@ RunLifecycle aplica transições válidas a estados como planned, running, waiti
 
 ## Eventos de conversa
 
-ConversationEvent é um envelope versionado para progresso, tools, approvals, deltas, usage e eventos terminais. O tipo não persiste, entrega ou redige eventos automaticamente. O store SQLite de conversa persiste, sequencia, deduplica por event_id e lê páginas com cursor; strict detecta lacunas e tolerant as reporta.
+ConversationEvent v2 é um envelope versionado para progresso, tools, approvals, deltas, usage e eventos terminais. O tipo não persiste, entrega ou redige eventos automaticamente. A variante tool_call_requested leva argumentos JSON objeto já validados pelo ToolContract e limitado a 64 KiB. O store SQLite de conversa persiste, sequencia, deduplica por event_id e lê páginas com cursor; strict detecta lacunas e tolerant as reporta. Eventos v1 persistidos são lidos como v2 pelo adapter SQLite; novos eventos usam v2.
 
 ## Tools e policy
 
@@ -23,6 +23,10 @@ PolicySnapshot, ApprovalRequest e ApprovalGrant permitem avaliar autorização e
 ModelToolLoopState valida ordem, chamadas pendentes, resultados, limites, cancelamento, recuperação e reconciliação. O host ainda chama o provider, executa adapters, persiste transições e reporta o resultado de cada efeito. O estado recovery_required impede continuação cega quando o efeito é incerto.
 
 O loop não oferece exactly-once, não repete adapters e não prova que uma chamada cancelada parou no sistema remoto. ToolResult possui partes tipadas, incluindo texto e referência de imagem.
+
+## Serviço HTTP
+
+O crate opcional `vectora-engine-server` compõe os stores duráveis e contratos do harness com Axum. O crate `vectora-engine` continua independente do transporte HTTP. O servidor não executa tools: publica chamadas autorizadas e correlacionadas, recebe resultados de adapters do consumidor e só então avança o loop.
 
 ## Verification gates
 

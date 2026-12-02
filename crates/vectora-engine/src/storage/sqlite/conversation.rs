@@ -24,7 +24,8 @@ use crate::harness::{
 
 /// Version of the durable conversation log contract (drafts, cursors, pages).
 pub const CONVERSATION_STORE_CONTRACT_VERSION: u16 = 1;
-const EVENT_TYPE: &str = "conversation_event.v1";
+const EVENT_TYPE: &str = "conversation_event.v2";
+const LEGACY_EVENT_TYPE: &str = "conversation_event.v1";
 const AGGREGATE_PREFIX: &str = "conversation_events:";
 const MAX_HISTORY_PAGE: u32 = 1000;
 
@@ -247,8 +248,8 @@ impl SqliteLedger {
         let exists: bool = self
             .connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM ve_ledger_events WHERE scope=?1 AND event_id=?2 AND event_type=?3)",
-                rusqlite::params![scope, event_id, EVENT_TYPE],
+                "SELECT EXISTS(SELECT 1 FROM ve_ledger_events WHERE scope=?1 AND event_id=?2 AND event_type IN (?3,?4))",
+                rusqlite::params![scope, event_id, EVENT_TYPE, LEGACY_EVENT_TYPE],
                 |row| row.get(0),
             )
             .map_err(LedgerError::from)?;
@@ -288,8 +289,8 @@ impl SqliteLedger {
         let sequence: Option<i64> = self
             .connection
             .query_row(
-                "SELECT sequence FROM ve_ledger_events WHERE scope=?1 AND aggregate_id=?2 AND event_id=?3 AND event_type=?4",
-                rusqlite::params![scope, aggregate(conversation_id), event_id, EVENT_TYPE],
+                "SELECT sequence FROM ve_ledger_events WHERE scope=?1 AND aggregate_id=?2 AND event_id=?3 AND event_type IN (?4,?5)",
+                rusqlite::params![scope, aggregate(conversation_id), event_id, EVENT_TYPE, LEGACY_EVENT_TYPE],
                 |row| row.get(0),
             )
             .optional()
@@ -365,11 +366,14 @@ impl SqliteLedger {
                     to_sequence: stored.sequence - 1,
                 });
             }
-            if stored.event_type != EVENT_TYPE {
+            if stored.event_type != EVENT_TYPE && stored.event_type != LEGACY_EVENT_TYPE {
                 return Err(ConversationStoreError::Corrupt);
             }
-            let draft: ConversationEventDraft = serde_json::from_value(stored.payload)
+            let mut draft: ConversationEventDraft = serde_json::from_value(stored.payload)
                 .map_err(|_| ConversationStoreError::Corrupt)?;
+            if stored.event_type == LEGACY_EVENT_TYPE && draft.contract_version == 1 {
+                draft.contract_version = CONVERSATION_EVENT_CONTRACT_VERSION;
+            }
             if draft.conversation_id != conversation_id || draft.event_id != stored.event_id {
                 return Err(ConversationStoreError::Corrupt);
             }
@@ -538,6 +542,43 @@ mod tests {
             .unwrap();
         assert!(empty.events.is_empty());
         assert_eq!(empty.next_cursor, last.next_cursor);
+    }
+
+    #[test]
+    fn reads_persisted_v1_events_through_the_v2_envelope() {
+        let mut ledger = SqliteLedger::open(":memory:").unwrap();
+        let draft = ConversationEventDraft {
+            contract_version: 1,
+            event_id: "legacy-event".into(),
+            conversation_id: "legacy-conversation".into(),
+            turn_id: Some("turn-1".into()),
+            run_id: Some("run-1".into()),
+            step_id: None,
+            timestamp_ms: 1_700_000_000_000,
+            source: "legacy-producer".into(),
+            kind: ConversationEventKind::MessageDelta {
+                text: "old history".into(),
+            },
+        };
+        ledger
+            .append(EventDraft {
+                scope: "scope".into(),
+                aggregate: aggregate("legacy-conversation"),
+                event_id: "legacy-event".into(),
+                idempotency_key: "legacy-event".into(),
+                event_type: LEGACY_EVENT_TYPE.into(),
+                payload: serde_json::to_value(&draft).unwrap(),
+                expected_version: 0,
+            })
+            .unwrap();
+        let page = ledger
+            .conversation_history("scope", "legacy-conversation", None, 10)
+            .unwrap();
+        assert_eq!(
+            page.events[0].contract_version,
+            CONVERSATION_EVENT_CONTRACT_VERSION
+        );
+        assert_eq!(page.events[0].event_id, "legacy-event");
     }
 
     #[test]
