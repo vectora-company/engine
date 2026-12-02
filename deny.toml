@@ -3,6 +3,12 @@ version = 2
 yanked = "deny"
 unmaintained = "workspace"
 unsound = "workspace"
+ignore = [
+    # The AVX-512 backend is not enabled by this workspace's stable Rust builds.
+    # ed25519-dalek 2.x requires curve25519-dalek ^4; the patched 5.x release
+    # cannot be selected until its upstream dependency chain supports it.
+    "RUSTSEC-2026-0620",
+]
 
 [bans]
 # The current LanceDB/Arrow and provider graph contains intentional transitive
