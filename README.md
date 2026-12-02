@@ -1,48 +1,83 @@
 # Vectora Engine
 
-A Vectora Engine é uma biblioteca Rust com bindings nativos para Python e TypeScript/Node. O repositório contém adapters de modelos e storage, contratos de execução e uma CLI para exercitar parte dessas APIs.
+A Vectora Engine é um workspace de runtime e capacidades reutilizáveis, implementado principalmente em Rust. O mesmo núcleo é exposto a Python por PyO3 e a TypeScript/Node por N-API; os bindings convertem contratos e encaminham chamadas, sem manter uma segunda implementação de providers ou do loop de execução.
 
-A implementação está no workspace Cargo. Python usa PyO3; TypeScript/Node usa N-API. Ambos chamam o mesmo núcleo Rust. A Engine não depende de um framework externo de agentes: o harness é implementado no próprio crate e ainda não executa sozinho uma aplicação agêntica completa.
+O repositório já contém subsistemas substanciais de chat, APIs de LLM, mídia, persistência, adapters de infraestrutura, contratos de execução e uma CLI. A maturidade e a cobertura variam por API e por integração. A existência de código ou teste não prova estabilidade pública, publicação em registry, execução contra serviço real ou adoção por um consumidor.
 
-## O que existe no código
+## Capacidades no checkout
 
-- Chat por protocolos OpenAI-compatible, OpenAI Responses, Anthropic, Google Gemini, Cohere, Ollama e llama-server.
-- Streaming, fallback configurável, montagem de turnos, requests com mídia persistível ou efêmera, speech e realtime onde o adapter oferece suporte.
-- APIs de embeddings, rerank, geração de imagem e transcrição.
-- Contratos de run, eventos de conversa, dispatch e policy de tools, aprovação, coordenação modelo/tool e verificação.
-- Ledger e stores duráveis em SQLite; projeção retomável do ledger para PostgreSQL.
-- Adapters vetoriais LanceDB e Qdrant; KV, filas e pub/sub com Redis e NATS; graph store FalkorDB.
-- CLI engine-cli com wizard de configuração, chat ReAct de escopo limitado e chamadas de Decision Model.
+### Chat, providers e conteúdo
 
-A lista e os limites estão em [referência de capacidades](docs/reference/capabilities.md). A presença de uma API não significa que todo caminho foi testado com serviço real ou integrado por um produto consumidor.
+O módulo `chat` define mensagens, partes de conteúdo, chamadas de tools, opções de geração, completions, uso e eventos de streaming. Há adapters para APIs OpenAI-compatible, OpenAI Responses, Anthropic Messages, Google Gemini, Cohere Chat v2, Ollama e llama-server, além de clientes específicos para Laya. O código inclui fallback, montagem de turnos, speech, sessões realtime e preparação de mídia, conforme cada protocolo.
 
-## Estrutura
+Os protocolos não têm paridade automática. Cada adapter possui conversões, campos, erros e operações próprios. Mídia distingue referências persistíveis de bytes efêmeros; o consumidor fornece o `MediaStore`, autoriza os assets e define limites. Capability declarada de modalidade não garante que todo modelo ou deployment aceite o payload.
 
-- crates/vectora-engine: núcleo Rust.
-- crates/engine-cli: ferramenta de desenvolvimento e exercício do núcleo.
-- bindings/python: fachada Python e extensão PyO3.
-- bindings/typescript: API TypeScript e extensão Node N-API.
-- tests/fixtures: fixtures compartilhadas de conformidade.
-- utils e SConstruct: automação e verificações locais.
-- .github/workflows: CI e auditoria de dependências.
+### APIs de LLM
 
-Veja [arquitetura](docs/architecture.md), [referência técnica](docs/README.md) e [contribuição](CONTRIBUTING.md).
+Fora do chat, `llm` implementa embeddings, rerank, geração de imagem e transcrição. Requests e respostas tipados são encaminhados aos protocolos suportados pelos respectivos clientes. O crate não monta pipeline de RAG, não faz ingestão/chunking/indexação, não administra catálogo de modelos, credenciais, orçamento ou políticas de produto.
+
+### Harness e estado de execução
+
+`harness` contém identidade de run, validação estrutural de contexto emitido pelo host, lifecycle, eventos de conversa, dispatch de tools, policy/aprovação, estado do ciclo modelo/tool e gates de verificação. O core valida contratos e calcula decisões/transições; o host continua responsável por autenticar contextos e aprovadores, chamar o provider, executar adapters de ferramentas, persistir o estado quando aplicável, revalidar autorização antes do efeito e reconciliar resultados incertos.
+
+O loop não executa ferramentas nem chama providers por conta própria. Não é sandbox, servidor completo de agentes, garantia exactly-once, nem prova de que um efeito remoto parou após cancelamento. Veja [harness](docs/reference/harness.md) e [arquitetura](docs/architecture.md).
+
+### Storage e mensageria
+
+O domínio `storage` reúne seleção e relatório estático de capabilities, ledger SQLite, stores SQLite de runs, policy, loop e eventos de conversa, backup/verificação/restauração SQLite, e projeção do ledger para PostgreSQL via outbox. Também contém adapters de vetores para LanceDB e Qdrant, KV e filas com Redis e NATS, pub/sub Redis e NATS Core, e property graph FalkorDB.
+
+Esses contratos têm semânticas e limites diferentes. SQLite é a autoridade local do ledger resiliente; PostgreSQL recebe projeção. Testes que dependem de endpoint só demonstram integração real quando o serviço foi configurado e o caso efetivamente executou. Consulte [storage](docs/reference/storage.md) antes de assumir retenção, atomicidade, replay ou equivalência entre backends.
+
+### CLI e bindings
+
+`engine-cli` ajuda a configurar providers e exercitar um subconjunto do core: setup, inspeção/validação de configuração, chat interativo com uma calculadora local allowlisted e chamadas de Decision Model. É uma ferramenta de desenvolvimento, não a aplicação Vectora nem um executor geral de tools. O arquivo de segredos separado não é criptografado.
+
+Python e TypeScript/Node publicam superfícies documentadas nos próprios diretórios. As versões de pacote nos manifests não garantem que uma versão tenha sido publicada. A lista de exports, tipos e limites está em [bindings](docs/reference/bindings.md), [guia Python](bindings/python/README.md) e [guia TypeScript](bindings/typescript/README.md).
+
+## O que pertence ao consumidor
+
+Aplicações consumidoras integram a Engine ao produto e fornecem UX, contas, autenticação, autorização do negócio, gestão e rotação de credenciais, seleção de modelos, quotas, policy de produto, adapters que produzem efeitos externos, entrega de eventos, operação de serviços e reconciliação. A Engine oferece contratos para algumas dessas fronteiras, mas validar um objeto recebido não autentica sua origem. MCP é tratado como integração cliente; o repositório não transforma o produto em servidor MCP.
+
+## Organização do repositório
+
+| Caminho                  | Responsabilidade                                         |
+| ------------------------ | -------------------------------------------------------- |
+| `crates/vectora-engine/` | Núcleo Rust: chat, LLM, harness e storage.               |
+| `crates/engine-cli/`     | CLI independente que consome o núcleo.                   |
+| `bindings/python/`       | Pacote Python, tipos e extensão PyO3.                    |
+| `bindings/typescript/`   | Pacote TypeScript/Node e extensão N-API.                 |
+| `tests/fixtures/`        | Fixtures de contratos compartilhados selecionados.       |
+| `docs/`                  | Arquitetura, desenvolvimento e referências técnicas.     |
+| `utils/`, `SConstruct`   | Instalação, build, validações e manutenção do workspace. |
+| `.github/workflows/`     | CI e automações de repositório.                          |
+
+O inventário de APIs fica em [capacidades](docs/reference/capabilities.md); o índice completo está em [docs](docs/README.md). A direção planejada não é prova de implementação: planos, análises, specs, auditorias, checklists, templates e orientação do goal loop estão nos documentos guarda-chuva vinculados nesse índice.
 
 ## Ambiente e comandos
 
-Requisitos principais: Rust stable com versão mínima declarada no Cargo.toml, protoc, Python compatível com pyproject.toml, Node compatível com bindings/typescript/package.json, pnpm e Podman para preparar serviços locais.
+Use os requisitos declarados em `rust-toolchain.toml`, `Cargo.toml`, `pyproject.toml` e `bindings/typescript/package.json`: Rust stable (MSRV 1.95), `protoc`, Python 3.13 ou superior, Node 22.13 ou superior e pnpm 11.5. Podman é necessário para que `scons install` baixe as imagens dos serviços locais. No Linux, `dotfiles.sh` prepara ferramentas do sistema e aceita `--check` para diagnóstico.
 
-Na raiz do repositório:
+| Comando (raiz)            | Ação                                                                                                                                                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scons install`           | Verifica toolchain e protoc, busca dependências travadas, compila/registra `engine-cli`, sincroniza grupos Python e pnpm, instala NATS sidecar e baixa imagens fixadas de serviços. Não inicia containers. |
+| `scons build`             | Compila core Rust, CLI, wheel Python e pacote/addon TypeScript.                                                                                                                                            |
+| `scons build-core`        | Compila o crate Rust `vectora-engine` com todas as features em release e registra `engine-cli` no PATH.                                                                                                    |
+| `scons build-python`      | Compila o binding Python e CLI.                                                                                                                                                                            |
+| `scons build-typescript`  | Compila o binding TypeScript/Node e CLI.                                                                                                                                                                   |
+| `scons lint`              | Executa rustfmt, Clippy, rustdoc, Ruff, ty, Bandit, oxlint e typecheck TypeScript.                                                                                                                         |
+| `scons tests`             | Executa testes Cargo, pytest, build do addon TypeScript e testes Node.                                                                                                                                     |
+| `scons ci`                | Encadeia install, build, lint e tests localmente.                                                                                                                                                          |
+| `scons update --simulate` | Mostra atualizações sem escrever lockfiles. `scons update` aplica atualizações; revise manifests e lockfiles.                                                                                              |
+| `scons clean`             | Remove artefatos Cargo, logs SCons e saídas de build TypeScript listadas no SConstruct.                                                                                                                    |
 
-- scons install instala dependências travadas, prepara o CLI, sidecar NATS e imagens de serviços de desenvolvimento.
-- scons build compila o core, CLI e bindings.
-- scons lint executa formatador, Clippy, documentação Rust, verificações Python e TypeScript.
-- scons tests executa testes Cargo, pytest e testes Node.
-- scons ci executa install, build, lint e tests.
-- scons clean remove artefatos de build do Cargo e logs do SCons.
+Para validar uma área sem rodar tudo, use os comandos de [desenvolvimento](docs/development.md). A CI também executa matriz Rust em Linux, macOS e Windows, checagem de MSRV, testes Python e TypeScript e auditorias configuradas nos workflows. Um check local agregado não substitui cada job remoto.
 
-Os comandos e a diferença entre verificações locais e CI estão em [desenvolvimento e validação](docs/development.md).
+## Versões, compatibilidade e licença
 
-## Versões
+O workspace Rust e a CLI declaram `0.0.1`; os manifests dos bindings Python e TypeScript declaram `0.1.0`. São valores independentes do checkout e não afirmam release, estabilidade ou compatibilidade semântica. As fixtures de conformidade cobrem apenas cenários selecionados.
 
-As versões declaradas nos manifests são independentes: o workspace Rust e CLI usam 0.0.1; os manifests dos bindings Python e TypeScript usam 0.1.0. Esses números descrevem os pacotes no checkout e não afirmam, por si só, que houve publicação ou que a API está estável.
+O projeto está sob AGPL-3.0-only. Verifique compatibilidade de licença antes de incluir dependências e preserve as notas de terceiros geradas pelo projeto. Para vulnerabilidades, use o canal privado descrito em [SECURITY.md](SECURITY.md).
+
+## Contribuir
+
+Leia [CONTRIBUTING.md](CONTRIBUTING.md) e [AGENTS.md](AGENTS.md) antes de alterar o repositório. Mudanças devem seguir os contratos existentes, incluir evidência compatível com o comportamento afirmado e deixar claros os limites de integração e validação executada.
