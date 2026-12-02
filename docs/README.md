@@ -1,21 +1,42 @@
-# Documentação técnica
+# Documentação técnica da Vectora Engine
 
-Esta documentação descreve o checkout pelo código. Use manifests, fontes e testes como referência primária quando houver diferença.
+Este diretório documenta a implementação presente no checkout e organiza referências por domínio. O código Rust em `crates/vectora-engine`, os bindings, os testes/fixtures, manifests e workflows são as fontes primárias para confirmar comportamento. Quando houver diferença, confira essas fontes e atualize o guia afetado.
 
-## Guias
+## Guias de código e uso
 
-- [Arquitetura](architecture.md): componentes, fluxo de dados, frameworks e fronteiras de responsabilidade.
-- [Capacidades](reference/capabilities.md): mapa das APIs existentes no core.
-- [Chat e mídia](reference/chat.md): contratos de chat, providers, streaming e conteúdo multimodal.
-- [LLM](reference/llm.md): embeddings, rerank, imagens e transcrição.
-- [Harness](reference/harness.md): lifecycle, eventos, dispatch, policy, loop e verificação.
-- [Storage](reference/storage.md): SQLite, PostgreSQL, vetores, mensagens e graph.
-- [Bindings](reference/bindings.md): Python e TypeScript/Node.
-- [CLI](reference/cli.md): configuração e uso do engine-cli.
-- [Desenvolvimento](development.md): instalação, build, lint, testes e CI.
+| Documento                                    | Conteúdo                                                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| [Arquitetura](architecture.md)               | Componentes, fluxo de chamadas, uso de runtime/libraries, fronteiras e responsabilidades do host. |
+| [Capacidades](reference/capabilities.md)     | Inventário de módulos existentes, cobertura e limites do escopo do crate.                         |
+| [Chat, providers e mídia](reference/chat.md) | Contratos de chat, adapters de protocolo, fallback, streaming, conteúdo e mídia.                  |
+| [APIs de LLM](reference/llm.md)              | Embeddings, rerank, geração de imagem e transcrição.                                              |
+| [Harness](reference/harness.md)              | Run lifecycle, eventos, dispatch, policy/aprovação, loop modelo/tool e verification.              |
+| [Storage](reference/storage.md)              | Ledger, SQLite, projeção PostgreSQL, vetores, KV, filas, pub/sub e graph.                         |
+| [Bindings](reference/bindings.md)            | Superfícies Python e TypeScript/Node, build e limites de equivalência.                            |
+| [CLI](reference/cli.md)                      | `engine-cli`, comandos, providers do wizard e tratamento local da configuração.                   |
+| [Desenvolvimento](development.md)            | Requisitos, SCons, build, lint, testes, CI e serviços condicionais.                               |
 
-## Como ler estes documentos
+## Documentos de trabalho consolidados
 
-“Implementado” significa que há código no checkout. “Testado” significa que há cobertura para o cenário indicado; não implica que um serviço externo foi usado nesta execução. “Experimental” indica que o projeto não declara a API estável. Não inferimos maturidade de um nome de pacote, issue ou PR.
+Os arquivos abaixo descrevem intenção, métodos de análise e processo de trabalho. Eles não declaram implementação por si mesmos; confira código, testes e estado remoto antes de usar um status como atual.
 
-Não há cópias locais das issues do GitHub neste checkout. Issues descrevem propostas ou trabalho; consulte o código para estado implementado e o GitHub para estado remoto.
+| Documento                   | Papel                                                                  |
+| --------------------------- | ---------------------------------------------------------------------- |
+| [Specs](specs.md)           | Requisitos, contratos e critérios normativos por capability.           |
+| [Planos](plans.md)          | Direção, dependências, etapas e critérios de saída planejados.         |
+| [Análises](analyses.md)     | Fontes, evidências, hipóteses, alternativas e riscos.                  |
+| [Auditorias](audits.md)     | Findings e procedimentos de revisão que precisam de revalidação.       |
+| [Checklists](checklists.md) | Gatilhos de qualidade, segurança, operação e entrega por área.         |
+| [Goal loop](goal-loop.md)   | Como retomar trabalho, avançar etapas e encerrar de forma verificável. |
+| [Templates](templates.md)   | Modelos para organizar novos planos, análises e checklists.            |
+
+## Vocabulário de evidência
+
+- **Presente no código:** há implementação no checkout; isso não implica estabilidade ou cobertura completa.
+- **Coberto por teste:** existe um caso para o cenário descrito; leia sua configuração e assertions para conhecer limites.
+- **Executado nesta revisão:** o comando foi rodado nesta revisão e seu resultado está registrado. Teste que retorna cedo por serviço ausente não foi executado de ponta a ponta.
+- **Integração real:** o caso alcançou serviço/provider configurado; fixtures e mocks demonstram contratos locais, não disponibilidade externa.
+- **Planejado ou especificado:** intenção registrada, ainda sujeita a conferência no código.
+- **Não implementado:** o código ou capability report indica ausência; confira a revisão antes de repetir a afirmação.
+
+Issues e pull requests do GitHub são estado remoto e não estão espelhados como fonte canônica neste diretório. Consulte-os para requisitos e andamento; use o código para responder o que o checkout faz.
