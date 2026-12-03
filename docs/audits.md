@@ -24,7 +24,7 @@ Os contratos iniciais incluíam lifecycle em memória, montagem de turnos a part
 
 ### Limites observados
 
-Na base auditada, storage vetorial/relacional, ledger durável, RAG, publicação dos pacotes e adoção pelo Vectora/GH Bot não estavam demonstrados. Planos e specs da época eram intenção, não evidência de implementação. O snapshot não provava equivalência com o backend Python nem vantagem de performance; isso exigiria conformidade e benchmarks reproduzíveis.
+Na base auditada, storage vetorial/relacional, ledger durável, RAG, publicação dos pacotes e adoção pela Vectora/GH Bot não estavam demonstrados. Planos e specs da época eram intenção, não evidência de implementação. O snapshot não provava equivalência com o backend Python nem vantagem de performance; isso exigiria conformidade e benchmarks reproduzíveis.
 
 ### Evidência daquela execução
 
