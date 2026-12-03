@@ -156,10 +156,9 @@ impl SqliteLedger {
     ) -> Result<ConversationEvent, ConversationStoreError> {
         require_scope(scope)?;
         if draft.contract_version != CONVERSATION_EVENT_CONTRACT_VERSION {
-            return Err(ConversationEventError::UnsupportedContractVersion {
-                received: draft.contract_version,
-            }
-            .into());
+            return Err(ConversationStoreError::UnsupportedContractVersion(
+                draft.contract_version,
+            ));
         }
         // Validate structure and correlation with a provisional sequence; the
         // stored event is validated again with its real sequence on read.
@@ -478,12 +477,12 @@ mod tests {
             ))
         ));
         let mut version = draft("c1", "e1", "a");
-        version.contract_version = 2;
+        version.contract_version = CONVERSATION_EVENT_CONTRACT_VERSION + 1;
+        let unsupported_version = version.contract_version;
         assert!(matches!(
             ledger.append_conversation_event("scope", version),
-            Err(ConversationStoreError::Event(
-                ConversationEventError::UnsupportedContractVersion { received: 2 }
-            ))
+            Err(ConversationStoreError::UnsupportedContractVersion(received))
+                if received == unsupported_version
         ));
         assert!(
             ledger
