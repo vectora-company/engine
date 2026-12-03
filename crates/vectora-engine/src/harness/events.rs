@@ -51,6 +51,12 @@ pub enum ConversationEventKind {
         tool_call_id: String,
         tool_name: String,
     },
+    ToolCallRequested {
+        step_id: String,
+        tool_call_id: String,
+        tool_name: String,
+        arguments: serde_json::Value,
+    },
     ToolCallFinished {
         step_id: String,
         tool_call_id: String,
@@ -206,6 +212,26 @@ impl ConversationEvent {
                 require_correlation("step_id", self.step_id.as_deref(), step_id)?;
                 RequiredCorrelation::Step
             }
+            ConversationEventKind::ToolCallRequested {
+                step_id,
+                tool_call_id,
+                tool_name,
+                arguments,
+            } => {
+                require_nonempty("step_id", step_id)?;
+                require_nonempty("tool_call_id", tool_call_id)?;
+                require_nonempty("tool_name", tool_name)?;
+                if !arguments.is_object()
+                    || serde_json::to_vec(arguments)
+                        .map_err(|_| ConversationEventError::InvalidToolArguments)?
+                        .len()
+                        > 64 * 1024
+                {
+                    return Err(ConversationEventError::InvalidToolArguments);
+                }
+                require_correlation("step_id", self.step_id.as_deref(), step_id)?;
+                RequiredCorrelation::Step
+            }
             ConversationEventKind::ToolCallFinished {
                 step_id,
                 tool_call_id,
@@ -299,6 +325,8 @@ pub enum ConversationEventError {
     EmptyField(&'static str),
     #[error("conversation event sequence must start at one")]
     InvalidSequence,
+    #[error("tool call arguments must be a JSON object no larger than 64 KiB")]
+    InvalidToolArguments,
     #[error("conversation event is missing required correlation field {0}")]
     MissingCorrelation(&'static str),
     #[error("conversation event correlation field {0} does not match its payload")]
@@ -368,6 +396,52 @@ mod tests {
         assert_eq!(
             tool_call.validate(),
             Err(ConversationEventError::MissingCorrelation("step_id"))
+        );
+    }
+
+    #[test]
+    fn tool_call_request_requires_step_correlation_object_arguments_and_size_limit() {
+        let kind = ConversationEventKind::ToolCallRequested {
+            step_id: "step-1".into(),
+            tool_call_id: "call-1".into(),
+            tool_name: "calendar.lookup".into(),
+            arguments: serde_json::json!({"date":"2026-12-02"}),
+        };
+        let valid = event(kind.clone());
+        valid.validate().unwrap();
+        let encoded = serde_json::to_value(&valid).unwrap();
+        assert_eq!(
+            encoded["contract_version"],
+            CONVERSATION_EVENT_CONTRACT_VERSION
+        );
+        assert_eq!(
+            serde_json::from_value::<ConversationEvent>(encoded).unwrap(),
+            valid
+        );
+
+        let mut missing_step = event(kind.clone());
+        missing_step.step_id = None;
+        assert_eq!(
+            missing_step.validate(),
+            Err(ConversationEventError::MissingCorrelation("step_id"))
+        );
+
+        let mut non_object = event(kind.clone());
+        if let ConversationEventKind::ToolCallRequested { arguments, .. } = &mut non_object.kind {
+            *arguments = serde_json::json!(["unexpected"]);
+        }
+        assert_eq!(
+            non_object.validate(),
+            Err(ConversationEventError::InvalidToolArguments)
+        );
+
+        let mut oversized = event(kind);
+        if let ConversationEventKind::ToolCallRequested { arguments, .. } = &mut oversized.kind {
+            *arguments = serde_json::json!({"text":"x".repeat(64 * 1024)});
+        }
+        assert_eq!(
+            oversized.validate(),
+            Err(ConversationEventError::InvalidToolArguments)
         );
     }
 

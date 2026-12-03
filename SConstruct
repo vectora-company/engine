@@ -250,6 +250,12 @@ def _build_core(target, source, env):
     _build_cli(target, source, env)
 
 
+def _build_server(target, source, env):
+    """Build the optional standalone HTTP server binary."""
+    _configure_build_cache()
+    _run("cargo", "build", "-p", "vectora-engine-server", "--release", "--locked")
+
+
 def _build_cli(target, source, env):
     """Build the standalone Engine exercise CLI."""
     global _CLI_REGISTERED
@@ -503,6 +509,7 @@ Setup
 
 Build focado
   scons build-core       compila o core Rust e registra engine-cli no PATH
+  scons build-server     compila o binário HTTP opcional vectora-engine-server
   scons build-python     compila Python/PyO3 e registra engine-cli no PATH
   scons build-typescript compila TypeScript/N-API e registra engine-cli no PATH
 
@@ -545,6 +552,7 @@ env = Environment(ENV=os.environ)
 env.Command("_help", [], _help)
 env.Command("_install", [], _install)
 env.Command("_build_core", [], _build_core)
+env.Command("_build_server", [], _build_server)
 env.Command("_build_python", [], _build_python)
 env.Command("_build_typescript", [], _build_typescript)
 env.Command("_build", [], _build)
@@ -558,6 +566,7 @@ Default("_help")
 for alias, target in {
     "install": "_install",
     "build-core": "_build_core",
+    "build-server": "_build_server",
     "build-python": "_build_python",
     "build-typescript": "_build_typescript",
     "build": "_build",
