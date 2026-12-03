@@ -4,6 +4,8 @@ A Vectora Engine é um workspace de runtime e capacidades reutilizáveis, implem
 
 O repositório já contém subsistemas substanciais de chat, APIs de LLM, mídia, persistência, adapters de infraestrutura, contratos de execução e uma CLI. A maturidade e a cobertura variam por API e por integração. A existência de código ou teste não prova estabilidade pública, publicação em registry, execução contra serviço real ou adoção por um consumidor.
 
+Tokio é o runtime assíncrono usado pelo core e pelos bindings. A Engine não inclui um framework Rust de aplicação/API, frontend ou desktop: não define um servidor REST/gRPC nem uma interface de usuário. O motivo é o formato atual do workspace como biblioteca consumida por aplicações host; veja a [análise de frameworks e responsabilidades](docs/architecture.md#frameworks-rust-e-runtime-assincrono).
+
 ## Capacidades no checkout
 
 ### Chat, providers e conteúdo
