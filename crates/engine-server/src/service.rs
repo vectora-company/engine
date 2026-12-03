@@ -9,6 +9,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(test)]
+use std::collections::VecDeque;
+
 use async_stream::stream;
 use axum::{
     Json, Router,
@@ -57,6 +60,7 @@ const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 300;
 const MAX_PROVIDER_TIMEOUT_SECS: u64 = 1800;
 const MAX_TOKEN_BYTES: usize = 4096;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,6 +318,21 @@ struct AppState {
     run_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     run_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
     run_permits: Arc<Mutex<HashMap<String, OwnedSemaphorePermit>>>,
+    #[cfg(test)]
+    mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
+}
+
+impl AppState {
+    fn provider_client(
+        &self,
+        config: ProviderClientConfig,
+    ) -> Result<ProviderClient, vectora_engine::chat::ChatError> {
+        #[cfg(test)]
+        if let Some(mock_provider) = &self.mock_provider {
+            return Ok(ProviderClient::Mock(mock_provider.clone()));
+        }
+        ProviderClient::new(config)
+    }
 }
 
 #[derive(Deserialize)]
@@ -359,6 +378,53 @@ pub struct RunSnapshot {
     pub sequence: u64,
     pub provider: Option<String>,
     pub model: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RunOperationStatus {
+    Accepted(AcceptedStatus),
+    Lifecycle(RunStatus),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AcceptedStatus {
+    Accepted,
+}
+
+#[derive(Serialize)]
+struct RunOperationResponse {
+    run_id: String,
+    status: RunOperationStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_provider_stopped: Option<bool>,
+}
+
+impl RunOperationResponse {
+    fn accepted(run_id: String) -> Self {
+        Self {
+            run_id,
+            status: RunOperationStatus::Accepted(AcceptedStatus::Accepted),
+            remote_provider_stopped: None,
+        }
+    }
+
+    fn lifecycle(run_id: String, status: RunStatus) -> Self {
+        Self {
+            run_id,
+            status: RunOperationStatus::Lifecycle(status),
+            remote_provider_stopped: None,
+        }
+    }
+
+    fn cancellation(run_id: String, status: RunStatus) -> Self {
+        Self {
+            run_id,
+            status: RunOperationStatus::Lifecycle(status),
+            remote_provider_stopped: Some(false),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -425,6 +491,25 @@ impl IntoResponse for ApiError {
 }
 
 pub fn build_router(config: ServerConfig) -> Result<Router, ServerError> {
+    build_router_inner(
+        config,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+fn build_router_with_completions(
+    config: ServerConfig,
+    completions: Vec<ChatCompletion>,
+) -> Result<Router, ServerError> {
+    build_router_inner(config, Some(Arc::new(Mutex::new(completions.into()))))
+}
+
+fn build_router_inner(
+    config: ServerConfig,
+    #[cfg(test)] mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
+) -> Result<Router, ServerError> {
     config.validate()?;
     let path = &config.sqlite_path;
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -449,6 +534,8 @@ pub fn build_router(config: ServerConfig) -> Result<Router, ServerError> {
         run_locks: Arc::new(Mutex::new(HashMap::new())),
         run_tasks: Arc::new(Mutex::new(HashMap::new())),
         run_permits: Arc::new(Mutex::new(HashMap::new())),
+        #[cfg(test)]
+        mock_provider,
     };
     let protected = Router::new()
         .route("/v1/runs", post(create_run))
@@ -662,11 +749,20 @@ fn openapi_document() -> Value {
       "servers":[{"url":"/"}], "security":[{"serviceBearer":[]}],
       "components":{"securitySchemes":{"serviceBearer":{"type":"http","scheme":"bearer"}},"schemas":{
         "ApiError":{"type":"object","required":["code","message","request_id"],"properties":{"code":{"type":"string"},"message":{"type":"string"},"request_id":{"type":"string"}}},
-        "RunAccepted":{"type":"object","required":["run_id","status","query_url"],"properties":{"run_id":{"type":"string"},"status":{"type":"string"},"query_url":{"type":"string"}}},
-        "CreateRunRequest":{"type":"object","required":["identity","request","provider","model","tools"],"properties":{"identity":{"type":"object","description":"RunIdentity do contrato vectora-engine."},"request":{"type":"object","description":"ChatRequest do contrato vectora-engine."},"provider":{"type":"string"},"model":{"type":"string"},"tools":{"type":"array","items":{"type":"object","description":"ToolContract do contrato vectora-engine."}},"policy":{"type":"object","description":"Snapshot de policy opcional vinculado à identidade."}}},
-        "ToolResultRequest":{"type":"object","required":["result"],"properties":{"result":{"type":"object","description":"ToolResult correlacionado ao run, turno e chamada."}}},
-        "ApprovalRequest":{"type":"object","required":["approval_id","approved"],"properties":{"approval_id":{"type":"string"},"approved":{"type":"boolean"},"grant":{"type":"object","description":"ApprovalGrant vinculada ao binding quando approved=true."}}},
-        "RunSnapshot":{"type":"object","required":["run_id","thread_id","turn_id","status","sequence"],"properties":{"run_id":{"type":"string"},"thread_id":{"type":"string"},"turn_id":{"type":"string"},"status":{"type":"string"},"sequence":{"type":"integer","minimum":0},"provider":{"type":"string"},"model":{"type":"string"}}}
+        "RunStatus":{"type":"string","enum":["planned","running","waiting_approval","waiting_provider","tool_running","verifying","completed","degraded","failed","cancelled","recovery_required"]},
+        "RunOperationStatus":{"oneOf":[{"type":"string","const":"accepted"},{"$ref":"#/components/schemas/RunStatus"}]},
+        "RunOperationResponse":{"type":"object","required":["run_id","status"],"properties":{"run_id":{"type":"string","minLength":1},"status":{"$ref":"#/components/schemas/RunOperationStatus"},"remote_provider_stopped":{"type":"boolean","const":false}}},
+        "RunAccepted":{"type":"object","required":["run_id","status","query_url"],"properties":{"run_id":{"type":"string","minLength":1},"status":{"$ref":"#/components/schemas/RunStatus"},"query_url":{"type":"string","format":"uri-reference"}}},
+        "RunIdentity":{"type":"object","required":["contract_version","run_id","idempotency_key","thread_id","turn_id"],"properties":{"contract_version":{"type":"integer","const":1},"run_id":{"type":"string","minLength":1},"idempotency_key":{"type":"string","minLength":1},"thread_id":{"type":"string","minLength":1},"turn_id":{"type":"string","minLength":1},"actor_id":{"type":["string","null"]},"scope_id":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"capabilities":{"type":"array","items":{"type":"string"}}}},
+        "ChatRequest":{"type":"object","required":["contract_version","model","messages"],"properties":{"contract_version":{"type":"integer","const":1},"model":{"type":"string","minLength":1},"messages":{"type":"array","minItems":1,"items":{"type":"object","description":"Message do contrato chat do vectora-engine."}},"options":{"type":"object","description":"GenerationOptions do contrato chat do vectora-engine."},"tools":{"type":"array","items":{"type":"object","description":"ToolDefinition do contrato chat do vectora-engine."}},"extensions":{"type":"object","additionalProperties":true}}},
+        "ToolContract":{"type":"object","required":["contract_version","schema_version","name","input_schema","required_capability","timeout_ms","effect","idempotency"],"properties":{"contract_version":{"type":"integer","const":1},"schema_version":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"description":{"type":["string","null"]},"input_schema":{"type":"object"},"output_schema":{"type":["object","null"]},"required_capability":{"type":"string","minLength":1},"timeout_ms":{"type":"integer","minimum":1},"effect":{"type":"string","enum":["read_only","external_effect","destructive"]},"idempotency":{"type":"string","enum":["not_guaranteed","idempotent","requires_key"]}}},
+        "RunPolicyInput":{"type":"object","additionalProperties":false,"required":["digest","revision"],"properties":{"digest":{"type":"string","minLength":1},"revision":{"type":"string","minLength":1},"disabled_tools":{"type":"array","items":{"type":"string"}},"denied_capabilities":{"type":"array","items":{"type":"string"}},"untrusted_content":{"type":"boolean"},"approval_mode":{"type":["string","null"],"enum":["require_all_effects","require_destructive","capability_only",null]}}},
+        "CreateRunRequest":{"type":"object","additionalProperties":false,"required":["identity","request","provider","model","tools"],"properties":{"identity":{"$ref":"#/components/schemas/RunIdentity"},"request":{"$ref":"#/components/schemas/ChatRequest"},"provider":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"tools":{"type":"array","items":{"$ref":"#/components/schemas/ToolContract"}},"policy":{"$ref":"#/components/schemas/RunPolicyInput"}}},
+        "ToolResult":{"type":"object","required":["contract_version","run_id","turn_id","call_id","tool_name","status","effect_state","parts"],"properties":{"contract_version":{"type":"integer","const":2},"run_id":{"type":"string","minLength":1},"turn_id":{"type":"string","minLength":1},"call_id":{"type":"string","minLength":1},"tool_name":{"type":"string","minLength":1},"status":{"type":"string","enum":["succeeded","failed","denied","cancelled","timed_out"]},"effect_state":{"type":"string","enum":["not_applicable","not_applied","applied","unknown"]},"code":{"type":["string","null"]},"parts":{"type":"array","items":{"oneOf":[{"type":"object","required":["type","text"],"properties":{"type":{"const":"text"},"text":{"type":"string"}}},{"type":"object","required":["type","media_ref"],"properties":{"type":{"const":"image"},"media_ref":{"type":"object"}}}]}}}},
+        "ToolResultRequest":{"type":"object","additionalProperties":false,"required":["result"],"properties":{"result":{"$ref":"#/components/schemas/ToolResult"}}},
+        "ApprovalGrant":{"type":"object","required":["contract_version","binding_digest","approved_by","issued_at_ms","expires_at_ms"],"properties":{"contract_version":{"type":"integer","const":1},"binding_digest":{"type":"string","minLength":1},"approved_by":{"type":"string","minLength":1},"issued_at_ms":{"type":"integer","minimum":0},"expires_at_ms":{"type":"integer","minimum":0}}},
+        "ApprovalRequest":{"type":"object","additionalProperties":false,"required":["approval_id","approved"],"properties":{"approval_id":{"type":"string","minLength":1},"approved":{"type":"boolean"},"grant":{"oneOf":[{"$ref":"#/components/schemas/ApprovalGrant"},{"type":"null"}]}}},
+        "RunSnapshot":{"type":"object","required":["run_id","thread_id","turn_id","status","sequence"],"properties":{"run_id":{"type":"string"},"thread_id":{"type":"string"},"turn_id":{"type":"string"},"status":{"$ref":"#/components/schemas/RunStatus"},"sequence":{"type":"integer","minimum":0},"provider":{"type":"string"},"model":{"type":"string"}}}
       }},
       "paths":{
         "/health/live":{"get":{"security":[],"responses":{"204":{"description":"Processo HTTP ativo"}}}},
@@ -675,10 +771,10 @@ fn openapi_document() -> Value {
         "/v1/runs":{"post":{"parameters":[{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateRunRequest"}}}},"responses":{"202":{"description":"Run admitida","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunAccepted"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Chave idempotente conflitante"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Request inválido"}}}},
         "/v1/runs/{run_id}":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Snapshot de lifecycle","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunSnapshot"}}}},"401":{"description":"Token ausente ou inválido"},"404":{"description":"Run não encontrada"}}}},
         "/v1/runs/{run_id}/events":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"Last-Event-ID","in":"header","schema":{"type":"string"}}],"responses":{"200":{"description":"Eventos ordenados em SSE"},"409":{"description":"Cursor inválido ou gap"}}}},
-        "/v1/runs/{run_id}/tool-results/{tool_call_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"tool_call_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ToolResultRequest"}}}},"responses":{"202":{"description":"Resultado persistido"},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Resultado incompatível"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Resultado inválido"}}}},
-        "/v1/runs/{run_id}/reconcile/{tool_call_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"tool_call_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ToolResultRequest"}}}},"responses":{"202":{"description":"Reconciliação externa registrada"},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Resultado não reconciliável ou conflitante"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Resultado inválido"}}}},
-        "/v1/runs/{run_id}/approvals/{approval_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"approval_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApprovalRequest"}}}},"responses":{"202":{"description":"Decisão registrada"},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Aprovação fora de escopo"},"422":{"description":"Grant inválido"}}}},
-        "/v1/runs/{run_id}/cancel":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"202":{"description":"Cancelamento local persistido"},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Run não pode ser cancelada"}}}}
+        "/v1/runs/{run_id}/tool-results/{tool_call_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"tool_call_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ToolResultRequest"}}}},"responses":{"202":{"description":"Resultado persistido","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Resultado incompatível"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Resultado inválido"}}}},
+        "/v1/runs/{run_id}/reconcile/{tool_call_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"tool_call_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ToolResultRequest"}}}},"responses":{"202":{"description":"Reconciliação externa registrada","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Resultado não reconciliável ou conflitante"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Resultado inválido"}}}},
+        "/v1/runs/{run_id}/approvals/{approval_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"approval_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApprovalRequest"}}}},"responses":{"202":{"description":"Decisão registrada","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Aprovação fora de escopo"},"422":{"description":"Grant inválido"}}}},
+        "/v1/runs/{run_id}/cancel":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"202":{"description":"Cancelamento local persistido","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Run não pode ser cancelada"}}}}
       }
     })
 }
@@ -924,8 +1020,9 @@ async fn create_run(
         .sync_conversation_events(&input.identity.thread_id, &input.identity.run_id, now)
         .map_err(|_| ApiError::unavailable())?;
     drop(run_state);
-    let provider =
-        ProviderClient::new(provider_config.client).map_err(|_| ApiError::bad_request())?;
+    let provider = state
+        .provider_client(provider_config.client)
+        .map_err(|_| ApiError::bad_request())?;
     let api_state = state.clone();
     let identity = input.identity.clone();
     let tools = input.tools.clone();
@@ -935,26 +1032,15 @@ async fn create_run(
         .lock()
         .await
         .insert(input.identity.run_id.clone(), permit);
-    let task = tokio::spawn(async move {
-        if drive_model(
-            api_state.clone(),
-            identity.clone(),
-            request,
-            tools,
-            provider,
-            running.state,
-        )
-        .await
-        .is_err()
-        {
-            mark_recovery_required(&api_state, &identity).await;
-        }
-    });
-    state
-        .run_tasks
-        .lock()
-        .await
-        .insert(input.identity.run_id.clone(), task.abort_handle());
+    spawn_model_turn(
+        &api_state,
+        identity,
+        request,
+        tools,
+        provider,
+        running.state,
+    )
+    .await;
     Ok((
         StatusCode::ACCEPTED,
         Json(RunAccepted {
@@ -1005,6 +1091,8 @@ fn validate_create_input(
 enum ProviderClient {
     OpenAi(vectora_engine::chat::OpenAiCompatibleClient),
     Native(vectora_engine::chat::NativeChatClient),
+    #[cfg(test)]
+    Mock(Arc<Mutex<VecDeque<ChatCompletion>>>),
 }
 
 impl ProviderClient {
@@ -1041,6 +1129,12 @@ impl ProviderClient {
         match self {
             Self::OpenAi(client) => client.complete(request).await,
             Self::Native(client) => client.complete(request).await,
+            #[cfg(test)]
+            Self::Mock(completions) => completions.lock().await.pop_front().ok_or(
+                vectora_engine::chat::ChatError::InvalidConfiguration(
+                    "test provider has no queued completion",
+                ),
+            ),
         }
     }
 }
@@ -1091,6 +1185,40 @@ async fn drive_model(
     };
     save_pending_completion(&state, &identity, &completion).await?;
     process_completion(state, identity, completion, tools).await
+}
+
+async fn spawn_model_turn(
+    state: &AppState,
+    identity: RunIdentity,
+    request: ChatRequest,
+    tools: Vec<ToolContract>,
+    provider: ProviderClient,
+    running: DurableRunLifecycleState,
+) {
+    let mut run_tasks = state.run_tasks.lock().await;
+    let task_state = state.clone();
+    let task_identity = identity.clone();
+    let task = tokio::spawn(async move {
+        if drive_model(
+            task_state.clone(),
+            task_identity.clone(),
+            request,
+            tools,
+            provider,
+            running,
+        )
+        .await
+        .is_err()
+        {
+            mark_recovery_required(&task_state, &task_identity).await;
+        }
+        task_state
+            .run_tasks
+            .lock()
+            .await
+            .remove(&task_identity.run_id);
+    });
+    run_tasks.insert(identity.run_id, task.abort_handle());
 }
 
 async fn mark_recovery_required(state: &AppState, identity: &RunIdentity) {
@@ -1441,9 +1569,10 @@ async fn append_event(
     timestamp_ms: u64,
 ) -> Result<(), ApiError> {
     let event_id = format!(
-        "server-event:{}:{}:{}",
+        "server-event:{}:{}:{}:{}",
         identity.run_id,
         timestamp_ms,
+        EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
         event_slug(&kind)
     );
     append_event_with_id(state, identity, step_id, kind, timestamp_ms, event_id).await
@@ -1645,7 +1774,7 @@ async fn run_events(
                 let payload = serde_json::to_string(&event).unwrap_or_default();
                 yield Ok(Event::default().id(event.event_id.clone()).event(event_name(&event.kind)).data(payload));
             }
-            let terminal = sse_state.runs.lock().await.load_latest(&run_id_for_stream).ok().flatten().is_some_and(|state| matches!(state.lifecycle.status, RunStatus::Completed | RunStatus::Degraded | RunStatus::Failed | RunStatus::Cancelled));
+            let terminal = sse_state.runs.lock().await.load_latest(&run_id_for_stream).ok().flatten().is_some_and(|state| matches!(state.lifecycle.status, RunStatus::Completed | RunStatus::Degraded | RunStatus::Failed | RunStatus::Cancelled | RunStatus::RecoveryRequired));
             if terminal { break; }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -1676,18 +1805,17 @@ async fn submit_tool_result(
     State(state): State<AppState>,
     AxumPath((run_id, call_id)): AxumPath<(String, String)>,
     Json(input): Json<ToolResultRequest>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<RunOperationResponse>), ApiError> {
     let operation_lock = run_lock(&state, &run_id).await;
     let _operation_guard = operation_lock.lock().await;
-    let identity = state
+    let latest_run = state
         .runs
         .lock()
         .await
         .load_latest(&run_id)
         .map_err(|_| ApiError::unavailable())?
-        .ok_or_else(ApiError::not_found)?
-        .lifecycle
-        .identity;
+        .ok_or_else(ApiError::not_found)?;
+    let identity = latest_run.lifecycle.identity.clone();
     if input.result.call_id != call_id
         || input.result.run_id != run_id
         || input.result.turn_id != identity.turn_id
@@ -1752,12 +1880,15 @@ async fn submit_tool_result(
             .await?;
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({"run_id":run_id,"status":"accepted"})),
+                Json(RunOperationResponse::accepted(run_id)),
             ));
         }
         return Err(ApiError::conflict());
     };
     if pending.tool_name != input.result.tool_name {
+        return Err(ApiError::conflict());
+    }
+    if latest_run.lifecycle.status != RunStatus::ToolRunning {
         return Err(ApiError::conflict());
     }
     advance_tool_result(&current.loop_state, input.result.clone())
@@ -1836,7 +1967,8 @@ async fn submit_tool_result(
                 .providers
                 .get(&provider_name)
                 .ok_or_else(ApiError::conflict)?;
-            let provider = ProviderClient::new(provider_cfg.client.clone())
+            let provider = state
+                .provider_client(provider_cfg.client.clone())
                 .map_err(|_| ApiError::unavailable())?;
             let tools = load_run_tools(&state, &identity).await?;
             let latest = state
@@ -1856,21 +1988,15 @@ async fn submit_tool_result(
                     &format!("tool-results-ready:{}:{}", run_id, now_ms()),
                 )
                 .map_err(map_run_error)?;
-            drop(_operation_guard);
-            if drive_model(
-                state.clone(),
+            spawn_model_turn(
+                &state,
                 identity.clone(),
                 request,
                 tools,
                 provider,
                 resumed.state,
             )
-            .await
-            .is_err()
-            {
-                mark_recovery_required(&state, &identity).await;
-                return Err(ApiError::unavailable());
-            }
+            .await;
         }
         ModelToolLoopAction::RecoveryRequired { .. } => {
             let latest = state
@@ -1904,7 +2030,7 @@ async fn submit_tool_result(
     }
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"run_id":run_id,"status":"accepted"})),
+        Json(RunOperationResponse::accepted(run_id)),
     ))
 }
 
@@ -1912,7 +2038,7 @@ async fn reconcile_tool_result(
     State(state): State<AppState>,
     AxumPath((run_id, call_id)): AxumPath<(String, String)>,
     Json(input): Json<ToolResultRequest>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<RunOperationResponse>), ApiError> {
     let operation_lock = run_lock(&state, &run_id).await;
     let _operation_guard = operation_lock.lock().await;
     let lifecycle = state
@@ -1958,7 +2084,10 @@ async fn reconcile_tool_result(
         if !previous.is_empty() {
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({"run_id":run_id,"status":lifecycle.lifecycle.status})),
+                Json(RunOperationResponse::lifecycle(
+                    run_id,
+                    lifecycle.lifecycle.status,
+                )),
             ));
         }
         return Err(ApiError::conflict());
@@ -1975,7 +2104,10 @@ async fn reconcile_tool_result(
         if !previous.is_empty() {
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({"run_id":run_id,"status":lifecycle.lifecycle.status})),
+                Json(RunOperationResponse::lifecycle(
+                    run_id,
+                    lifecycle.lifecycle.status,
+                )),
             ));
         }
         return Err(ApiError::conflict());
@@ -2067,7 +2199,8 @@ async fn reconcile_tool_result(
                 .providers
                 .get(&provider_name)
                 .ok_or_else(ApiError::conflict)?;
-            let provider = ProviderClient::new(provider_config.client.clone())
+            let provider = state
+                .provider_client(provider_config.client.clone())
                 .map_err(|_| ApiError::unavailable())?;
             let tools = load_run_tools(&state, &identity).await?;
             let running = state
@@ -2087,20 +2220,15 @@ async fn reconcile_tool_result(
                     .await
                     .insert(run_id.clone(), permit);
             }
-            if drive_model(
-                state.clone(),
+            spawn_model_turn(
+                &state,
                 identity.clone(),
                 request,
                 tools,
                 provider,
                 running.state,
             )
-            .await
-            .is_err()
-            {
-                mark_recovery_required(&state, &identity).await;
-                return Err(ApiError::unavailable());
-            }
+            .await;
         }
         ModelToolLoopAction::RecoveryRequired { .. } => {}
         ModelToolLoopAction::Cancelled { .. } => {
@@ -2127,7 +2255,7 @@ async fn reconcile_tool_result(
     }
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"run_id":run_id,"status":"accepted"})),
+        Json(RunOperationResponse::accepted(run_id)),
     ))
 }
 
@@ -2143,7 +2271,7 @@ async fn resolve_approval(
     State(state): State<AppState>,
     AxumPath((run_id, approval_id)): AxumPath<(String, String)>,
     Json(input): Json<ApprovalInput>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
+) -> Result<(StatusCode, Json<RunOperationResponse>), ApiError> {
     let operation_lock = run_lock(&state, &run_id).await;
     let operation_guard = operation_lock.lock().await;
     let identity = state
@@ -2192,7 +2320,10 @@ async fn resolve_approval(
         if prior_denial && !input.approved {
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({"run_id":run_id,"status":RunStatus::Cancelled})),
+                Json(RunOperationResponse::lifecycle(
+                    run_id,
+                    RunStatus::Cancelled,
+                )),
             ));
         }
         return Err(ApiError::conflict());
@@ -2208,7 +2339,10 @@ async fn resolve_approval(
         if current_run.lifecycle.status != RunStatus::WaitingApproval {
             return Ok((
                 StatusCode::ACCEPTED,
-                Json(json!({"run_id":run_id,"status":current_run.lifecycle.status})),
+                Json(RunOperationResponse::lifecycle(
+                    run_id,
+                    current_run.lifecycle.status,
+                )),
             ));
         }
     }
@@ -2252,7 +2386,10 @@ async fn resolve_approval(
         state.run_permits.lock().await.remove(&run_id);
         return Ok((
             StatusCode::ACCEPTED,
-            Json(json!({"run_id":run_id,"status":cancelled.state.lifecycle.status})),
+            Json(RunOperationResponse::lifecycle(
+                run_id,
+                cancelled.state.lifecycle.status,
+            )),
         ));
     }
     let grant = input.grant.ok_or_else(ApiError::bad_request)?;
@@ -2302,7 +2439,7 @@ async fn resolve_approval(
     }
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"run_id":run_id,"status":"accepted"})),
+        Json(RunOperationResponse::accepted(run_id)),
     ))
 }
 
@@ -2334,9 +2471,10 @@ async fn cancel_run(
     ) {
         return Ok((
             StatusCode::ACCEPTED,
-            Json(
-                json!({"run_id":run_id,"status":current.lifecycle.status,"remote_provider_stopped":false}),
-            ),
+            Json(RunOperationResponse::cancellation(
+                run_id,
+                current.lifecycle.status,
+            )),
         ));
     }
     let loop_state = state
@@ -2383,9 +2521,10 @@ async fn cancel_run(
     state.run_permits.lock().await.remove(&run_id);
     Ok((
         StatusCode::ACCEPTED,
-        Json(
-            json!({"run_id":run_id,"status":transitioned.state.lifecycle.status,"remote_provider_stopped":false}),
-        ),
+        Json(RunOperationResponse::cancellation(
+            run_id,
+            transitioned.state.lifecycle.status,
+        )),
     ))
 }
 
@@ -2461,6 +2600,569 @@ mod tests {
         }
     }
 
+    fn test_completion(tool_call: Option<(&str, &str, &str)>) -> ChatCompletion {
+        let tool_calls = tool_call
+            .map(|(call_id, name, arguments)| {
+                vec![vectora_engine::chat::ToolCall {
+                    id: call_id.into(),
+                    name: name.into(),
+                    arguments: vectora_engine::chat::ToolArguments::from_json(arguments),
+                }]
+            })
+            .unwrap_or_default();
+        ChatCompletion {
+            contract_version: CHAT_CONTRACT_VERSION,
+            id: Some("mock-completion".into()),
+            selected_model_id: None,
+            content: "test answer".into(),
+            reasoning: None,
+            finish_reason: Some(if tool_calls.is_empty() {
+                vectora_engine::chat::FinishReason::Stop
+            } else {
+                vectora_engine::chat::FinishReason::ToolCalls
+            }),
+            tool_calls,
+            usage: None,
+            media_decisions: vec![],
+        }
+    }
+
+    fn tool_contract(effect: &str) -> Value {
+        json!({
+            "contract_version": vectora_engine::harness::TOOL_CONTRACT_VERSION,
+            "schema_version": "test.v1",
+            "name": "echo",
+            "description": "Returns its input",
+            "input_schema": {
+                "type":"object",
+                "properties":{"value":{"type":"string"}},
+                "required":["value"],
+                "additionalProperties":false
+            },
+            "output_schema": {
+                "type":"array",
+                "minItems":1,
+                "items":{
+                    "type":"object",
+                    "required":["type","text"],
+                    "properties":{"type":{"const":"text"},"text":{"type":"string"}},
+                    "additionalProperties":false
+                }
+            },
+            "required_capability":"test.echo",
+            "timeout_ms":1000,
+            "effect":effect,
+            "idempotency":"idempotent"
+        })
+    }
+
+    fn create_body(run_id: &str, effect: &str) -> Value {
+        let turn_id = format!("turn-{run_id}");
+        json!({
+            "identity": {
+                "contract_version": RUN_CONTRACT_VERSION,
+                "run_id": run_id,
+                "idempotency_key": turn_id,
+                "thread_id": format!("thread-{run_id}"),
+                "turn_id": turn_id,
+                "actor_id": "test-actor",
+                "scope_id": SERVICE_SCOPE,
+                "capabilities": ["test.echo"]
+            },
+            "request": {
+                "contract_version": CHAT_CONTRACT_VERSION,
+                "model": "test-model",
+                "messages": [{"role":"user","content":"run this"}]
+            },
+            "provider": "local",
+            "model": "test-model",
+            "tools": [tool_contract(effect)]
+        })
+    }
+
+    fn authorized_json_request(method: &str, path: &str, body: Value) -> Request<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, "Bearer test-service-token")
+            .header(header::CONTENT_TYPE, "application/json");
+        if path == "/v1/runs"
+            && let Some(key) = body["identity"]["idempotency_key"].as_str()
+        {
+            builder = builder.header("idempotency-key", key);
+        }
+        builder.body(Body::from(body.to_string())).unwrap()
+    }
+
+    async fn wait_for_status(app: &Router, run_id: &str, expected: RunStatus) {
+        let expected = serde_json::to_value(expected).unwrap();
+        for _ in 0..200 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/v1/runs/{run_id}"))
+                        .header(header::AUTHORIZATION, "Bearer test-service-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            if response.status() == StatusCode::OK {
+                let snapshot: Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                        .unwrap();
+                if snapshot["status"] == expected {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("run {run_id} did not reach {expected}");
+    }
+
+    fn tool_result_body(run_id: &str, turn_id: &str, text: Option<&str>) -> Value {
+        let parts = text
+            .map(|text| json!([{"type":"text","text":text}]))
+            .unwrap_or_else(|| json!([]));
+        json!({
+            "result": {
+                "contract_version": vectora_engine::harness::TOOL_RESULT_CONTRACT_VERSION,
+                "run_id": run_id,
+                "turn_id": turn_id,
+                "call_id": "call-1",
+                "tool_name": "echo",
+                "status": "succeeded",
+                "effect_state": "not_applicable",
+                "parts": parts
+            }
+        })
+    }
+
+    fn read_approval_id(path: &Path, run_id: &str, thread_id: &str) -> String {
+        let ledger = SqliteLedger::open_persistent(path).unwrap();
+        ledger
+            .conversation_history(SERVICE_SCOPE, thread_id, None, 1000)
+            .unwrap()
+            .events
+            .into_iter()
+            .find_map(|event| {
+                (event.run_id.as_deref() == Some(run_id))
+                    .then_some(event.kind)
+                    .and_then(|kind| match kind {
+                        ConversationEventKind::ApprovalRequested { approval_id } => {
+                            Some(approval_id)
+                        }
+                        _ => None,
+                    })
+            })
+            .expect("approval request event should be persisted")
+    }
+
+    #[tokio::test]
+    async fn tool_result_route_rejects_bad_correlation_and_schema_then_is_idempotent() {
+        let config = config("tool-results-route");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(
+            config,
+            vec![
+                test_completion(Some(("call-1", "echo", r#"{"value":"hello"}"#))),
+                test_completion(None),
+            ],
+        )
+        .unwrap();
+        let run_id = "run-tool-result-route";
+        let turn_id = format!("turn-{run_id}");
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(run_id, "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let mut wrong_correlation = tool_result_body(run_id, &turn_id, Some("ok"));
+        wrong_correlation["result"]["turn_id"] = json!("another-turn");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                wrong_correlation,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                tool_result_body(run_id, &turn_id, None),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let valid_result = tool_result_body(run_id, &turn_id, Some("ok"));
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                valid_result.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::Completed).await;
+
+        let duplicate = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                valid_result,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
+
+        let conflicting = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                tool_result_body(run_id, &turn_id, Some("different")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(conflicting.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn approval_route_rejects_expired_grants_and_accepts_matching_grants() {
+        let config = config("approval-route");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(
+            config,
+            vec![
+                test_completion(Some(("call-1", "echo", r#"{"value":"hello"}"#))),
+                test_completion(Some(("call-1", "echo", r#"{"value":"hello"}"#))),
+            ],
+        )
+        .unwrap();
+        let run_id = "run-approval-route";
+        let thread_id = format!("thread-{run_id}");
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(run_id, "destructive"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::WaitingApproval).await;
+        let approval_id = read_approval_id(&path, run_id, &thread_id);
+        let now = now_ms();
+
+        let expired = json!({
+            "approval_id":approval_id,
+            "approved":true,
+            "grant":{
+                "contract_version":TOOL_POLICY_CONTRACT_VERSION,
+                "binding_digest":approval_id,
+                "approved_by":"test-approver",
+                "issued_at_ms":now.saturating_sub(2000),
+                "expires_at_ms":now.saturating_sub(1000)
+            }
+        });
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/approvals/{approval_id}"),
+                expired,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        wait_for_status(&app, run_id, RunStatus::WaitingApproval).await;
+
+        let grant = json!({
+            "approval_id":approval_id,
+            "approved":true,
+            "grant":{
+                "contract_version":TOOL_POLICY_CONTRACT_VERSION,
+                "binding_digest":approval_id,
+                "approved_by":"test-approver",
+                "issued_at_ms":now,
+                "expires_at_ms":now + 60_000
+            }
+        });
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/approvals/{approval_id}"),
+                grant.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let repeated = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/approvals/{approval_id}"),
+                grant,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(repeated.status(), StatusCode::ACCEPTED);
+        let mut changed = json!({"approval_id":approval_id,"approved":false});
+        changed["approval_id"] = json!(approval_id);
+        let conflicting = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/approvals/{approval_id}"),
+                changed,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(conflicting.status(), StatusCode::CONFLICT);
+
+        let denied_run_id = "run-approval-denied";
+        let denied_thread_id = format!("thread-{denied_run_id}");
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(denied_run_id, "destructive"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, denied_run_id, RunStatus::WaitingApproval).await;
+        let denied_approval_id = read_approval_id(&path, denied_run_id, &denied_thread_id);
+        let denial = json!({"approval_id":denied_approval_id,"approved":false});
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{denied_run_id}/approvals/{denied_approval_id}"),
+                denial.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, denied_run_id, RunStatus::Cancelled).await;
+        let duplicate_denial = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{denied_run_id}/approvals/{denied_approval_id}"),
+                denial,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(duplicate_denial.status(), StatusCode::ACCEPTED);
+        let conflicting_approval = app
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{denied_run_id}/approvals/{denied_approval_id}"),
+                json!({"approval_id":denied_approval_id,"approved":true}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(conflicting_approval.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn cancellation_marks_uncertain_tool_effect_and_blocks_late_result() {
+        let config = config("cancel-uncertain-tool");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(
+            config,
+            vec![test_completion(Some((
+                "call-1",
+                "echo",
+                r#"{"value":"hello"}"#,
+            )))],
+        )
+        .unwrap();
+        let run_id = "run-cancel-tool";
+        let turn_id = format!("turn-{run_id}");
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(run_id, "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let cancel = || {
+            Request::post(format!("/v1/runs/{run_id}/cancel"))
+                .header(header::AUTHORIZATION, "Bearer test-service-token")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = app.clone().oneshot(cancel()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["status"], "recovery_required");
+        assert_eq!(body["remote_provider_stopped"], false);
+
+        let late_result = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                tool_result_body(run_id, &turn_id, Some("late")),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(late_result.status(), StatusCode::CONFLICT);
+
+        let repeated = app.clone().oneshot(cancel()).await.unwrap();
+        assert_eq!(repeated.status(), StatusCode::ACCEPTED);
+        let repeated: Value =
+            serde_json::from_slice(&to_bytes(repeated.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(repeated["status"], "recovery_required");
+
+        let events = app
+            .oneshot(
+                Request::get(format!("/v1/runs/{run_id}/events"))
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let events = String::from_utf8(
+            to_bytes(events.into_body(), 64 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(events.contains("run.recovery_required"));
+        let ledger = SqliteLedger::open_persistent(path.clone()).unwrap();
+        assert!(
+            ledger
+                .read(SERVICE_SCOPE, &format!("tool_result:{run_id}:call-1"), 0, 1)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_unconfigured_provider_model_and_idempotency_header_mismatch() {
+        let config = config("admission-negative");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(config, vec![]).unwrap();
+        let run_id = "run-admission-negative";
+
+        let mut invalid_provider = create_body(run_id, "read_only");
+        invalid_provider["provider"] = json!("not-allowlisted");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                invalid_provider,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let mut invalid_model = create_body(run_id, "read_only");
+        invalid_model["model"] = json!("not-allowlisted");
+        invalid_model["request"]["model"] = json!("not-allowlisted");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request("POST", "/v1/runs", invalid_model))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let body = create_body(run_id, "read_only");
+        let response = app
+            .oneshot(
+                Request::post("/v1/runs")
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .header("idempotency-key", "another-key")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let ledger = SqliteLedger::open_persistent(path.clone()).unwrap();
+        assert!(
+            ledger
+                .run_reservations(SERVICE_SCOPE, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn request_body_limit_returns_safe_json_without_admitting_a_run() {
+        let config = config("request-limit");
+        let path = config.sqlite_path.clone();
+        let app = build_router(config).unwrap();
+        let body = format!("{{\"oversized\":\"{}\"}}", "x".repeat(8192));
+        let response = app
+            .oneshot(
+                Request::post("/v1/runs")
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let error: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(error["code"], "payload_too_large");
+        assert!(
+            error["request_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("req-"))
+        );
+        let ledger = SqliteLedger::open_persistent(path.clone()).unwrap();
+        assert!(
+            ledger
+                .run_reservations(SERVICE_SCOPE, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn rejects_unsafe_bind_and_invalid_server_limits_before_listener_creation() {
         let mut invalid_config = config("validation");
@@ -2491,6 +3193,68 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn configuration_file_loads_and_debug_output_redacts_private_values() {
+        let config = config("config-load");
+        let path = std::env::temp_dir().join(format!(
+            "engine-server-config-{}-{}.toml",
+            std::process::id(),
+            now_ms()
+        ));
+        let source = format!(
+            "version = 1\nscope_id = \"test-scope\"\nbind = \"127.0.0.1:8787\"\nsqlite_path = {:?}\nservice_token = \"service-secret-marker\"\n\n[providers.local]\nmodels = [\"test-model\"]\n\n[providers.local.client]\nprotocol = \"native\"\n\n[providers.local.client.settings]\nprovider = \"ollama\"\nbase_url = \"http://127.0.0.1:11434/api\"\napi_key = \"provider-secret-marker\"\n",
+            config.sqlite_path.display().to_string()
+        );
+        std::fs::write(&path, &source).unwrap();
+        let loaded = ServerConfig::load(Some(&path)).unwrap();
+        assert_eq!(loaded.scope_id, "test-scope");
+        let debug = format!("{loaded:?}");
+        assert!(!debug.contains("service-secret-marker"));
+        assert!(!debug.contains("provider-secret-marker"));
+        assert!(!debug.contains(&config.sqlite_path.display().to_string()));
+        assert!(debug.contains("[REDACTED]"));
+
+        std::fs::write(&path, format!("{source}\nunknown_setting = true\n")).unwrap();
+        assert!(matches!(
+            ServerConfig::load(Some(&path)),
+            Err(ServerError::InvalidConfiguration)
+        ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn provider_failure_requires_recovery_and_is_not_retried() {
+        let config = config("provider-failure");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(config, vec![]).unwrap();
+        let run_id = "run-provider-failure";
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(run_id, "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::RecoveryRequired).await;
+
+        let snapshot = app
+            .oneshot(
+                Request::get(format!("/v1/runs/{run_id}"))
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let snapshot: Value =
+            serde_json::from_slice(&to_bytes(snapshot.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(snapshot["status"], "recovery_required");
+        let _ = std::fs::remove_file(path);
+    }
+
     #[tokio::test]
     async fn health_is_minimal_and_control_routes_require_the_bearer() {
         let config = config("auth");
@@ -2518,6 +3282,18 @@ mod tests {
         let body: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["code"], "unauthorized");
         assert!(body.get("run_id").is_none());
+
+        let invalid_token = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/runs/unknown")
+                    .header(header::AUTHORIZATION, "Bearer incorrect-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_token.status(), StatusCode::UNAUTHORIZED);
 
         let missing = app
             .clone()
@@ -2551,6 +3327,20 @@ mod tests {
         assert!(body["paths"].get("/v1/runs/{run_id}/events").is_some());
         assert!(body["paths"]["/v1/runs"]["post"]["requestBody"].is_object());
         assert!(body["components"]["schemas"]["ToolResultRequest"].is_object());
+        assert!(body["components"]["schemas"]["RunIdentity"]["required"].is_array());
+        assert!(
+            body["components"]["schemas"]["ToolContract"]["properties"]["input_schema"].is_object()
+        );
+        assert!(
+            body["components"]["schemas"]["RunOperationResponse"]["properties"]["status"]["$ref"]
+                .is_string()
+        );
+        assert!(body["components"]["schemas"]["RunOperationStatus"]["oneOf"].is_array());
+        assert_eq!(
+            body["paths"]["/v1/runs/{run_id}/tool-results/{tool_call_id}"]["post"]["responses"]["202"]
+                ["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/RunOperationResponse"
+        );
         assert_eq!(body["paths"]["/openapi.json"]["get"]["security"], json!([]));
         assert!(
             body["paths"]
@@ -2564,14 +3354,17 @@ mod tests {
     #[tokio::test]
     async fn create_run_is_idempotent_and_rejects_reused_key_with_different_content() {
         let mut config = config("idempotency");
-        if let ProviderClientConfig::Native(settings) =
-            &mut config.providers.get_mut("local").unwrap().client
-        {
-            settings["base_url"] = json!("http://127.0.0.1:1/api");
-        }
         config.max_concurrent_runs = 1;
         let path = config.sqlite_path.clone();
-        let app = build_router(config).unwrap();
+        let app = build_router_with_completions(
+            config,
+            vec![test_completion(Some((
+                "call-1",
+                "echo",
+                r#"{"value":"hello"}"#,
+            )))],
+        )
+        .unwrap();
         let mut request_body = json!({
             "identity": {
                 "contract_version": RUN_CONTRACT_VERSION,
@@ -2581,7 +3374,7 @@ mod tests {
                 "turn_id": "turn-idempotency",
                 "actor_id": "test-actor",
                 "scope_id": SERVICE_SCOPE,
-                "capabilities": []
+                "capabilities": ["test.echo"]
             },
             "request": {
                 "contract_version": CHAT_CONTRACT_VERSION,
@@ -2590,7 +3383,7 @@ mod tests {
             },
             "provider": "local",
             "model": "test-model",
-            "tools": []
+            "tools": [tool_contract("read_only")]
         });
         let make_request = |body: Value| {
             let idempotency_key = body["identity"]["idempotency_key"]
@@ -2614,6 +3407,7 @@ mod tests {
         let first_body: Value =
             serde_json::from_slice(&to_bytes(first.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(first_body["run_id"], "run-idempotency");
+        wait_for_status(&app, "run-idempotency", RunStatus::ToolRunning).await;
 
         let repeated = app
             .clone()
@@ -2650,7 +3444,6 @@ mod tests {
         let reservations = ledger.run_reservations(SERVICE_SCOPE, 10).unwrap();
         assert_eq!(reservations.len(), 1);
         assert_eq!(reservations[0].run_id, "run-idempotency");
-        tokio::time::sleep(Duration::from_millis(100)).await;
         drop(ledger);
         let _ = std::fs::remove_file(path);
     }
@@ -2685,6 +3478,28 @@ mod tests {
             .unwrap();
         runs.sync_conversation_events(&identity.thread_id, &identity.run_id, 200)
             .unwrap();
+
+        let mut interrupted_identity = identity.clone();
+        interrupted_identity.run_id = "run-sse-interrupted".into();
+        interrupted_identity.idempotency_key = "turn-sse-interrupted".into();
+        interrupted_identity.thread_id = "thread-sse-interrupted".into();
+        interrupted_identity.turn_id = "turn-sse-interrupted".into();
+        let interrupted = runs
+            .admit(interrupted_identity.clone(), json!({"fixture":true}))
+            .unwrap();
+        let _interrupted = runs
+            .transition(
+                &interrupted.state,
+                RunStatus::Running,
+                "fixture-interrupted",
+            )
+            .unwrap();
+        runs.sync_conversation_events(
+            &interrupted_identity.thread_id,
+            &interrupted_identity.run_id,
+            300,
+        )
+        .unwrap();
         drop(runs);
 
         recover_startup(&config).await.unwrap();
@@ -2731,7 +3546,25 @@ mod tests {
         .unwrap();
         assert!(resumed.is_empty());
 
+        let invalid_cursor = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/runs/run-sse/events")
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .header("last-event-id", "event-does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(invalid_cursor.status(), StatusCode::CONFLICT);
+        let invalid_cursor_body: Value =
+            serde_json::from_slice(&to_bytes(invalid_cursor.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(invalid_cursor_body["code"], "conflict");
+
         let snapshot = app
+            .clone()
             .oneshot(
                 Request::get("/v1/runs/run-sse")
                     .header(header::AUTHORIZATION, "Bearer test-service-token")
@@ -2743,6 +3576,24 @@ mod tests {
         let snapshot: Value =
             serde_json::from_slice(&to_bytes(snapshot.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(snapshot["status"], json!(failed.state.lifecycle.status));
+
+        let interrupted_snapshot = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/runs/run-sse-interrupted")
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let interrupted_snapshot: Value = serde_json::from_slice(
+            &to_bytes(interrupted_snapshot.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(interrupted_snapshot["status"], "recovery_required");
         let _ = std::fs::remove_file(path);
     }
 }
