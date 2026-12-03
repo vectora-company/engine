@@ -68,7 +68,7 @@ A expansão proposta do harness inclui contexto confiável, dispatch com policy,
 
 ### 7. Adoção e release
 
-- Validar primeiro com consumidores reais em fluxos reversíveis; usar o GH Bot e depois o Vectora somente quando cada capability estiver pronta.
+- Validar primeiro com consumidores reais em fluxos reversíveis; usar o GH Bot e depois a Vectora somente quando cada capability estiver pronta.
 - Não fazer shadow mode que duplique efeitos externos. Não migrar dados sem contagem, hashes, plano de divergência e rollback.
 - Publicar crate e bindings com versões, plataformas, licença, SBOM e workflow de release explícitos. A versão dos manifests não significa automaticamente publicação ou estabilidade.
 - Medir por SHA, hardware, dados e configuração. Não extrapolar de uma carga/modelo/serviço.
