@@ -3075,6 +3075,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconciliation_route_requires_known_effect_and_resumes_the_run() {
+        let config = config("reconcile-tool-result");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(
+            config,
+            vec![
+                test_completion(Some(("call-1", "echo", r#"{"value":"hello"}"#))),
+                test_completion(None),
+            ],
+        )
+        .unwrap();
+        let run_id = "run-reconciliation";
+        let turn_id = format!("turn-{run_id}");
+        let mut body = create_body(run_id, "external_effect");
+        body["policy"] = json!({
+            "digest":"test-policy",
+            "revision":"1",
+            "approval_mode":"capability_only"
+        });
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request("POST", "/v1/runs", body))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let mut uncertain_result = tool_result_body(run_id, &turn_id, Some("effect unknown"));
+        uncertain_result["result"]["status"] = json!("timed_out");
+        uncertain_result["result"]["effect_state"] = json!("unknown");
+        uncertain_result["result"]["code"] = json!("adapter_timeout");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                uncertain_result,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::RecoveryRequired).await;
+
+        let mut reconciled = tool_result_body(run_id, &turn_id, Some("effect not applied"));
+        reconciled["result"]["status"] = json!("failed");
+        reconciled["result"]["effect_state"] = json!("not_applied");
+        reconciled["result"]["code"] = json!("confirmed_not_applied");
+        let mut unknown_reconciliation = reconciled.clone();
+        unknown_reconciliation["result"]["effect_state"] = json!("unknown");
+        let unknown = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/reconcile/call-1"),
+                unknown_reconciliation,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::CONFLICT);
+
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/reconcile/call-1"),
+                reconciled.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::Completed).await;
+
+        let repeated = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/reconcile/call-1"),
+                reconciled,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(repeated.status(), StatusCode::ACCEPTED);
+        let mut conflicting_reconciliation =
+            tool_result_body(run_id, &turn_id, Some("effect applied instead"));
+        conflicting_reconciliation["result"]["status"] = json!("succeeded");
+        conflicting_reconciliation["result"]["effect_state"] = json!("applied");
+        let conflict = app
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/reconcile/call-1"),
+                conflicting_reconciliation,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn admission_rejects_unconfigured_provider_model_and_idempotency_header_mismatch() {
         let config = config("admission-negative");
         let path = config.sqlite_path.clone();
