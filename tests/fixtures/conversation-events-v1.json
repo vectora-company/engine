@@ -1,11 +1,11 @@
 {
-  "contract_version": 2,
+  "contract_version": 1,
   "cases": [
     {
       "name": "turn accepted",
       "valid": true,
       "event": {
-        "contract_version": 2,
+        "contract_version": 1,
         "event_id": "event-1",
         "conversation_id": "conversation-1",
         "turn_id": "turn-1",
@@ -25,7 +25,7 @@
       "name": "visible message delta",
       "valid": true,
       "event": {
-        "contract_version": 2,
+        "contract_version": 1,
         "event_id": "event-2",
         "conversation_id": "conversation-1",
         "turn_id": "turn-1",
@@ -45,7 +45,7 @@
       "name": "payload correlation mismatch",
       "valid": false,
       "event": {
-        "contract_version": 2,
+        "contract_version": 1,
         "event_id": "event-3",
         "conversation_id": "conversation-1",
         "turn_id": "turn-1",
@@ -65,7 +65,7 @@
       "name": "missing run correlation",
       "valid": false,
       "event": {
-        "contract_version": 2,
+        "contract_version": 1,
         "event_id": "event-4",
         "conversation_id": "conversation-1",
         "sequence": 4,

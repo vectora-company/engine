@@ -6,7 +6,7 @@ use thiserror::Error;
 use super::{RunStatus, RunTransition};
 
 /// Version of the public conversation event envelope.
-pub const CONVERSATION_EVENT_CONTRACT_VERSION: u16 = 2;
+pub const CONVERSATION_EVENT_CONTRACT_VERSION: u16 = 1;
 const MAX_JSON_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// A terminal outcome reported by the runtime, never inferred from model text.
@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_tool_call_request_requires_step_correlation_object_arguments_and_size_limit() {
+    fn tool_call_request_requires_step_correlation_object_arguments_and_size_limit() {
         let kind = ConversationEventKind::ToolCallRequested {
             step_id: "step-1".into(),
             tool_call_id: "call-1".into(),
@@ -410,7 +410,10 @@ mod tests {
         let valid = event(kind.clone());
         valid.validate().unwrap();
         let encoded = serde_json::to_value(&valid).unwrap();
-        assert_eq!(encoded["contract_version"], 2);
+        assert_eq!(
+            encoded["contract_version"],
+            CONVERSATION_EVENT_CONTRACT_VERSION
+        );
         assert_eq!(
             serde_json::from_value::<ConversationEvent>(encoded).unwrap(),
             valid

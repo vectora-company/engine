@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_persisted_v1_events_through_the_v2_envelope() {
+    fn reads_legacy_persisted_events_with_the_current_envelope() {
         let mut ledger = SqliteLedger::open(":memory:").unwrap();
         let draft = ConversationEventDraft {
             contract_version: 1,

@@ -23,7 +23,7 @@ use vectora_engine::{
 
 const FIXTURE: &str = include_str!("../../../tests/fixtures/conformance-v1.json");
 const CONVERSATION_EVENT_FIXTURE: &str =
-    include_str!("../../../tests/fixtures/conversation-events-v2.json");
+    include_str!("../../../tests/fixtures/conversation-events-v1.json");
 
 #[test]
 fn shared_conversation_event_fixture_conforms_to_rust_contract() {
