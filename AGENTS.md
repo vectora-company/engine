@@ -54,3 +54,5 @@ Os alvos agregados em `SConstruct` são `scons install`, `scons build`, `scons l
 - A CI inclui matriz de plataforma e MSRV, então lint local isolado não equivale a CI completa.
 - Mudanças de contrato precisam de casos de sucesso e erro apropriados; inclua fronteiras de binding e serviços reais apenas quando fizerem parte do escopo e estiverem configurados.
 - Antes da entrega, examine links, formatação, diff final, stage, segredos e artefatos gerados.
+
+Use os guias por domínio em [`skills/rust-core/SKILL.md`](skills/rust-core/SKILL.md), [`skills/native-bindings/SKILL.md`](skills/native-bindings/SKILL.md), [`skills/async-storage-reliability/SKILL.md`](skills/async-storage-reliability/SKILL.md) e [`skills/contracts-conformance-testing/SKILL.md`](skills/contracts-conformance-testing/SKILL.md). `CLAUDE.md` inclui este arquivo; mantenha as regras específicas aqui.
