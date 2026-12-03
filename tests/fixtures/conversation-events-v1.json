@@ -13,7 +13,12 @@
         "sequence": 1,
         "timestamp_ms": 100,
         "source": "engine.harness",
-        "kind": { "type": "turn_accepted", "data": { "turn_id": "turn-1" } }
+        "kind": {
+          "type": "turn_accepted",
+          "data": {
+            "turn_id": "turn-1"
+          }
+        }
       }
     },
     {
@@ -28,7 +33,12 @@
         "sequence": 2,
         "timestamp_ms": 101,
         "source": "engine.harness",
-        "kind": { "type": "message_delta", "data": { "text": "answer" } }
+        "kind": {
+          "type": "message_delta",
+          "data": {
+            "text": "answer"
+          }
+        }
       }
     },
     {
@@ -43,7 +53,12 @@
         "sequence": 3,
         "timestamp_ms": 102,
         "source": "engine.harness",
-        "kind": { "type": "turn_accepted", "data": { "turn_id": "other-turn" } }
+        "kind": {
+          "type": "turn_accepted",
+          "data": {
+            "turn_id": "other-turn"
+          }
+        }
       }
     },
     {
@@ -56,7 +71,12 @@
         "sequence": 4,
         "timestamp_ms": 103,
         "source": "engine.harness",
-        "kind": { "type": "terminal", "data": { "status": "completed" } }
+        "kind": {
+          "type": "terminal",
+          "data": {
+            "status": "completed"
+          }
+        }
       }
     }
   ]

@@ -856,6 +856,96 @@ impl SqliteLedger {
         Ok(events)
     }
 
+    /// Lists durable run reservations for one consumer scope in run ID order.
+    pub fn run_reservations(
+        &self,
+        scope: &str,
+        limit: u32,
+    ) -> Result<Vec<RunReservation>, LedgerError> {
+        self.run_reservations_after(scope, None, limit)
+    }
+
+    /// Lists a page of durable run reservations after a run ID in stable order.
+    pub fn run_reservations_after(
+        &self,
+        scope: &str,
+        after_run_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<RunReservation>, LedgerError> {
+        if scope.trim().is_empty() || !(1..=1000).contains(&limit) {
+            return Err(LedgerError::InvalidInput);
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT thread_id,turn_id,run_id,idempotency_key,request FROM ve_run_reservations WHERE scope=?1 AND (?2 IS NULL OR run_id>?2) ORDER BY run_id LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![scope, after_run_id, limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut reservations = Vec::new();
+        for row in rows {
+            let (thread_id, turn_id, run_id, idempotency_key, request) = row?;
+            reservations.push(RunReservation {
+                scope: scope.to_owned(),
+                thread_id,
+                turn_id,
+                run_id,
+                idempotency_key,
+                request: serde_json::from_str(&request).map_err(|_| LedgerError::Storage)?,
+            });
+        }
+        Ok(reservations)
+    }
+
+    /// Looks up a reservation using the idempotency and turn uniqueness keys.
+    pub fn find_run_reservation(
+        &self,
+        scope: &str,
+        idempotency_key: &str,
+        thread_id: &str,
+        turn_id: &str,
+        run_id: &str,
+    ) -> Result<Option<RunReservation>, LedgerError> {
+        if [scope, idempotency_key, thread_id, turn_id, run_id]
+            .iter()
+            .any(|value| value.trim().is_empty())
+        {
+            return Err(LedgerError::InvalidInput);
+        }
+        let row = self
+            .connection
+            .query_row(
+                "SELECT thread_id,turn_id,run_id,idempotency_key,request FROM ve_run_reservations WHERE scope=?1 AND (idempotency_key=?2 OR (thread_id=?3 AND turn_id=?4) OR run_id=?5) LIMIT 1",
+                params![scope, idempotency_key, thread_id, turn_id, run_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(thread_id, turn_id, run_id, idempotency_key, request)| {
+            Ok(RunReservation {
+                scope: scope.to_owned(),
+                thread_id,
+                turn_id,
+                run_id,
+                idempotency_key,
+                request: serde_json::from_str(&request).map_err(|_| LedgerError::Storage)?,
+            })
+        })
+        .transpose()
+    }
+
     /// Atomically admit a run or return its identical earlier reservation.
     pub fn reserve_run(&mut self, input: RunReservation) -> Result<RunReservation, LedgerError> {
         let tx = self
