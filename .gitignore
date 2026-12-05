@@ -27,6 +27,9 @@ rustc-ice-*.txt
 .sconsign.dblite
 .scons-logs/
 .venv/
+.env
+.env.*
+!.env.example
 __pycache__/
 *.so
 resources/nats-server
