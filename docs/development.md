@@ -79,6 +79,19 @@ LanceDB usa caminho local temporário em parte dos testes. Para variáveis de en
 
 O SCons baixa imagens, mas não gerencia o lifecycle dos containers. Inicie e encerre somente serviços que você mesmo criou ou cujo ownership esteja claro; evite apagar volumes/dados de outros usuários.
 
+### llama.cpp em dispositivo remoto
+
+O teste de integração `crates/vectora-engine/tests/llama_server_device.rs` exercita o cliente real da Engine contra um `llama-server`, incluindo descoberta do modelo, chat não-streaming, streaming e rejeição de chat com chave inválida. Ele é ignorado por padrão porque faz chamadas HTTP a um serviço externo e pode consumir recursos do dispositivo. Configure `AI_BASE_URL`, `AI_MODEL` e `AI_API_KEY` no `.env` local (esse arquivo é ignorado pelo Git) e execute:
+
+```bash
+set -a
+. ./.env
+set +a
+cargo test -p vectora-engine --test llama_server_device -- --ignored --test-threads=1
+```
+
+Esses testes só validam a integração real quando o servidor está acessível e todos os casos passam; não são substituídos pelos testes unitários com servidor HTTP local.
+
 ## CI
 
 O workflow `.github/workflows/ci.yml` contém estes grupos de validação:
