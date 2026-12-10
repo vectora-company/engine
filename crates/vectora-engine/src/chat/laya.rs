@@ -72,8 +72,8 @@ impl fmt::Debug for LayaSettings {
     }
 }
 
-/// Client for Laya's `/v1/systemone` API. Laya accepts optional checkpoint
-/// selection and does not expose OpenAI `/v1/models`.
+/// Client for Laya's `/v1/systemone` API. The native Termux server uses the
+/// checkpoint loaded at startup and does not expose OpenAI `/v1/models`.
 pub struct LayaClient {
     root_url: Url,
     client: Client,
@@ -154,6 +154,9 @@ impl LayaClient {
         }
         let client = Client::builder()
             .connect_timeout(Duration::from_millis(settings.connect_timeout_ms))
+            // The native Termux Laya server currently compares Authorization casing even
+            // though HTTP field names are case-insensitive.
+            .http1_title_case_headers()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| ChatError::InvalidConfiguration("HTTP client could not be created"))?;
@@ -170,11 +173,10 @@ impl LayaClient {
     }
 
     pub async fn health(&self) -> Result<LayaHealth, ChatError> {
-        let endpoint = self.endpoint("/health");
-        let response = self.get(endpoint).await?;
+        let response = self.get(self.endpoint("/health")).await?;
         let health: LayaHealth =
             serde_json::from_slice(&response).map_err(|_| ChatError::InvalidResponse)?;
-        if health.status != "ok" {
+        if health.status != "ok" || health.model_ready == Some(false) {
             return Err(ChatError::InvalidResponse);
         }
         Ok(health)
@@ -183,9 +185,21 @@ impl LayaClient {
     pub async fn decide(&self, request: DecisionRequest) -> Result<DecisionResponse, ChatError> {
         request.validate().map_err(ChatError::InvalidRequest)?;
         validate_laya_request(&request).map_err(ChatError::InvalidRequest)?;
+        let mut questions = serde_json::to_value(&request.questions)
+            .map_err(|_| ChatError::InvalidRequest("decision questions could not be encoded"))?;
+        if let Some(questions) = questions.as_object_mut() {
+            for question in questions.values_mut() {
+                if question.get("type").and_then(Value::as_str) == Some("score")
+                    && let Some(object) = question.as_object_mut()
+                    && let Some(levels) = object.remove("criteria")
+                {
+                    object.insert("levels".into(), levels);
+                }
+            }
+        }
         let mut payload = serde_json::json!({
             "state": request.state,
-            "questions": request.questions,
+            "questions": questions,
         });
         if let Some(model) = request.model {
             payload["model"] = serde_json::json!(model);
@@ -228,8 +242,17 @@ impl LayaClient {
             ));
         }
         let bytes = self.read_response(response, deadline).await?;
-        let wire: LayaWireResponse =
+        let mut wire: LayaWireResponse =
             serde_json::from_slice(&bytes).map_err(|_| ChatError::InvalidResponse)?;
+        for (id, question) in &request.questions {
+            if question.kind == super::DecisionQuestionKind::Noul
+                && let Some(answer) = wire.answers.get_mut(id).and_then(Value::as_object_mut)
+                && !answer.contains_key("noul")
+                && let Some(probability) = answer.get("probability").cloned()
+            {
+                answer.insert("noul".into(), probability);
+            }
+        }
         if wire.answers.len() != request.questions.len()
             || request.questions.iter().any(|(id, question)| {
                 wire.answers
@@ -390,6 +413,8 @@ fn retry_after(response: &Response) -> Option<Duration> {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct LayaHealth {
     pub status: String,
+    #[serde(default)]
+    pub model_ready: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -456,40 +481,31 @@ fn laya_answer_matches(question: &super::DecisionQuestion, answer: &Value) -> bo
             let Some(levels) = question.criteria.as_ref().and_then(Value::as_array) else {
                 return false;
             };
-            let Some(probabilities) = answer.get("probabilities").and_then(Value::as_object) else {
+            let Some(probabilities) = answer.get("probabilities").and_then(Value::as_array) else {
                 return false;
             };
-            let Some(legend) = answer.get("legend").and_then(Value::as_object) else {
+            let Some(legend) = answer.get("legend").and_then(Value::as_array) else {
                 return false;
             };
             let Some(score) = answer.get("score").and_then(Value::as_f64) else {
                 return false;
             };
-            let expected: BTreeMap<String, String> = levels
-                .iter()
-                .enumerate()
-                .filter_map(|(index, level)| {
-                    level
-                        .as_str()
-                        .map(|text| (index.to_string(), text.to_owned()))
-                })
-                .collect();
             !levels.is_empty()
-                && expected.len() == levels.len()
                 && score.is_finite()
                 && (0.0..=(levels.len() - 1) as f64).contains(&score)
                 && probability(answer.get("confidence")).is_some()
                 && probabilities.len() == levels.len()
                 && legend.len() == levels.len()
-                && probabilities.keys().all(|key| {
-                    expected.contains_key(key) && probability(probabilities.get(key)).is_some()
-                })
-                && expected
+                && probabilities
                     .iter()
-                    .all(|(key, value)| legend.get(key).and_then(Value::as_str) == Some(value))
+                    .all(|value| probability(Some(value)).is_some())
+                && levels
+                    .iter()
+                    .zip(legend)
+                    .all(|(level, actual)| level == actual)
                 && rounded_distribution(
                     probabilities
-                        .values()
+                        .iter()
                         .filter_map(|value| probability(Some(value))),
                     levels.len(),
                 )

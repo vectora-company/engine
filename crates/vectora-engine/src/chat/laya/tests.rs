@@ -112,13 +112,43 @@ async fn health_uses_native_endpoint_and_parses_status() {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer secret-key")
         );
-        let body = r#"{"status":"ok"}"#;
+        let body = r#"{"status":"ok","model_ready":true}"#;
         stream.write_all(format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
         ).as_bytes()).await.unwrap();
     });
     let client = LayaClient::new(settings(format!("http://{address}/v1"))).unwrap();
-    assert_eq!(client.health().await.unwrap().status, "ok");
+    let health = client.health().await.unwrap();
+    assert_eq!(health.status, "ok");
+    assert_eq!(health.model_ready, Some(true));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn health_rejects_server_that_is_not_ready() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let request = receive_request(&mut stream).await;
+        assert!(String::from_utf8_lossy(&request).starts_with("GET /health "));
+        let body = r#"{"status":"loading","model_ready":false}"#;
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let client = LayaClient::new(settings(format!("http://{address}/v1"))).unwrap();
+    assert!(matches!(
+        client.health().await,
+        Err(ChatError::InvalidResponse)
+    ));
     server.await.unwrap();
 }
 
@@ -169,8 +199,8 @@ async fn allows_laya_server_to_route_without_a_model_selector() {
 }
 
 #[tokio::test]
-async fn accepts_laya_score_probabilities_and_legend_as_keyed_objects() {
-    let response = r#"{"model":"laya","answers":{"urgency":{"type":"score","score":1.4,"legend":{"0":"calm","1":"firm","2":"angry"},"probabilities":{"0":0.1,"1":0.5,"2":0.4},"confidence":0.2}},"usage":{"input_tokens":8,"output_tokens":0},"routing":{}}"#;
+async fn accepts_laya_score_probabilities_and_legend_as_arrays() {
+    let response = r#"{"model":"laya","answers":{"urgency":{"type":"score","score":1.4,"legend":["calm","firm","angry"],"probabilities":[0.1,0.5,0.4],"confidence":0.2}},"usage":{"input_tokens":8,"output_tokens":0},"routing":{}}"#;
     let (url, server) = server_once("200 OK", response).await;
     let client = LayaClient::new(settings(url)).unwrap();
     let request = DecisionRequest {
@@ -189,12 +219,19 @@ async fn accepts_laya_score_probabilities_and_legend_as_keyed_objects() {
         client.decide(request).await.unwrap().answers["urgency"]["score"],
         1.4
     );
-    server.await.unwrap();
+    let sent = String::from_utf8_lossy(&server.await.unwrap()).into_owned();
+    let body: serde_json::Value =
+        serde_json::from_str(sent.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        body["questions"]["urgency"]["levels"],
+        serde_json::json!(["calm", "firm", "angry"])
+    );
+    assert!(body["questions"]["urgency"].get("criteria").is_none());
 }
 
 #[tokio::test]
 async fn accepts_noul_answer_and_preserves_server_fields() {
-    let response = r#"{"answers":{"risk":{"noul":0.75,"confidence":0.9,"action":{"act_probability":0.8}}},"usage":{"input_tokens":4,"output_tokens":0}}"#;
+    let response = r#"{"answers":{"risk":{"type":"noul","value":true,"probability":0.75,"confidence":0.9,"action":{"act_probability":0.8}}},"usage":{"input_tokens":4,"output_tokens":0}}"#;
     let (url, server) = server_once("200 OK", response).await;
     let client = LayaClient::new(settings(url)).unwrap();
     let request = DecisionRequest {
@@ -211,6 +248,7 @@ async fn accepts_noul_answer_and_preserves_server_fields() {
     };
     let result = client.decide(request).await.unwrap();
     assert_eq!(result.answers["risk"]["noul"], 0.75);
+    assert_eq!(result.answers["risk"]["value"], true);
     assert_eq!(result.answers["risk"]["action"]["act_probability"], 0.8);
     server.await.unwrap();
 }
