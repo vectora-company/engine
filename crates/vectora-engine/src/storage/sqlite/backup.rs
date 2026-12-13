@@ -285,13 +285,18 @@ mod tests {
     }
 
     fn sequences(path: &Path) -> Vec<u64> {
-        SqliteLedger::open_persistent(path)
-            .unwrap()
-            .read("scope", "run", 0, 1000)
-            .unwrap()
-            .iter()
-            .map(|event| event.sequence)
-            .collect()
+        let ledger = SqliteLedger::open_persistent(path).unwrap();
+        let mut sequences = Vec::new();
+        let mut after = 0;
+        loop {
+            let events = ledger.read("scope", "run", after, 1000).unwrap();
+            let page_len = events.len();
+            sequences.extend(events.into_iter().map(|event| event.sequence));
+            if page_len < 1000 {
+                return sequences;
+            }
+            after = *sequences.last().unwrap();
+        }
     }
 
     #[test]
