@@ -12,7 +12,7 @@ Uma comparação entre produtos ou frameworks precisa normalizar a camada, o wor
 
 A Engine contém uma base Rust compartilhável e APIs Python/TypeScript que encaminham parte dos contratos ao mesmo core. Isso cria uma rota para convergência entre consumidores, mas não prova paridade global, adoção ou operação completa. O host ainda participa de provider, contexto, execução de tools, autenticação, apresentação e recuperação.
 
-O Vectora foi descrito nas análises como produto integrado com backend conversacional, contexto, ferramentas, persistência, experiência desktop e fluxos específicos. O GH Bot foi tratado como consumidor distinto, com domínio GitHub e execução própria. Essas comparações são fotografias datadas dos repositórios consultados; não devem ser extrapoladas para os checkouts atuais.
+A Vectora foi descrita nas análises como produto integrado com backend conversacional, contexto, ferramentas, persistência, experiência desktop e fluxos específicos. O GH Bot foi tratado como consumidor distinto, com domínio GitHub e execução própria. Essas comparações são fotografias datadas dos repositórios consultados; não devem ser extrapoladas para os checkouts atuais.
 
 Princípios resultantes:
 
@@ -52,7 +52,7 @@ Para vetores, LanceDB e Qdrant foram comparados por score cosseno comum, dimens�
 
 Redis e JetStream KV tiveram cobertura reportada para CAS, incremento, TTL, prefix listing e watch, com pré-requisitos do serviço. Filas tiveram cobertura para enqueue idempotente, ACK/NACK, retry limitado, DLQ e replay somente leitura por cursor; shutdown gracioso e redrive atômico permaneceram gaps. Pub/sub é efêmero; matching de padrão precisa ter semântica comum, e reconexão observável não deve ser presumida.
 
-FalkorDB é um graph store separado, não equivalente ao KV Redis nem substituto de LanceDB/Qdrant. A análise descreveu API de graph portátil e extensão Cypher parametrizada, timeouts e limites. Dados e persistência do deployment continuam no host. Cancelar espera local não prova cancelamento remoto; retry cego de write é inseguro. O exporter de contexto do Vectora foi caracterizado como fluxo específico do produto e não sincronização genérica completa.
+FalkorDB é um graph store separado, não equivalente ao KV Redis nem substituto de LanceDB/Qdrant. A análise descreveu API de graph portátil e extensão Cypher parametrizada, timeouts e limites. Dados e persistência do deployment continuam no host. Cancelar espera local não prova cancelamento remoto; retry cego de write é inseguro. O exporter de contexto da Vectora foi caracterizado como fluxo específico do produto e não sincronização genérica completa.
 
 ## Harness, segurança e consumidores
 
