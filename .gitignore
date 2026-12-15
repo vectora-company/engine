@@ -42,3 +42,4 @@ coverage/
 dist/
 bindings/typescript/native/index.js
 bindings/typescript/native/*.node
+.env
