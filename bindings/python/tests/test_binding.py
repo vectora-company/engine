@@ -1523,7 +1523,7 @@ def test_laya_binding_uses_native_systemone_protocol_and_accepts_server_metadata
         def do_GET(self) -> None:
             captured.append((self.command, self.path, None))
             assert self.headers.get("Authorization") == "Bearer laya-test-key"
-            payload = {"status": "ok"}
+            payload = {"status": "ok", "model_ready": True}
             encoded = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1567,7 +1567,10 @@ def test_laya_binding_uses_native_systemone_protocol_and_accepts_server_metadata
             "base_url": f"http://127.0.0.1:{server.server_port}/v1/",
             "api_key": "laya-test-key",
         }
-        assert asyncio.run(laya_health(settings)) == {"status": "ok"}
+        assert asyncio.run(laya_health(settings)) == {
+            "status": "ok",
+            "model_ready": True,
+        }
         decision = asyncio.run(
             laya_decide(
                 settings,
