@@ -79,6 +79,30 @@ LanceDB usa caminho local temporário em parte dos testes. Para variáveis de en
 
 O SCons baixa imagens, mas não gerencia o lifecycle dos containers. Inicie e encerre somente serviços que você mesmo criou ou cujo ownership esteja claro; evite apagar volumes/dados de outros usuários.
 
+### Modelos no celular
+
+O teste `crates/vectora-engine/tests/llama_server_device.rs` exercita o cliente real contra o `llama-server`: descoberta do modelo, chat não-streaming, streaming e rejeição de chave inválida. O teste `crates/vectora-engine/tests/laya_server_device.rs` cobre a saúde do Laya Server e decisões `choice`, `score` e `noul` pelo System One, além de rejeitar chave inválida. Ambos são ignorados por padrão porque fazem chamadas HTTP a serviços externos e podem consumir recursos do celular. Configure `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`, `LAYA_BASE_URL` e `LAYA_API_KEY` no `.env` local (esse arquivo é ignorado pelo Git). O servidor Laya nativo usa o checkpoint carregado ao iniciar, sem seleção de modelo por requisição.
+
+Para executar a integração com llama.cpp:
+
+```bash
+set -a
+. ./.env
+set +a
+cargo test -p vectora-engine --test llama_server_device -- --ignored --test-threads=1
+```
+
+Para executar a integração Laya:
+
+```bash
+set -a
+. ./.env
+set +a
+cargo test -p vectora-engine --test laya_server_device -- --ignored --test-threads=1
+```
+
+Esses testes só validam as integrações reais quando os respectivos servidores estão acessíveis e os casos passam; eles não são substituídos pelos testes unitários com servidores HTTP locais.
+
 ## CI
 
 O workflow `.github/workflows/ci.yml` contém estes grupos de validação:

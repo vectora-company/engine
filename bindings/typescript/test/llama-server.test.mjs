@@ -28,7 +28,7 @@ test("Laya binding calls native systemone without llama-server model discovery",
     if (request.method === "GET") {
       seen.push(request.url);
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ status: "ok" }));
+      response.end(JSON.stringify({ status: "ok", model_ready: true }));
       return;
     }
     seen.push(request.url);
@@ -53,7 +53,7 @@ test("Laya binding calls native systemone without llama-server model discovery",
   const { port } = server.address();
   try {
     const settings = { base_url: `http://127.0.0.1:${port}/v1`, api_key: "laya-test-key" };
-    assert.deepEqual(await layaHealth(settings), { status: "ok" });
+    assert.deepEqual(await layaHealth(settings), { status: "ok", model_ready: true });
     const result = await layaDecide(settings, {
       model: "multilingual",
       state: { ticket: "charged twice" },

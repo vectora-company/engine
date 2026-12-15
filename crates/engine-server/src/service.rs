@@ -59,6 +59,7 @@ const DEFAULT_MAX_TOOL_CALLS: usize = 32;
 const DEFAULT_PROVIDER_TIMEOUT_SECS: u64 = 300;
 const MAX_PROVIDER_TIMEOUT_SECS: u64 = 1800;
 const MAX_TOKEN_BYTES: usize = 4096;
+const RUN_METADATA_PAGE_SIZE: u32 = 256;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -859,7 +860,15 @@ async fn create_run(
             .unwrap_or(ApprovalMode::RequireAllEffects),
         expires_at_ms: None,
     };
-    let persisted_request = json!({"request":chat,"provider":input.provider,"model":input.model,"tools":input.tools,"policy":policy_input,"pending_completion":Value::Null});
+    let persisted_request = json!({
+        "request": chat,
+        "transcript": chat,
+        "provider": input.provider,
+        "model": input.model,
+        "tools": input.tools,
+        "policy": policy_input,
+        "pending_completion": Value::Null
+    });
     let prior_reservation = state
         .database
         .lock()
@@ -899,14 +908,14 @@ async fn create_run(
                 &state.scope,
                 &format!("server_run:{}", input.identity.run_id),
                 0,
-                100,
+                RUN_METADATA_PAGE_SIZE,
             )
             .map_err(|_| ApiError::unavailable())?;
-        let mut existing_payload = metadata.last().map(|event| event.payload.clone());
-        if let Some(payload) = &mut existing_payload {
-            payload["pending_completion"] = Value::Null;
-        }
-        if existing_payload.as_ref() != Some(&persisted_request) {
+        let existing_payload = metadata.last().map(|event| event.payload.clone());
+        if !existing_payload
+            .as_ref()
+            .is_some_and(|payload| same_run_input(payload, &persisted_request))
+        {
             return Err(ApiError::conflict());
         }
         if existing.lifecycle.status != RunStatus::Planned {
@@ -954,7 +963,7 @@ async fn create_run(
             &state.scope,
             &format!("server_run:{}", input.identity.run_id),
             0,
-            100,
+            RUN_METADATA_PAGE_SIZE,
         )
         .map_err(|_| ApiError::unavailable())?;
     if let Some(existing) = metadata_history.first() {
@@ -1651,7 +1660,7 @@ async fn load_run_request_value(
             &state.scope,
             &format!("server_run:{}", identity.run_id),
             0,
-            100,
+            RUN_METADATA_PAGE_SIZE,
         )
         .map_err(|_| ApiError::unavailable())?;
     events
@@ -1664,8 +1673,15 @@ async fn load_run_request(
     state: &AppState,
     identity: &RunIdentity,
 ) -> Result<ChatRequest, ApiError> {
-    serde_json::from_value(load_run_request_value(state, identity).await?["request"].clone())
-        .map_err(|_| ApiError::unavailable())
+    let value = load_run_request_value(state, identity).await?;
+    let transcript = value.get("transcript").unwrap_or(&value["request"]);
+    serde_json::from_value(transcript.clone()).map_err(|_| ApiError::unavailable())
+}
+
+fn same_run_input(existing: &Value, expected: &Value) -> bool {
+    ["request", "provider", "model", "tools", "policy"]
+        .into_iter()
+        .all(|field| existing.get(field) == expected.get(field))
 }
 
 async fn load_run_tools(
@@ -1684,51 +1700,84 @@ async fn save_pending_completion(
     let mut value = load_run_request_value(state, identity).await?;
     value["pending_completion"] =
         serde_json::to_value(completion).map_err(|_| ApiError::unavailable())?;
-    let latest = state
+    append_run_metadata(
+        state,
+        identity,
+        value,
+        "server_run_completion.v1",
+        "completion",
+    )
+    .await?;
+    let previous = load_run_request_value(state, identity).await?;
+    if previous["pending_completion"].is_null() {
+        return Err(ApiError::unavailable());
+    }
+    Ok(())
+}
+
+async fn append_run_metadata(
+    state: &AppState,
+    identity: &RunIdentity,
+    payload: Value,
+    event_type: &str,
+    operation: &str,
+) -> Result<(), ApiError> {
+    let aggregate = format!("server_run:{}", identity.run_id);
+    let events = state
         .database
         .lock()
         .await
-        .read(
-            &state.scope,
-            &format!("server_run:{}", identity.run_id),
-            0,
-            100,
-        )
+        .read(&state.scope, &aggregate, 0, RUN_METADATA_PAGE_SIZE)
         .map_err(|_| ApiError::unavailable())?;
-    let expected_version = latest.last().map(|event| event.sequence).unwrap_or(0);
-    let operation = format!("run-completion:{}:{expected_version}", identity.run_id);
+    let expected_version = events.last().map(|event| event.sequence).unwrap_or(0);
+    let event_id = format!("run-{operation}:{}:{expected_version}", identity.run_id);
     state
         .database
         .lock()
         .await
         .append(EventDraft {
             scope: state.scope.clone(),
-            aggregate: format!("server_run:{}", identity.run_id),
-            event_id: operation.clone(),
-            idempotency_key: operation,
-            event_type: "server_run_completion.v1".into(),
-            payload: value,
+            aggregate,
+            event_id: event_id.clone(),
+            idempotency_key: event_id,
+            event_type: event_type.into(),
+            payload,
             expected_version,
         })
         .map_err(|_| ApiError::conflict())?;
-    let previous = state
-        .database
-        .lock()
-        .await
-        .read(
-            &state.scope,
-            &format!("server_run:{}", identity.run_id),
-            0,
-            100,
-        )
-        .map_err(|_| ApiError::unavailable())?;
-    if previous
-        .last()
-        .is_none_or(|event| event.payload["pending_completion"].is_null())
-    {
-        return Err(ApiError::unavailable());
-    }
     Ok(())
+}
+
+async fn append_tool_round_to_transcript(
+    state: &AppState,
+    identity: &RunIdentity,
+    assistant_completion: &ChatCompletion,
+    results: &[ToolResult],
+) -> Result<ChatRequest, ApiError> {
+    let mut metadata = load_run_request_value(state, identity).await?;
+    let mut request = load_run_request(state, identity).await?;
+    request.messages.push(vectora_engine::chat::Message {
+        role: vectora_engine::chat::MessageRole::Assistant,
+        content: vectora_engine::chat::MessageContent::Text(assistant_completion.content.clone()),
+        tool_calls: assistant_completion.tool_calls.clone(),
+        tool_call_id: None,
+        name: None,
+        is_error: false,
+    });
+    request
+        .messages
+        .extend(results.iter().map(ToolResult::to_chat_message));
+    metadata["transcript"] = serde_json::to_value(&request).map_err(|_| ApiError::unavailable())?;
+    metadata["pending_completion"] = Value::Null;
+    append_run_metadata(
+        state,
+        identity,
+        metadata,
+        "server_run_transcript.v1",
+        "transcript",
+    )
+    .await?;
+    Ok(request)
 }
 
 async fn run_events(
@@ -1946,21 +1995,9 @@ async fn submit_tool_result(
             results,
             ..
         } => {
-            let request = load_run_request(&state, &identity).await?;
-            let mut request = request;
-            request.messages.push(vectora_engine::chat::Message {
-                role: vectora_engine::chat::MessageRole::Assistant,
-                content: vectora_engine::chat::MessageContent::Text(
-                    assistant_completion.content.clone(),
-                ),
-                tool_calls: assistant_completion.tool_calls.clone(),
-                tool_call_id: None,
-                name: None,
-                is_error: false,
-            });
-            request
-                .messages
-                .extend(results.iter().map(ToolResult::to_chat_message));
+            let request =
+                append_tool_round_to_transcript(&state, &identity, &assistant_completion, &results)
+                    .await?;
             let provider_name = identity.provider.clone().ok_or_else(ApiError::conflict)?;
             let provider_cfg = state
                 .config
@@ -2178,21 +2215,9 @@ async fn reconcile_tool_result(
             results,
             ..
         } => {
-            let request = load_run_request(&state, &identity).await?;
-            let mut request = request;
-            request.messages.push(vectora_engine::chat::Message {
-                role: vectora_engine::chat::MessageRole::Assistant,
-                content: vectora_engine::chat::MessageContent::Text(
-                    assistant_completion.content.clone(),
-                ),
-                tool_calls: assistant_completion.tool_calls.clone(),
-                tool_call_id: None,
-                name: None,
-                is_error: false,
-            });
-            request
-                .messages
-                .extend(results.iter().map(ToolResult::to_chat_message));
+            let request =
+                append_tool_round_to_transcript(&state, &identity, &assistant_completion, &results)
+                    .await?;
             let provider_name = identity.provider.clone().ok_or_else(ApiError::conflict)?;
             let provider_config = state
                 .config
@@ -3170,6 +3195,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn successive_tool_rounds_keep_the_full_provider_transcript() {
+        let config = config("successive-tool-rounds-transcript");
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(
+            config,
+            vec![
+                test_completion(Some(("call-1", "echo", r#"{"value":"first"}"#))),
+                test_completion(Some(("call-2", "echo", r#"{"value":"second"}"#))),
+                test_completion(None),
+            ],
+        )
+        .unwrap();
+        let run_id = "run-successive-tool-rounds";
+        let turn_id = format!("turn-{run_id}");
+        let body = create_body(run_id, "read_only");
+        let created = app
+            .clone()
+            .oneshot(authorized_json_request("POST", "/v1/runs", body.clone()))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let mut first_result = tool_result_body(run_id, &turn_id, Some("first result"));
+        first_result["result"]["call_id"] = json!("call-1");
+        let first = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-1"),
+                first_result,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::ToolRunning).await;
+
+        let mut second_result = tool_result_body(run_id, &turn_id, Some("second result"));
+        second_result["result"]["call_id"] = json!("call-2");
+        let second = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &format!("/v1/runs/{run_id}/tool-results/call-2"),
+                second_result,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, run_id, RunStatus::Completed).await;
+
+        let ledger = SqliteLedger::open_persistent(path.clone()).unwrap();
+        let run_events = ledger
+            .read(SERVICE_SCOPE, &format!("server_run:{run_id}"), 0, 256)
+            .unwrap();
+        let transcript = &run_events.last().unwrap().payload["transcript"]["messages"];
+        assert_eq!(transcript.as_array().unwrap().len(), 5);
+        assert_eq!(transcript[0]["content"], "run this");
+        assert_eq!(transcript[1]["tool_calls"][0]["id"], "call-1");
+        assert_eq!(transcript[2]["tool_call_id"], "call-1");
+        assert_eq!(transcript[3]["tool_calls"][0]["id"], "call-2");
+        assert_eq!(transcript[4]["tool_call_id"], "call-2");
+
+        let repeated_create = app
+            .oneshot(authorized_json_request("POST", "/v1/runs", body))
+            .await
+            .unwrap();
+        assert_eq!(repeated_create.status(), StatusCode::ACCEPTED);
         let _ = std::fs::remove_file(path);
     }
 
