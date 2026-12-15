@@ -101,12 +101,12 @@ if [[ "$MODE" == check ]]; then
     HEALTH_ARGS=(-H "Authorization: Bearer $KEY")
   fi
   curl --silent --fail --max-time 5 "${HEALTH_ARGS[@]}" "http://127.0.0.1:$PORT/health" >/dev/null || { printf 'Health-check falhou em 127.0.0.1:%s.\n' "$PORT" >&2; exit 1; }
-  grep -q "SYSTEMONE_LAYA_MODEL=$MODEL_ID" "$VECTOR_HOME/.env" || { printf 'Modelo não configurado no Vectora.\n' >&2; exit 1; }
+  grep -q "SYSTEMONE_LAYA_MODEL=$MODEL_ID" "$VECTOR_HOME/.env" || { printf 'Modelo não configurado na Vectora.\n' >&2; exit 1; }
   if [[ "$ENGINE" == llama.cpp ]]; then
     LLAMA_EXE="$LLAMA_ROOT/active/llama"
     [[ -x "$LLAMA_EXE" ]] || { printf 'Runtime llama não encontrado: %s\n' "$LLAMA_EXE" >&2; exit 1; }
   fi
-  printf '[ok] modo %s ativo e configurado no Vectora.\n' "$ENGINE"
+  printf '[ok] modo %s ativo e configurado na Vectora.\n' "$ENGINE"
   exit 0
 fi
 
@@ -301,5 +301,5 @@ else
 fi
 printf '[ok] Laya ativo via %s em %s.\n' "$ENGINE" "$BASE_URL"
 printf '[ok] Vectora configurado com o endpoint local e modelo %s. A ativação do SystemOne permanece sob seu controle.\n' "$MODEL_ID"
-printf 'Reinicie o Vectora para carregar a configuração persistida.\n'
+printf 'Reinicie a Vectora para carregar a configuração persistida.\n'
 printf 'Logs: journalctl --user -u %s -f\n' "$SERVICE"

@@ -32,7 +32,7 @@ from pathlib import Path, PurePosixPath
 # histórico de planejamento/revisão mora em markdown ou na mensagem do commit,
 # nunca em `.py`/`.ts`/`.tsx`/`.js`/`.jsx`. Roda como hook local de pre-commit,
 # recebendo os arquivos staged como argv.
-# Só comentários são varridos, nunca strings/identificadores — o Vectora tem
+# Só comentários são varridos, nunca strings/identificadores — a Vectora tem
 # strings/identificadores legítimos citando os mesmos nomes (ex.: ID de modelo
 # `"claude-3-5-sonnet"`, detecção de harness `"claude_code"`); tratar string
 # como comentário reintroduziria falso positivo em código de produção real.
