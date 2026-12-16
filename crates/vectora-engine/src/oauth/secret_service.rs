@@ -76,7 +76,7 @@ impl SecretServiceTokenStore {
         let mut child = command.spawn().map_err(|_| OAuthError::Store)?;
         let stdout = child.stdout.take().ok_or(OAuthError::Store)?;
         let stdin = child.stdin.take();
-        let result = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             let write = async {
                 if let Some(mut stdin) = stdin {
                     stdin
@@ -111,8 +111,7 @@ impl SecretServiceTokenStore {
             }
         })
         .await
-        .map_err(|_| OAuthError::Store)?;
-        result
+        .map_err(|_| OAuthError::Store)?
     }
 }
 
