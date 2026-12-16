@@ -1,0 +1,284 @@
+//! Scoped skill and recipe packages supplied by a trusted host.
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use thiserror::Error;
+
+pub const SKILL_CONTRACT_VERSION: u16 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageKind {
+    Skill,
+    Recipe,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillPackage {
+    pub contract_version: u16,
+    pub name: String,
+    pub version: String,
+    pub kind: PackageKind,
+    pub instructions: String,
+    pub dependencies: BTreeMap<String, String>,
+    pub integrity: String,
+}
+
+impl SkillPackage {
+    /// Hash all content except the integrity field itself.
+    pub fn content_digest(&self) -> String {
+        let mut content = self.clone();
+        content.integrity.clear();
+        let bytes = serde_json::to_vec(&content).expect("package contains only JSON values");
+        blake3::hash(&bytes).to_hex().to_string()
+    }
+
+    pub fn validate(&self) -> Result<(), SkillError> {
+        if self.contract_version != SKILL_CONTRACT_VERSION
+            || !valid_name(&self.name)
+            || self.instructions.trim().is_empty()
+            || self.instructions.len() > 128 * 1024
+            || Version::parse(&self.version).is_err()
+            || self.dependencies.len() > 128
+            || self
+                .dependencies
+                .iter()
+                .any(|(name, req)| !valid_name(name) || VersionReq::parse(req).is_err())
+        {
+            return Err(SkillError::Invalid);
+        }
+        if self.content_digest() != self.integrity {
+            return Err(SkillError::Integrity);
+        }
+        Ok(())
+    }
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SkillError {
+    #[error("invalid package or scope")]
+    Invalid,
+    #[error("package integrity mismatch")]
+    Integrity,
+    #[error("missing dependency: {0}")]
+    Missing(String),
+    #[error("incompatible version: {0}")]
+    Version(String),
+    #[error("dependency cycle: {0}")]
+    Cycle(String),
+    #[error("package is required by another package: {0}")]
+    InUse(String),
+}
+
+/// Serializable host-owned state. Restore through install to validate untrusted data.
+#[derive(Default)]
+pub struct SkillRegistry {
+    scopes: BTreeMap<String, BTreeMap<String, SkillPackage>>,
+}
+
+impl SkillRegistry {
+    pub fn install(&mut self, scope: &str, packages: Vec<SkillPackage>) -> Result<(), SkillError> {
+        if scope.trim().is_empty() || scope.len() > 256 || scope.chars().any(char::is_control) {
+            return Err(SkillError::Invalid);
+        }
+        let mut next = self.scopes.get(scope).cloned().unwrap_or_default();
+        let mut names = BTreeSet::new();
+        for package in packages {
+            package.validate()?;
+            if !names.insert(package.name.clone()) {
+                return Err(SkillError::Invalid);
+            }
+            next.insert(package.name.clone(), package);
+        }
+        if next.len() > 256 {
+            return Err(SkillError::Invalid);
+        }
+        for name in next.keys() {
+            resolve(
+                &next,
+                name,
+                &mut BTreeSet::new(),
+                &mut BTreeSet::new(),
+                &mut Vec::new(),
+            )?;
+        }
+        self.scopes.insert(scope.into(), next);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, scope: &str, name: &str) -> Result<(), SkillError> {
+        let packages = self
+            .scopes
+            .get_mut(scope)
+            .ok_or_else(|| SkillError::Missing(name.into()))?;
+        if packages
+            .values()
+            .any(|p| p.name != name && p.dependencies.contains_key(name))
+        {
+            return Err(SkillError::InUse(name.into()));
+        }
+        packages
+            .remove(name)
+            .ok_or_else(|| SkillError::Missing(name.into()))?;
+        Ok(())
+    }
+
+    /// Export validated packages for persistence in the host's scoped storage.
+    pub fn export(&self, scope: &str) -> Vec<SkillPackage> {
+        self.scopes
+            .get(scope)
+            .map(|p| p.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Build a context layer from the selected packages and their dependencies.
+    pub fn context_layer(
+        &self,
+        scope: &str,
+        selected: &[String],
+    ) -> Result<crate::harness::ContextLayer, SkillError> {
+        let skills = self
+            .context(scope, selected)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, p)| {
+                (
+                    format!("{index:03}-{}@{}", p.name, p.version),
+                    p.instructions,
+                )
+            })
+            .collect();
+        Ok(crate::harness::ContextLayer {
+            name: "installed-skills".into(),
+            instructions: BTreeMap::new(),
+            skills,
+            configuration: BTreeMap::new(),
+        })
+    }
+
+    /// Dependencies precede their consumers and are included only once.
+    pub fn context(
+        &self,
+        scope: &str,
+        selected: &[String],
+    ) -> Result<Vec<SkillPackage>, SkillError> {
+        let packages = self
+            .scopes
+            .get(scope)
+            .ok_or_else(|| SkillError::Missing(scope.into()))?;
+        let mut ordered = Vec::new();
+        let mut visited = BTreeSet::new();
+        for name in selected {
+            resolve(
+                packages,
+                name,
+                &mut BTreeSet::new(),
+                &mut visited,
+                &mut ordered,
+            )?;
+        }
+        Ok(ordered)
+    }
+}
+
+fn resolve(
+    packages: &BTreeMap<String, SkillPackage>,
+    name: &str,
+    active: &mut BTreeSet<String>,
+    visited: &mut BTreeSet<String>,
+    ordered: &mut Vec<SkillPackage>,
+) -> Result<(), SkillError> {
+    if visited.contains(name) {
+        return Ok(());
+    }
+    if !active.insert(name.into()) {
+        return Err(SkillError::Cycle(name.into()));
+    }
+    let package = packages
+        .get(name)
+        .ok_or_else(|| SkillError::Missing(name.into()))?;
+    for (dependency, requirement) in &package.dependencies {
+        let dep = packages
+            .get(dependency)
+            .ok_or_else(|| SkillError::Missing(dependency.clone()))?;
+        let version = Version::parse(&dep.version).map_err(|_| SkillError::Invalid)?;
+        if !VersionReq::parse(requirement)
+            .map_err(|_| SkillError::Invalid)?
+            .matches(&version)
+        {
+            return Err(SkillError::Version(dependency.clone()));
+        }
+        resolve(packages, dependency, active, visited, ordered)?;
+    }
+    active.remove(name);
+    visited.insert(name.into());
+    ordered.push(package.clone());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn package(name: &str, deps: &[(&str, &str)]) -> SkillPackage {
+        let mut p = SkillPackage {
+            contract_version: 1,
+            name: name.into(),
+            version: "1.0.0".into(),
+            kind: PackageKind::Skill,
+            instructions: "instructions".into(),
+            dependencies: deps
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            integrity: String::new(),
+        };
+        p.integrity = p.content_digest();
+        p
+    }
+    #[test]
+    fn scoped_atomic_resolution_and_integrity() {
+        let mut registry = SkillRegistry::default();
+        let a = package("a", &[("b", "^1")]);
+        let b = package("b", &[]);
+        assert!(matches!(
+            registry.install("one", vec![a.clone()]),
+            Err(SkillError::Missing(_))
+        ));
+        registry.install("one", vec![a, b]).unwrap();
+        let result = registry.context("one", &["a".into()]).unwrap();
+        assert_eq!(
+            result.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
+        assert!(registry.context("two", &["a".into()]).is_err());
+        assert!(matches!(
+            registry.remove("one", "b"),
+            Err(SkillError::InUse(_))
+        ));
+        let mut corrupt = package("c", &[]);
+        corrupt.instructions.push('!');
+        assert_eq!(
+            registry.install("one", vec![corrupt]),
+            Err(SkillError::Integrity)
+        );
+        assert!(matches!(
+            registry.install(
+                "two",
+                vec![package("a", &[("b", "*")]), package("b", &[("a", "*")])]
+            ),
+            Err(SkillError::Cycle(_))
+        ));
+        assert!(matches!(
+            registry.install("two", vec![package("a", &[("b", "^2")]), package("b", &[])]),
+            Err(SkillError::Version(_))
+        ));
+    }
+}
