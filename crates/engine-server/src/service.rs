@@ -4322,6 +4322,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn automation_routes_preserve_claim_and_cancel_conflicts() {
+        let app = build_router_with_completions(config("automation-api"), vec![]).unwrap();
+        let job = json!({
+            "id":"job", "recipe":{"revision":"v1","actions":[{"tool":"echo","arguments":{},"budget":1}]},
+            "dependencies":[], "due_ms":0, "max_attempts":2, "attempts":0, "budget":1,
+            "status":"scheduled", "claim":null, "lease_until_ms":null, "result":null
+        });
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request("POST", "/v1/automations", job))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/automations/job/claim",
+                json!({"expected":1,"claim":"worker","lease_ms":1000}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let revision: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(revision["job"]["status"], "running");
+        let version = revision["version"].as_u64().unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/automations/job/cancel",
+                json!({"expected":version}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let revision: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(revision["job"]["status"], "recovery_required");
+        let response = app.oneshot(authorized_json_request("POST", "/v1/automations/job/finish",
+            json!({"expected":version,"claim":"worker","outcome":{"status":"completed","result":{}}}))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
     async fn delegated_run_executes_with_reserved_tools_and_reconciles() {
         let config = config("delegated-execution");
         let app = build_router_with_completions(
