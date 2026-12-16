@@ -7966,7 +7966,9 @@ version = "0.0.1"
 dependencies = [
  "async-stream",
  "axum",
+ "futures-util",
  "jsonschema",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
