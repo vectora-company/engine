@@ -382,6 +382,8 @@ pub struct CreateRunRequest {
     pub tools: Vec<ToolContract>,
     #[serde(default)]
     pub policy: Option<RunPolicyInput>,
+    #[serde(default)]
+    pub context: Option<vectora_engine::harness::RunContext>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -813,7 +815,7 @@ fn openapi_document() -> Value {
         "ChatRequest":{"type":"object","required":["contract_version","model","messages"],"properties":{"contract_version":{"type":"integer","const":1},"model":{"type":"string","minLength":1},"messages":{"type":"array","minItems":1,"items":{"type":"object","description":"Message do contrato chat do vectora-engine."}},"options":{"type":"object","description":"GenerationOptions do contrato chat do vectora-engine."},"tools":{"type":"array","items":{"type":"object","description":"ToolDefinition do contrato chat do vectora-engine."}},"extensions":{"type":"object","additionalProperties":true}}},
         "ToolContract":{"type":"object","required":["contract_version","schema_version","name","input_schema","required_capability","timeout_ms","effect","idempotency"],"properties":{"contract_version":{"type":"integer","const":1},"schema_version":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"description":{"type":["string","null"]},"input_schema":{"type":"object"},"output_schema":{"type":["object","null"]},"required_capability":{"type":"string","minLength":1},"timeout_ms":{"type":"integer","minimum":1},"effect":{"type":"string","enum":["read_only","external_effect","destructive"]},"idempotency":{"type":"string","enum":["not_guaranteed","idempotent","requires_key"]}}},
         "RunPolicyInput":{"type":"object","additionalProperties":false,"required":["digest","revision"],"properties":{"digest":{"type":"string","minLength":1},"revision":{"type":"string","minLength":1},"disabled_tools":{"type":"array","items":{"type":"string"}},"denied_capabilities":{"type":"array","items":{"type":"string"}},"untrusted_content":{"type":"boolean"},"approval_mode":{"type":["string","null"],"enum":["require_all_effects","require_destructive","capability_only",null]}}},
-        "CreateRunRequest":{"type":"object","additionalProperties":false,"required":["identity","request","provider","model","tools"],"properties":{"identity":{"$ref":"#/components/schemas/RunIdentity"},"request":{"$ref":"#/components/schemas/ChatRequest"},"provider":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"tools":{"type":"array","items":{"$ref":"#/components/schemas/ToolContract"}},"policy":{"$ref":"#/components/schemas/RunPolicyInput"}}},
+        "CreateRunRequest":{"type":"object","additionalProperties":false,"required":["identity","request","provider","model","tools"],"properties":{"identity":{"$ref":"#/components/schemas/RunIdentity"},"request":{"$ref":"#/components/schemas/ChatRequest"},"provider":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"tools":{"type":"array","items":{"$ref":"#/components/schemas/ToolContract"}},"policy":{"$ref":"#/components/schemas/RunPolicyInput"},"context":{"type":"object","description":"RunContext v1 com scope_id, revision e layers"}}},
         "ToolResult":{"type":"object","required":["contract_version","run_id","turn_id","call_id","tool_name","status","effect_state","parts"],"properties":{"contract_version":{"type":"integer","const":2},"run_id":{"type":"string","minLength":1},"turn_id":{"type":"string","minLength":1},"call_id":{"type":"string","minLength":1},"tool_name":{"type":"string","minLength":1},"status":{"type":"string","enum":["succeeded","failed","denied","cancelled","timed_out"]},"effect_state":{"type":"string","enum":["not_applicable","not_applied","applied","unknown"]},"code":{"type":["string","null"]},"parts":{"type":"array","items":{"oneOf":[{"type":"object","required":["type","text"],"properties":{"type":{"const":"text"},"text":{"type":"string"}}},{"type":"object","required":["type","media_ref"],"properties":{"type":{"const":"image"},"media_ref":{"type":"object"}}}]}}}},
         "ToolResultRequest":{"type":"object","additionalProperties":false,"required":["result"],"properties":{"result":{"$ref":"#/components/schemas/ToolResult"}}},
         "ApprovalGrant":{"type":"object","required":["contract_version","binding_digest","approved_by","issued_at_ms","expires_at_ms"],"properties":{"contract_version":{"type":"integer","const":1},"binding_digest":{"type":"string","minLength":1},"approved_by":{"type":"string","minLength":1},"issued_at_ms":{"type":"integer","minimum":0},"expires_at_ms":{"type":"integer","minimum":0}}},
@@ -855,6 +857,15 @@ async fn create_run(
         return Err(ApiError::bad_request());
     }
     input.request.tools = definitions;
+    let context = input
+        .context
+        .as_ref()
+        .map(|context| vectora_engine::harness::resolve_run_context(context, &state.scope))
+        .transpose()
+        .map_err(|_| ApiError::bad_request())?;
+    if let Some(context) = &context {
+        input.request.messages.splice(0..0, context.messages());
+    }
     let chat = PersistableChatRequest::new(input.request.clone())
         .map_err(|_| ApiError::bad_request())?
         .into_inner();
@@ -915,7 +926,7 @@ async fn create_run(
             .unwrap_or(ApprovalMode::RequireAllEffects),
         expires_at_ms: None,
     };
-    let persisted_request = json!({
+    let mut persisted_request = json!({
         "request": chat,
         "transcript": chat,
         "provider": input.provider,
@@ -924,6 +935,10 @@ async fn create_run(
         "policy": policy_input,
         "pending_completion": Value::Null
     });
+    if let Some(context) = context {
+        persisted_request["context"] =
+            serde_json::to_value(context).map_err(|_| ApiError::bad_request())?;
+    }
     let prior_reservation = state
         .database
         .lock()
