@@ -78,3 +78,69 @@ fn valid_id(id: &str) -> bool {
             }
         })
 }
+
+#[derive(Deserialize)]
+struct DeviceChallenge {
+    nonce: String,
+    expires_ms: u64,
+}
+
+/// Ask a host-owned signer to sign a domain-separated challenge. The host returns
+/// a raw 64-byte P-256 signature encoded as unpadded base64url.
+impl ServicesClient {
+    pub async fn verify_device(
+        &self,
+        account: &str,
+        device: &str,
+        sign: impl FnOnce(&[u8]) -> Result<String, ServicesError>,
+    ) -> Result<(), ServicesError> {
+        if !valid_id(account) || !valid_id(device) {
+            return Err(ServicesError::Invalid);
+        }
+        let actual = self.account().await?;
+        if actual.id != account {
+            return Err(ServicesError::Forbidden);
+        }
+        let body = self
+            .post(
+                &["engine-devices", device, "challenge"],
+                serde_json::json!({}),
+            )
+            .await?;
+        let challenge: DeviceChallenge =
+            serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ServicesError::Invalid)?
+            .as_millis();
+        if !valid_id(&challenge.nonce) || u128::from(challenge.expires_ms) <= now {
+            return Err(ServicesError::Response);
+        }
+        let message = format!(
+            "vectora-engine-device-v1\n{account}\n{device}\n{}",
+            challenge.nonce
+        );
+        let signature = sign(message.as_bytes())?;
+        if signature.len() != 86
+            || !signature
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(ServicesError::Invalid);
+        }
+        let body = self
+            .post(
+                &["engine-devices", device, "verify"],
+                serde_json::json!({
+                    "nonce": challenge.nonce, "signature": signature
+                }),
+            )
+            .await?;
+        let response: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
+        if response["verified"] != true {
+            return Err(ServicesError::Response);
+        }
+        Ok(())
+    }
+}
