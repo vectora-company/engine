@@ -1,5 +1,7 @@
 //! Versioned provider-neutral chat contracts and first provider transport.
 
+#[cfg(feature = "candle")]
+mod candle;
 mod decision_model;
 mod error;
 mod fallback;
@@ -14,6 +16,8 @@ mod sse;
 mod turn;
 mod types;
 
+#[cfg(feature = "candle")]
+pub use candle::{CandleClient, CandleSettings};
 pub use decision_model::{
     DecisionQuestion, DecisionQuestionKind, DecisionRequest, DecisionResponse, DecisionUsage,
     EphemeralDecisionRequest,

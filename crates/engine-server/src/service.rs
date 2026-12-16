@@ -136,6 +136,7 @@ pub struct ProviderConfig {
 pub enum ProviderClientConfig {
     OpenAiCompatible(Value),
     Native(Value),
+    Candle(Value),
 }
 
 impl ServerConfig {
@@ -151,7 +152,8 @@ impl ServerConfig {
         for provider in config.providers.values_mut() {
             match &mut provider.client {
                 ProviderClientConfig::OpenAiCompatible(settings)
-                | ProviderClientConfig::Native(settings) => {
+                | ProviderClientConfig::Native(settings)
+                | ProviderClientConfig::Candle(settings) => {
                     resolve_environment_values(settings)?;
                 }
             }
@@ -254,8 +256,29 @@ impl ServerConfig {
             {
                 return Err(ServerError::InvalidConfiguration);
             }
-            ProviderClient::new(provider.client.clone())
-                .map_err(|_| ServerError::InvalidConfiguration)?;
+            if let ProviderClientConfig::Candle(settings) = &provider.client {
+                #[cfg(feature = "candle")]
+                {
+                    let settings: vectora_engine::chat::CandleSettings =
+                        serde_json::from_value(settings.clone())
+                            .map_err(|_| ServerError::InvalidConfiguration)?;
+                    if !provider
+                        .models
+                        .iter()
+                        .all(|model| model == &settings.model_id)
+                    {
+                        return Err(ServerError::InvalidConfiguration);
+                    }
+                }
+                #[cfg(not(feature = "candle"))]
+                {
+                    let _ = settings;
+                    return Err(ServerError::InvalidConfiguration);
+                }
+            } else {
+                ProviderClient::new(provider.client.clone())
+                    .map_err(|_| ServerError::InvalidConfiguration)?;
+            }
         }
         Ok(())
     }
@@ -319,6 +342,8 @@ struct AppState {
     run_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     run_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
     run_permits: Arc<Mutex<HashMap<String, OwnedSemaphorePermit>>>,
+    #[cfg(feature = "candle")]
+    candle: Arc<HashMap<String, vectora_engine::chat::CandleClient>>,
     #[cfg(test)]
     mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
 }
@@ -331,6 +356,17 @@ impl AppState {
         #[cfg(test)]
         if let Some(mock_provider) = &self.mock_provider {
             return Ok(ProviderClient::Mock(mock_provider.clone()));
+        }
+        #[cfg(feature = "candle")]
+        if let ProviderClientConfig::Candle(settings) = &config {
+            return self
+                .candle
+                .get(&settings.to_string())
+                .cloned()
+                .map(ProviderClient::Candle)
+                .ok_or(vectora_engine::chat::ChatError::InvalidConfiguration(
+                    "Candle model is not loaded",
+                ));
         }
         ProviderClient::new(config)
     }
@@ -524,7 +560,26 @@ fn build_router_inner(
         .map_err(|_| ServerError::StoreUnavailable)?;
     let policies = SqliteToolPolicyStore::open(path, &config.scope_id)
         .map_err(|_| ServerError::StoreUnavailable)?;
+    #[cfg(feature = "candle")]
+    let candle = {
+        let mut loaded = HashMap::new();
+        for provider in config.providers.values() {
+            if let ProviderClientConfig::Candle(value) = &provider.client {
+                let key = value.to_string();
+                if let std::collections::hash_map::Entry::Vacant(entry) = loaded.entry(key) {
+                    let settings = serde_json::from_value(value.clone())
+                        .map_err(|_| ServerError::InvalidConfiguration)?;
+                    let client = vectora_engine::chat::CandleClient::load(settings)
+                        .map_err(|_| ServerError::InvalidConfiguration)?;
+                    entry.insert(client);
+                }
+            }
+        }
+        Arc::new(loaded)
+    };
     let state = AppState {
+        #[cfg(feature = "candle")]
+        candle,
         gate: Arc::new(Semaphore::new(config.max_concurrent_runs)),
         scope: config.scope_id.clone(),
         config: Arc::new(config),
@@ -1100,6 +1155,8 @@ fn validate_create_input(
 enum ProviderClient {
     OpenAi(vectora_engine::chat::OpenAiCompatibleClient),
     Native(vectora_engine::chat::NativeChatClient),
+    #[cfg(feature = "candle")]
+    Candle(vectora_engine::chat::CandleClient),
     #[cfg(test)]
     Mock(Arc<Mutex<VecDeque<ChatCompletion>>>),
 }
@@ -1107,6 +1164,11 @@ enum ProviderClient {
 impl ProviderClient {
     fn new(config: ProviderClientConfig) -> Result<Self, vectora_engine::chat::ChatError> {
         match config {
+            ProviderClientConfig::Candle(_) => {
+                Err(vectora_engine::chat::ChatError::InvalidConfiguration(
+                    "Candle must be loaded at server startup",
+                ))
+            }
             ProviderClientConfig::OpenAiCompatible(settings) => {
                 let settings: OpenAiCompatibleSettings =
                     serde_json::from_value(settings).map_err(|_| {
@@ -1138,6 +1200,8 @@ impl ProviderClient {
         match self {
             Self::OpenAi(client) => client.complete(request).await,
             Self::Native(client) => client.complete(request).await,
+            #[cfg(feature = "candle")]
+            Self::Candle(client) => client.complete(request).await,
             #[cfg(test)]
             Self::Mock(completions) => completions.lock().await.pop_front().ok_or(
                 vectora_engine::chat::ChatError::InvalidConfiguration(
