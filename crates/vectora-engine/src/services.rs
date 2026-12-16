@@ -12,8 +12,10 @@ use url::Url;
 
 mod backup;
 mod library_store;
+mod memory_bucket;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
 pub use library_store::{InstalledArtifact, LibraryStore};
+pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
 
