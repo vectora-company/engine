@@ -64,7 +64,7 @@ pub enum OAuthError {
 pub struct OAuthTransaction {
     pub scope: CredentialScope,
     pub code_verifier: String,
-    expires_at_ms: u64,
+    pub expires_at_ms: u64,
 }
 
 pub struct OAuthStates {

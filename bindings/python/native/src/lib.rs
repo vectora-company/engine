@@ -466,7 +466,7 @@ impl PyOAuthStates {
             .map_err(py_error)?;
         encode_json(
             &serde_json::json!({"user_id":transaction.scope.user, "provider":transaction.scope.integration,
-            "code_verifier":transaction.code_verifier}),
+            "code_verifier":transaction.code_verifier, "expires_at_ms":transaction.expires_at_ms}),
         )
     }
 }
