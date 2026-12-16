@@ -22,7 +22,7 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::Skills => "skills",
             Self::Mcp => "mcp",

@@ -188,3 +188,138 @@ mod tests {
         ));
     }
 }
+
+/// The host owns local formats and durable sync metadata. Mutations must compare
+/// the current digest with `expected` atomically before changing local data.
+pub trait LocalSyncStore {
+    fn snapshot(&self) -> Result<BTreeMap<ResourceKey, String>, ServicesError>;
+    fn bases(&self) -> Result<BTreeMap<ResourceKey, SyncBase>, ServicesError>;
+    fn read(&self, key: &ResourceKey) -> Result<Option<Vec<u8>>, ServicesError>;
+    fn compare_and_set(
+        &mut self,
+        key: &ResourceKey,
+        expected: Option<&str>,
+        value: Option<&[u8]>,
+    ) -> Result<bool, ServicesError>;
+    fn save_base(&mut self, key: &ResourceKey, base: &SyncBase) -> Result<(), ServicesError>;
+}
+
+fn hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Default)]
+pub struct SyncReport {
+    pub applied: Vec<ResourceKey>,
+    pub conflicts: Vec<ResourceKey>,
+}
+
+/// Execute a single pass. Conflicts are retained for explicit resolution.
+/// Each remote write is conditional and each local write uses compare-and-set.
+impl super::ServicesClient {
+    pub async fn sync_resources(
+        &self,
+        scope: &str,
+        store: &mut impl LocalSyncStore,
+        consent: super::CredentialConsent,
+    ) -> Result<SyncReport, ServicesError> {
+        let local = store.snapshot()?;
+        let bases = store.bases()?;
+        let remote = self.resource_revisions(scope).await?;
+        let actions = reconcile_resources(&local, &bases, &remote)?;
+        let mut report = SyncReport::default();
+        for (key, action) in actions {
+            if key.kind == ResourceKind::Credentials && consent != super::CredentialConsent::Include
+            {
+                continue;
+            }
+            let existing = remote
+                .iter()
+                .find(|r| r.kind == key.kind.path() && r.resource_id == key.id);
+            let expected = local.get(&key).map(String::as_str);
+            let next = match action {
+                SyncAction::Conflict => {
+                    report.conflicts.push(key);
+                    continue;
+                }
+                SyncAction::Unchanged => {
+                    if let Some(row) = existing {
+                        store.save_base(
+                            &key,
+                            &SyncBase {
+                                revision: row.revision,
+                                digest: row.digest.clone(),
+                            },
+                        )?;
+                    }
+                    continue;
+                }
+                SyncAction::Upload {
+                    expected_revision,
+                    local_digest,
+                } => {
+                    let Some(bytes) = store.read(&key)? else {
+                        report.conflicts.push(key);
+                        continue;
+                    };
+                    if hash(&bytes) != local_digest {
+                        report.conflicts.push(key);
+                        continue;
+                    }
+                    let revision = self
+                        .put_resource(scope, key.kind, &key.id, expected_revision, bytes, consent)
+                        .await?;
+                    SyncBase {
+                        revision,
+                        digest: Some(local_digest),
+                    }
+                }
+                SyncAction::DeleteRemote { expected_revision } => {
+                    if store.read(&key)?.is_some() {
+                        report.conflicts.push(key);
+                        continue;
+                    }
+                    let revision = self
+                        .delete_resource(scope, key.kind, &key.id, expected_revision, consent)
+                        .await?;
+                    SyncBase {
+                        revision,
+                        digest: None,
+                    }
+                }
+                SyncAction::Download { revision, digest } => {
+                    let bytes = self
+                        .fetch_resource(scope, key.kind, &key.id, Some(revision), consent)
+                        .await?;
+                    if hash(&bytes) != digest
+                        || !store.compare_and_set(&key, expected, Some(&bytes))?
+                    {
+                        report.conflicts.push(key);
+                        continue;
+                    }
+                    SyncBase {
+                        revision,
+                        digest: Some(digest),
+                    }
+                }
+                SyncAction::DeleteLocal { revision } => {
+                    if !store.compare_and_set(&key, expected, None)? {
+                        report.conflicts.push(key);
+                        continue;
+                    }
+                    SyncBase {
+                        revision,
+                        digest: None,
+                    }
+                }
+            };
+            store.save_base(&key, &next)?;
+            report.applied.push(key);
+        }
+        Ok(report)
+    }
+}
