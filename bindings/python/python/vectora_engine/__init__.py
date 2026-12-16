@@ -745,6 +745,14 @@ def assemble_turn(
     return json.loads(result)
 
 
+def validate_installed_skills(
+    candidates: Mapping[str, tuple[str, Mapping[str, str]]],
+) -> list[str]:
+    """Validate installed skill dependencies and return dependency order."""
+    result = json.loads(_native.validate_installed_skills_json(json.dumps(candidates)))
+    return list(result)
+
+
 def run_contract_version() -> int:
     """Return the version of the experimental run lifecycle contract."""
     return _native.run_contract_version()
@@ -1791,6 +1799,7 @@ __all__ = [
     "resilient_ledger_pending_count",
     "resilient_ledger_rebuild_projection",
     "run_contract_version",
+    "validate_installed_skills",
     "sqlite_admit_run",
     "sqlite_conversation_append_event",
     "sqlite_conversation_cursor_after_event",

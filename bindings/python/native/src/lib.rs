@@ -437,6 +437,14 @@ fn transcription_contract_version() -> u16 {
 }
 
 #[pyfunction]
+fn validate_installed_skills_json(candidates_json: &str) -> PyResult<String> {
+    let candidates =
+        serde_json::from_str(candidates_json).map_err(|_| py_error("invalid skill candidates"))?;
+    let order = vectora_engine::skills::validate_installed_skills(&candidates).map_err(py_error)?;
+    encode_json(&order)
+}
+
+#[pyfunction]
 fn run_contract_version() -> u16 {
     RUN_CONTRACT_VERSION
 }
@@ -3317,6 +3325,7 @@ fn fallback_chat_stream_start_ephemeral<'py>(
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(validate_installed_skills_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_contract_version, module)?)?;
     module.add_function(wrap_pyfunction!(evidence_gate_contract_version, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate_verification_json, module)?)?;

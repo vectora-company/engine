@@ -436,6 +436,7 @@ export declare function resilientLedgerRebuildProjection(
   postgresUrl?: string | undefined | null,
 ): Promise<string>;
 
+export declare function validateInstalledSkillsJson(candidatesJson: string): string;
 export declare function runContractVersion(): number;
 
 export declare function runCreate(identityJson: string): string;
