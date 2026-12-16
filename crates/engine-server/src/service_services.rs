@@ -66,6 +66,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/services/library/{kind}", get(list))
         .route("/v1/services/library/{kind}/install", post(install))
         .route("/v1/services/installed", get(installed))
+        .route("/v1/services/library/mcp/register", post(register_mcp))
+        .route("/v1/services/registered/mcp", get(registered_mcp))
 }
 async fn account(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let account = client(&state)?.account().await.map_err(status)?;
@@ -166,5 +168,70 @@ async fn installed(State(state): State<AppState>) -> Result<Json<Value>, StatusC
         .map_err(status)?;
     Ok(Json(
         serde_json::to_value(artifacts).map_err(|_| StatusCode::BAD_GATEWAY)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegisterMcp {
+    slug: String,
+    #[serde(default)]
+    allow_process: bool,
+}
+
+async fn register_mcp(
+    State(state): State<AppState>,
+    Json(input): Json<RegisterMcp>,
+) -> Result<Json<Value>, StatusCode> {
+    let client = client(&state)?;
+    let config = state
+        .config
+        .services
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if client.account().await.map_err(status)?.id != config.account_id
+        || config.account_id.is_empty()
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let item = client
+        .item(LibraryKind::Mcp, &input.slug)
+        .await
+        .map_err(status)?;
+    let scope = serde_json::to_string(&(&state.scope, &config.account_id))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let database = state.config.sqlite_path.clone();
+    let registration = tokio::task::spawn_blocking(move || {
+        vectora_engine::services::McpRegistry::open(&database)?.install(
+            &scope,
+            &item.entry,
+            input.allow_process,
+        )
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(status)?;
+    Ok(Json(
+        serde_json::to_value(registration).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    ))
+}
+
+async fn registered_mcp(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let config = state
+        .config
+        .services
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let scope = serde_json::to_string(&(&state.scope, &config.account_id))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let database = state.config.sqlite_path.clone();
+    let entries = tokio::task::spawn_blocking(move || {
+        vectora_engine::services::McpRegistry::open(&database)?.list(&scope)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(status)?;
+    Ok(Json(
+        serde_json::to_value(entries).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     ))
 }
