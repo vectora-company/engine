@@ -113,30 +113,27 @@ impl Workspace {
         let directory = fs::File::from(self.resolve(parent, true)?);
         directory.lock().map_err(|_| "directory lock failed")?;
         let mut mode = None;
-        match expected_sha256 {
-            Some(expected) => {
-                let fd = openat(
-                    &directory,
-                    name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(|_| "file unavailable")?;
-                let file = fs::File::from(fd);
-                let metadata = file.metadata().map_err(|_| "file unavailable")?;
-                if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES {
-                    return Err("expected a regular file");
-                }
-                mode = Some(metadata.permissions().mode() & 0o777);
-                let mut bytes = Vec::new();
-                file.take(MAX_FILE_BYTES + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| "file unavailable")?;
-                if bytes.len() as u64 > MAX_FILE_BYTES || digest(&bytes) != expected {
-                    return Err("file changed");
-                }
+        if let Some(expected) = expected_sha256 {
+            let fd = openat(
+                &directory,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| "file unavailable")?;
+            let file = fs::File::from(fd);
+            let metadata = file.metadata().map_err(|_| "file unavailable")?;
+            if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES {
+                return Err("expected a regular file");
             }
-            None => {}
+            mode = Some(metadata.permissions().mode() & 0o777);
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "file unavailable")?;
+            if bytes.len() as u64 > MAX_FILE_BYTES || digest(&bytes) != expected {
+                return Err("file changed");
+            }
         }
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| "random source unavailable")?;
