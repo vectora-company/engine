@@ -55,6 +55,8 @@ use vectora_engine::{
 #[path = "service_services.rs"]
 mod services;
 pub use services::ServicesConfig;
+#[path = "service_workspace.rs"]
+mod workspace_api;
 
 const CONFIG_VERSION: u16 = 1;
 const SERVICE_SCOPE: &str = "vectora-engine-server";
@@ -81,6 +83,10 @@ pub struct ServerConfig {
     pub service_token: Option<String>,
     #[serde(default)]
     pub services: Option<ServicesConfig>,
+    #[serde(default)]
+    pub workspace_root: Option<PathBuf>,
+    #[serde(default)]
+    pub workspace_writes: bool,
     /// Optional private file containing the current bearer token. Replaced atomically for rotation.
     #[serde(default)]
     pub service_token_file: Option<PathBuf>,
@@ -771,6 +777,7 @@ fn build_router_inner(
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
         .merge(services::routes())
+        .merge(workspace_api::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Ok(Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
@@ -3181,6 +3188,8 @@ mod tests {
             )),
             service_token: Some("test-service-token".into()),
             services: None,
+            workspace_root: None,
+            workspace_writes: false,
             service_token_file: None,
             trusted_skill_sources: BTreeSet::new(),
             context_budgets: BTreeMap::new(),

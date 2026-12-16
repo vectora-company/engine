@@ -22,3 +22,5 @@ pub mod storage;
 pub mod skill_store;
 
 pub mod context_window;
+
+pub mod workspace;
