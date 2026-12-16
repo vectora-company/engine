@@ -1,0 +1,279 @@
+// Package engine connects Go applications to the Vectora Engine server.
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const ContractVersion = 1
+const maxResponse = 4 << 20
+
+// Client does not own the server process. Calls may be made concurrently.
+type Client struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+// New creates a client. A context controls each request and stream lifetime.
+func New(endpoint, token string) (*Client, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid engine endpoint")
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = defaults.Clone()
+	}
+	return &Client{base: strings.TrimRight(endpoint, "/"), token: token, http: &http.Client{
+		Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+// Close releases idle connections. Close each event stream separately.
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+type Identity struct {
+	ContractVersion uint16   `json:"contract_version"`
+	RunID           string   `json:"run_id"`
+	IdempotencyKey  string   `json:"idempotency_key"`
+	ThreadID        string   `json:"thread_id"`
+	TurnID          string   `json:"turn_id"`
+	ActorID         *string  `json:"actor_id,omitempty"`
+	ScopeID         *string  `json:"scope_id,omitempty"`
+	Provider        *string  `json:"provider,omitempty"`
+	Model           *string  `json:"model,omitempty"`
+	Capabilities    []string `json:"capabilities"`
+}
+
+type Message struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+type ChatRequest struct {
+	ContractVersion uint16            `json:"contract_version"`
+	Model           string            `json:"model"`
+	Messages        []Message         `json:"messages"`
+	Options         map[string]any    `json:"options,omitempty"`
+	Tools           []json.RawMessage `json:"tools,omitempty"`
+	Extensions      map[string]any    `json:"extensions,omitempty"`
+}
+
+type RunRequest struct {
+	Identity Identity          `json:"identity"`
+	Request  ChatRequest       `json:"request"`
+	Provider string            `json:"provider"`
+	Model    string            `json:"model"`
+	Tools    []json.RawMessage `json:"tools"`
+	Policy   json.RawMessage   `json:"policy,omitempty"`
+	Context  json.RawMessage   `json:"context,omitempty"`
+}
+
+type Accepted struct {
+	RunID    string `json:"run_id"`
+	Status   string `json:"status"`
+	QueryURL string `json:"query_url"`
+}
+
+// HTTPError deliberately excludes response bodies and credentials.
+type HTTPError struct{ Status int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("engine HTTP status %d", e.Status) }
+
+func (c *Client) request(ctx context.Context, method, path string, body any, key string) (*http.Response, error) {
+	var data io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		data = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, data)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		resp.Body.Close()
+		return nil, &HTTPError{Status: resp.StatusCode}
+	}
+	return resp, nil
+}
+
+func decode(resp *http.Response, out any) error {
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxResponse {
+		return errors.New("engine response too large")
+	}
+	return json.Unmarshal(data, out)
+}
+
+func validID(id string) bool {
+	if id == "" || len(id) > 256 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return id != "." && id != ".."
+}
+
+func (c *Client) CreateRun(ctx context.Context, input RunRequest) (Accepted, error) {
+	var out Accepted
+	if input.Identity.IdempotencyKey == "" {
+		return out, errors.New("missing idempotency key")
+	}
+	if input.Tools == nil {
+		input.Tools = []json.RawMessage{}
+	}
+	resp, err := c.request(ctx, http.MethodPost, "/v1/runs", input, input.Identity.IdempotencyKey)
+	if err != nil {
+		return out, err
+	}
+	err = decode(resp, &out)
+	return out, err
+}
+
+func (c *Client) Cancel(ctx context.Context, id string) error {
+	if !validID(id) {
+		return errors.New("invalid run id")
+	}
+	resp, err := c.request(ctx, http.MethodPost, "/v1/runs/"+id+"/cancel", nil, "")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+type Event struct {
+	ContractVersion uint16 `json:"contract_version"`
+	EventID         string `json:"event_id"`
+	ConversationID  string `json:"conversation_id"`
+	RunID           string `json:"run_id"`
+	Sequence        uint64 `json:"sequence"`
+	Kind            struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	} `json:"kind"`
+}
+
+// Stream owns the HTTP response. Next blocks until an event, error, or cancellation.
+type Stream struct {
+	body    io.ReadCloser
+	scanner *bufio.Scanner
+}
+
+func (c *Client) Events(ctx context.Context, id string) (*Stream, error) {
+	if !validID(id) {
+		return nil, errors.New("invalid run id")
+	}
+	resp, err := c.request(ctx, http.MethodGet, "/v1/runs/"+id+"/events", nil, "")
+	if err != nil {
+		return nil, err
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 4096), maxResponse)
+	return &Stream{body: resp.Body, scanner: scanner}, nil
+}
+
+func (s *Stream) Close() error { return s.body.Close() }
+
+func (s *Stream) Next() (Event, error) {
+	var event Event
+	var data []string
+	size := 0
+	for s.scanner.Scan() {
+		line := s.scanner.Text()
+		if line == "" && len(data) > 0 {
+			err := json.Unmarshal([]byte(strings.Join(data, "\n")), &event)
+			if err != nil {
+				return event, err
+			}
+			if event.ContractVersion != ContractVersion {
+				return event, errors.New("unsupported event contract")
+			}
+			return event, nil
+		}
+		if strings.HasPrefix(line, "data:") {
+			data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			size += len(line)
+			if size > maxResponse {
+				return event, errors.New("event too large")
+			}
+		}
+	}
+	if err := s.scanner.Err(); err != nil {
+		return event, err
+	}
+	return event, io.EOF
+}
+
+// RequestContext supplies a bounded default for non-streaming operations.
+func RequestContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, 30*time.Second)
+}
+
+// SubmitToolResult resumes a run with the result of a host-executed tool.
+func (c *Client) SubmitToolResult(ctx context.Context, run, call string, result json.RawMessage) error {
+	if !validID(run) || !validID(call) {
+		return errors.New("invalid run or call id")
+	}
+	body := struct {
+		Result json.RawMessage `json:"result"`
+	}{result}
+	resp, err := c.request(ctx, http.MethodPost, "/v1/runs/"+run+"/tool-results/"+call, body, "")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}
+
+// ResolveApproval submits a host-issued approval or denial.
+func (c *Client) ResolveApproval(ctx context.Context, run, approval string, approved bool, grant json.RawMessage) error {
+	if !validID(run) || !validID(approval) {
+		return errors.New("invalid run or approval id")
+	}
+	body := struct {
+		ID       string          `json:"approval_id"`
+		Approved bool            `json:"approved"`
+		Grant    json.RawMessage `json:"grant,omitempty"`
+	}{approval, approved, grant}
+	resp, err := c.request(ctx, http.MethodPost, "/v1/runs/"+run+"/approvals/"+approval, body, "")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	return nil
+}

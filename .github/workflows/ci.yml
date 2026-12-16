@@ -200,6 +200,33 @@ jobs:
       - name: Tests
         run: pnpm --dir bindings/typescript test
 
+  go-bindings:
+    name: Go client / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: bindings/go/go.mod
+          cache: false
+      - name: Check formatting
+        shell: bash
+        working-directory: bindings/go
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        working-directory: bindings/go
+        run: go vet ./...
+      - name: Test
+        working-directory: bindings/go
+        run: go test ./...
+
   pull-request-metadata:
     if: github.event_name == 'pull_request' || inputs.pr_title != ''
     name: Pull request metadata
