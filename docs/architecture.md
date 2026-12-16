@@ -59,3 +59,18 @@ Os adapters Redis/NATS, LanceDB/Qdrant e FalkorDB implementam contratos próprio
 - Código e testes que dependem de serviço externo não confirmam integração real sem endpoint e execução do cenário.
 
 Para inventário atual por domínio, consulte [capacidades](reference/capabilities.md) e as [referências técnicas](README.md). Para requisitos, planos e decisões de trabalho, consulte os documentos consolidados no índice.
+
+## Operação do engine-server
+
+O endpoint autenticado `GET /v1/operations/status` informa a versão, o escopo
+configurado, vagas de execução e contadores agregados de autenticação e chamadas
+ao provedor. Os contadores são locais ao processo e não incluem prompts ou tokens.
+
+Para rotação de credenciais, configure `service_token_file` com um arquivo
+privado contendo o bearer token. Substitua o arquivo atomicamente para rotacionar
+a chave. Quando o arquivo está ausente ou inválido, a autenticação falha fechada.
+Proteja o arquivo e seu diretório com permissões do sistema operacional.
+
+Use TLS no proxy de entrada para acesso por rede. Cada instância do servidor
+opera no escopo configurado em `scope_id`; o host deve autenticar usuários e
+isolar instâncias por escopo quando houver múltiplos clientes.
