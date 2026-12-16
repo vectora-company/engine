@@ -2181,3 +2181,16 @@ for (const backend of ["lance_db", "qdrant"]) {
     }
   });
 }
+
+
+test("shared media contract checks digest", async () => {
+  const { prepareChatContent } = await import("../dist/index.js");
+  const fixture = JSON.parse(
+    await readFile(new URL("../../../tests/fixtures/media-v1.json", import.meta.url), "utf8"),
+  );
+  const context = { assets: { "asset-pdf": Buffer.from(fixture.asset_base64, "base64") } };
+  for (const entry of fixture.cases) {
+    const prepared = await prepareChatContent("openai", "fixture-model", [entry.part], context);
+    assert.equal(prepared.decisions[0].mode, entry.mode, entry.name);
+  }
+});

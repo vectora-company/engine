@@ -4156,3 +4156,19 @@ def test_run_history_is_mirrored_into_the_conversation_through_python(
         assert page["latest_sequence"] == 3
 
     asyncio.run(scenario())
+
+
+def test_shared_media_contract() -> None:
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parents[3] / "tests/fixtures/media-v1.json"
+        ).read_text()
+    )
+    assets = MediaExecutionContext(
+        {"asset-pdf": base64.b64decode(fixture["asset_base64"])}
+    )
+    for case in fixture["cases"]:
+        prepared = asyncio.run(
+            prepare_chat_content("openai", "fixture-model", [case["part"]], assets)
+        )
+        assert prepared["decisions"][0]["mode"] == case["mode"], case["name"]

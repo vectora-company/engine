@@ -210,3 +210,5 @@ Chat interativo usa o cliente da Engine e um loop ReAct limitado à ferramenta l
 - Compatibilidade entre contratos é versionada. Quebra de snapshot ou payload deve falhar explicitamente, sem conversão silenciosa.
 - Benchmarks identificam revisão, hardware, workload, adapter e configuração; não generalizam para serviços/modelos não medidos.
 - Nenhum status de run, resposta textual ou declaração do host substitui evidência de verificação apropriada ao consumidor.
+
+O contrato detalhado de mídia está em [specs/media.md](specs/media.md).
