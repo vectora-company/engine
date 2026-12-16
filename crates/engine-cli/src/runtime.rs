@@ -1,0 +1,431 @@
+//! Host adapters for the Engine model/tool state machine.
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    io::{self, Write},
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use futures_util::StreamExt;
+use vectora_engine::{
+    chat::{
+        ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
+    },
+    harness::{
+        ModelToolLoopAction, ModelToolLoopSettings, ModelToolLoopState, RUN_CONTRACT_VERSION,
+        RunIdentity, RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION,
+        ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect, ToolEffectState,
+        ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus, accept_model_turn,
+        prepare_tool_dispatch, submit_tool_result, tool_chat_definitions,
+        validate_tool_result_output,
+    },
+    mcp::{McpClient, StdioTransport},
+};
+
+use super::{ChatClient, ChatConfig, McpServerConfig, execute_tool, tool_definition, workspace};
+
+fn calculator_contract() -> ToolContract {
+    let definition = tool_definition();
+    ToolContract {
+        contract_version: TOOL_CONTRACT_VERSION,
+        schema_version: "1".into(),
+        name: definition.name,
+        description: definition.description,
+        input_schema: definition.parameters,
+        output_schema: None,
+        required_capability: "calculator".into(),
+        timeout_ms: 1000,
+        effect: ToolEffect::ReadOnly,
+        idempotency: ToolIdempotency::Idempotent,
+    }
+}
+
+/// Only explicitly registered read-only tools are exposed to the model.
+pub(crate) struct ToolRegistry {
+    contracts: Vec<ToolContract>,
+    clients: Vec<McpClient<StdioTransport>>,
+    owners: BTreeMap<String, usize>,
+    workspace: Option<workspace::Workspace>,
+}
+
+impl ToolRegistry {
+    pub(crate) async fn open(
+        configs: &[McpServerConfig],
+        root: Option<&Path>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut registry = Self {
+            contracts: vec![calculator_contract()],
+            clients: Vec::new(),
+            owners: BTreeMap::new(),
+            workspace: root.map(workspace::Workspace::open).transpose()?,
+        };
+        if registry.workspace.is_some() {
+            registry.contracts.extend(workspace::contracts());
+        }
+        for config in configs {
+            let client = McpClient::new(
+                StdioTransport::spawn(&config.program, &config.args)?,
+                Duration::from_secs(30),
+            );
+            client.initialize().await?;
+            let tools = client.tools().await?;
+            for name in &config.read_only_tools {
+                if registry
+                    .contracts
+                    .iter()
+                    .any(|contract| &contract.name == name)
+                {
+                    return Err(format!("duplicate tool name: {name}").into());
+                }
+                let tool = tools
+                    .get(name)
+                    .ok_or_else(|| format!("MCP tool not found: {name}"))?;
+                registry.owners.insert(name.clone(), registry.clients.len());
+                registry.contracts.push(tool.contract(
+                    "mcp.read".into(),
+                    ToolEffect::ReadOnly,
+                    30_000,
+                ));
+            }
+            registry.clients.push(client);
+        }
+        tool_chat_definitions(&registry.contracts)?;
+        Ok(registry)
+    }
+
+    pub(crate) fn contracts(&self) -> &[ToolContract] {
+        &self.contracts
+    }
+
+    pub(crate) async fn close(&self) {
+        for client in &self.clients {
+            let _ = client.close().await;
+        }
+    }
+
+    async fn execute(
+        &self,
+        decision: &ToolDecision,
+    ) -> Result<(ToolResultStatus, String), Box<dyn Error>> {
+        let ToolDecision::Invoke { call, .. } = decision else {
+            return Err("tool was not authorized".into());
+        };
+        if call.name == "calculator" {
+            return Ok(match execute_tool(call) {
+                Ok(value) => (ToolResultStatus::Succeeded, value),
+                Err(error) => (ToolResultStatus::Failed, error),
+            });
+        }
+        if let Some(workspace) = &self.workspace
+            && workspace::is_tool(&call.name)
+        {
+            return Ok(match workspace.execute(call) {
+                Ok(value) => (ToolResultStatus::Succeeded, value),
+                Err(error) => (ToolResultStatus::Failed, error.to_string()),
+            });
+        }
+        let owner = self.owners.get(&call.name).ok_or("unknown tool")?;
+        match self.clients[*owner].invoke(decision).await {
+            Ok(response) => {
+                let status = if response["isError"].as_bool() == Some(true) {
+                    ToolResultStatus::Failed
+                } else {
+                    ToolResultStatus::Succeeded
+                };
+                Ok((status, response.to_string()))
+            }
+            Err(_) => Ok((ToolResultStatus::Failed, "MCP request failed".into())),
+        }
+    }
+}
+
+pub(crate) async fn turn(
+    client: &ChatClient,
+    config: &ChatConfig,
+    registry: &ToolRegistry,
+    thread_id: &str,
+    history: &mut Vec<Message>,
+    max_tool_turns: usize,
+) -> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let run_id = format!("cli-{}-{nonce:x}", std::process::id());
+    let turn_id = format!("{run_id}-turn");
+    let identity = RunIdentity {
+        contract_version: RUN_CONTRACT_VERSION,
+        run_id: run_id.clone(),
+        idempotency_key: run_id.clone(),
+        thread_id: thread_id.into(),
+        turn_id: turn_id.clone(),
+        actor_id: None,
+        scope_id: None,
+        provider: None,
+        model: Some(config.model.clone()),
+        capabilities: registry
+            .contracts
+            .iter()
+            .map(|tool| tool.required_capability.clone())
+            .collect(),
+    };
+    let mut run = RunLifecycle::new(identity)?;
+    run.transition(RunStatus::Running)?;
+    let contracts = registry.contracts();
+    let definitions = tool_chat_definitions(contracts)?;
+    let mut state = ModelToolLoopState::new(
+        &run_id,
+        &turn_id,
+        ModelToolLoopSettings {
+            max_model_turns: u32::try_from(max_tool_turns + 1)?,
+            ..Default::default()
+        },
+    )?;
+
+    loop {
+        let mut request = ChatRequest::new(&config.model, history.clone());
+        request.tools = definitions.clone();
+        let mut stream = client.stream(request).await?;
+        let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;
+        let mut printed = false;
+        while let Some(event) = stream.next().await {
+            let event = event?;
+            if let ChatEventKind::TextDelta { text } = &event.event {
+                print!("{text}");
+                io::stdout().flush()?;
+                printed = true;
+            }
+            accumulator.push(event)?;
+        }
+        if printed {
+            println!();
+        }
+        let completion = accumulator.finish()?;
+        let dispatch = prepare_tool_dispatch(
+            &run,
+            &completion,
+            contracts,
+            ToolDispatchSettings::default(),
+        )?;
+        let (next, mut action) = accept_model_turn(&state, completion, dispatch)?;
+        state = next;
+        action = match action {
+            ModelToolLoopAction::ExecuteTools { invocations, .. } => {
+                let mut outcome = None;
+                for invocation in invocations {
+                    let ToolDecision::Invoke { call, .. } = &invocation else {
+                        return Err("unexpected tool decision".into());
+                    };
+                    let (status, text) = registry.execute(&invocation).await?;
+                    let contract = contracts
+                        .iter()
+                        .find(|tool| tool.name == call.name)
+                        .ok_or("unknown tool")?;
+                    let result = ToolResult {
+                        contract_version: TOOL_RESULT_CONTRACT_VERSION,
+                        run_id: run_id.clone(),
+                        turn_id: turn_id.clone(),
+                        call_id: call.id.clone(),
+                        tool_name: call.name.clone(),
+                        status,
+                        effect_state: ToolEffectState::NotApplicable,
+                        code: None,
+                        parts: vec![ToolResultPart::Text { text }],
+                    };
+                    validate_tool_result_output(contract, &result)?;
+                    let (next, action) = submit_tool_result(&state, result)?;
+                    state = next;
+                    outcome = Some(action);
+                }
+                outcome.ok_or("empty tool dispatch")?
+            }
+            other => other,
+        };
+        match action {
+            ModelToolLoopAction::Complete {
+                assistant_completion,
+                ..
+            } => {
+                append_assistant(history, &assistant_completion);
+                return Ok(());
+            }
+            ModelToolLoopAction::ContinueWithToolResults {
+                assistant_completion,
+                results,
+                ..
+            } => {
+                append_assistant(history, &assistant_completion);
+                history.extend(results.iter().map(ToolResult::to_chat_message));
+            }
+            ModelToolLoopAction::Stopped { reason, .. } => {
+                return Err(format!("limite do loop atingido: {reason:?}").into());
+            }
+            other => return Err(format!("estado inesperado do loop: {other:?}").into()),
+        }
+    }
+}
+
+fn append_assistant(history: &mut Vec<Message>, completion: &vectora_engine::chat::ChatCompletion) {
+    let mut message = Message::text(MessageRole::Assistant, completion.content.clone());
+    message.tool_calls = completion.tool_calls.clone();
+    history.push(message);
+}
+
+/// Run a single prompt against the optional local Candle backend.
+#[cfg(feature = "candle")]
+pub(crate) async fn candle(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use std::path::PathBuf;
+    use vectora_engine::chat::{CandleClient, CandleSettings};
+
+    let [model, weights, tokenizer, prompt] = args else {
+        return Err("use candle <model> <weights.gguf> <tokenizer.json> <prompt>".into());
+    };
+    let client = CandleClient::load(CandleSettings {
+        model_id: model.clone(),
+        weights: PathBuf::from(weights),
+        tokenizer: PathBuf::from(tokenizer),
+        context_tokens: 2048,
+        max_output_tokens: 128,
+    })?;
+    let request = ChatRequest::new(model, vec![Message::text(MessageRole::User, prompt)]);
+    let mut stream = client.stream(request)?;
+    let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new("candle"))?;
+    loop {
+        let event = tokio::select! {
+            event = stream.next() => event,
+            _ = tokio::signal::ctrl_c() => return Err("turno cancelado".into()),
+        };
+        let Some(event) = event else { break };
+        let event = event?;
+        if let ChatEventKind::TextDelta { text } = &event.event {
+            print!("{text}");
+            io::stdout().flush()?;
+        }
+        accumulator.push(event)?;
+    }
+    accumulator.finish()?;
+    println!();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use serde_json::{Value, json};
+    use vectora_engine::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
+
+    use super::*;
+    use crate::{ChatBackend, ChatConfig};
+
+    #[tokio::test]
+    async fn mcp_only_registers_explicitly_trusted_tools() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if "id" not in request:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2025-03-26"}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}, {"name": "write", "inputSchema": {"type": "object"}}]}
+    else:
+        result = {"content": [{"type": "text", "text": "found"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#;
+        let config = McpServerConfig {
+            program: if cfg!(windows) { "python" } else { "python3" }.into(),
+            args: vec!["-u".into(), "-c".into(), script.into()],
+            read_only_tools: vec!["lookup".into()],
+        };
+        let registry = ToolRegistry::open(&[config], None).await.unwrap();
+        assert_eq!(registry.contracts().len(), 2);
+        assert!(registry.contracts().iter().any(|c| c.name == "lookup"));
+        assert!(!registry.contracts().iter().any(|c| c.name == "write"));
+        let decision = ToolDecision::Invoke {
+            call: vectora_engine::chat::ToolCall {
+                id: "call-1".into(),
+                name: "lookup".into(),
+                arguments: vectora_engine::chat::ToolArguments::from_json("{}"),
+            },
+            schema_version: "1".into(),
+            required_capability: "mcp.read".into(),
+            timeout_ms: 30_000,
+            effect: ToolEffect::ReadOnly,
+            idempotency: ToolIdempotency::NotGuaranteed,
+            idempotency_key: None,
+        };
+        let (status, output) = registry.execute(&decision).await.unwrap();
+        assert_eq!(status, ToolResultStatus::Succeeded);
+        assert!(output.contains("found"));
+    }
+
+    #[tokio::test]
+    async fn streamed_tool_turn_uses_engine_dispatch_and_returns_result() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for turn in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["stream"], true);
+                let delta = if turn == 0 {
+                    json!({"tool_calls":[{"index":0,"id":"call-1","type":"function",
+                        "function":{"name":"calculator","arguments":r#"{"expression":"2+3"}"#}}]})
+                } else {
+                    assert_eq!(
+                        request["messages"].as_array().unwrap().last().unwrap()["role"],
+                        "tool"
+                    );
+                    assert!(request["messages"].to_string().contains("5"));
+                    json!({"content":"5"})
+                };
+                let finish = if turn == 0 { "tool_calls" } else { "stop" };
+                let frame = json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+                let body = format!("data: {frame}\n\ndata: [DONE]\n\n");
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let settings: OpenAiCompatibleSettings =
+            serde_json::from_value(json!({"base_url":format!("http://{address}/v1")})).unwrap();
+        let client = ChatClient::OpenAi(Box::new(
+            OpenAiCompatibleClient::new(settings.into_config()).unwrap(),
+        ));
+        let config = ChatConfig {
+            backend: ChatBackend::OpenAiCompatible,
+            profile: None,
+            base_url: format!("http://{address}/v1"),
+            model: "test".into(),
+            api_key_env: None,
+        };
+        let registry = ToolRegistry::open(&[], None).await.unwrap();
+        let mut history = vec![Message::text(MessageRole::User, "2+3")];
+        turn(&client, &config, &registry, "session", &mut history, 2)
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[2].role, MessageRole::Tool);
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("call-1"));
+        server.join().unwrap();
+    }
+}
