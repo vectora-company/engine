@@ -794,6 +794,41 @@ fn validate_config(config: &Config) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn skill_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use std::collections::BTreeSet;
+    use vectora_engine::skill_store::{InstalledSkill, SqliteSkillStore};
+    let [database, scope, operation, rest @ ..] = args else {
+        return Err("use skills <database> <scope> list|install|remove|snapshot|replay ...".into());
+    };
+    let sources: BTreeSet<String> = env::var("ENGINE_TRUSTED_SKILL_SOURCES")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut store = SqliteSkillStore::open(Path::new(database), sources)?;
+    match operation.as_str() {
+        "list" if rest.is_empty() => {
+            println!("{}", serde_json::to_string_pretty(&store.list(scope)?)?)
+        }
+        "install" if rest.len() == 1 => {
+            let entries: Vec<InstalledSkill> = serde_json::from_slice(&fs::read(&rest[0])?)?;
+            store.install(scope, entries)?;
+        }
+        "remove" if rest.len() == 1 => store.remove(scope, &rest[0])?,
+        "snapshot" if !rest.is_empty() => println!(
+            "{}",
+            serde_json::to_string_pretty(&store.snapshot(scope, &rest[0], &rest[1..])?)?
+        ),
+        "replay" if rest.len() == 1 => println!(
+            "{}",
+            serde_json::to_string_pretty(&store.replay(scope, &rest[0])?)?
+        ),
+        _ => return Err("invalid skills operation or arguments".into()),
+    }
+    Ok(())
+}
+
 fn set_dotted(root: &mut Value, dotted: &str, text: &str) -> Result<(), Box<dyn Error>> {
     let keys: Vec<_> = dotted.split('.').collect();
     if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
@@ -929,6 +964,9 @@ async fn main() {
         let command = args.first().map(String::as_str).unwrap_or("chat");
         if command == "services" {
             return services::run(&args[1..]).await;
+        }
+        if command == "skills" {
+            return skill_command(&args[1..]);
         }
         if command == "candle" {
             #[cfg(feature = "candle")]

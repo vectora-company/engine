@@ -5,3 +5,33 @@ O módulo `vectora_engine::skills` recebe pacotes de um host confiável. Cada pa
 `SkillRegistry::install` valida o conjunto inteiro antes de alterar o escopo. A instalação exige dependências presentes e compatíveis, sem ciclos. `remove` impede excluir pacotes ainda utilizados. `context_layer` resolve as dependências na ordem de uso e produz uma camada para o contexto da run. O host deve persistir o resultado de `export` em armazenamento com controle de acesso e restaurá-lo por `install`. Os escopos são independentes. A API ainda não oferece um catálogo remoto ou instalação de arquivos.
 
 Os bindings Python e TypeScript expõem a validação de dependências de conjuntos instalados com uma versão por skill. A função retorna a ordem de dependências e rejeita versões incompatíveis, ausências e ciclos.
+
+## Instalações persistentes e reprodução
+
+`SqliteSkillStore` mantém instalações por escopo no SQLite. O host autentica a
+origem antes de instalar e configura a lista `trusted_sources`. O digest verifica
+integridade do conteúdo, sem comprovar a identidade do publicador.
+
+No engine-server, configure `trusted_skill_sources` no TOML. A lista vazia
+recusa novas instalações. As operações abaixo usam a autenticação do serviço e
+o escopo configurado no servidor.
+
+- `GET /v1/skills` lista instalações.
+- `POST /v1/skills` recebe uma lista de objetos com `package` e `origin`.
+  A origem contém `source` e `revision`.
+- `DELETE /v1/skills/{name}` remove uma instalação sem dependentes.
+- `POST /v1/skill-snapshots/{run_id}` recebe `{"selected":["review"]}`.
+  Faça isso antes de criar a run. A Engine captura as dependências e inclui as
+  instruções na requisição da run.
+- `GET /v1/skill-snapshots/{run_id}` recupera a captura original.
+
+Atualizações e remoções posteriores preservam as capturas existentes. Repetir
+uma captura com conteúdo diferente retorna conflito. O host pode usar
+`SkillSnapshot::messages` para reproduzir as instruções em outros consumidores.
+
+A CLI oferece `skills <database> <scope> list|install|remove|snapshot|replay`.
+Para instalar, informe o caminho do JSON com a lista de instalações e configure
+`ENGINE_TRUSTED_SKILL_SOURCES` com as origens autorizadas separadas por vírgula.
+Para usar skills em uma conversa, configure `ENGINE_SKILL_DB`,
+`ENGINE_SKILL_SCOPE` e `ENGINE_SKILLS` (lista JSON de nomes). Cada turno captura
+sua seleção antes da primeira chamada ao modelo.
