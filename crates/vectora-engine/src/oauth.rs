@@ -60,10 +60,82 @@ pub enum OAuthError {
     Random,
 }
 
-struct Pending {
-    scope: CredentialScope,
-    verifier: String,
+/// A consumed authorization transaction. The verifier must never be logged.
+pub struct OAuthTransaction {
+    pub scope: CredentialScope,
+    pub code_verifier: String,
     expires_at_ms: u64,
+}
+
+pub struct OAuthStates {
+    pending: HashMap<String, OAuthTransaction>,
+    ttl_ms: u64,
+    capacity: usize,
+}
+
+impl OAuthStates {
+    pub fn new(ttl_ms: u64, capacity: usize) -> Self {
+        Self {
+            pending: HashMap::new(),
+            ttl_ms,
+            capacity,
+        }
+    }
+    pub fn begin(
+        &mut self,
+        scope: CredentialScope,
+        time_ms: u64,
+    ) -> Result<(String, String), OAuthError> {
+        if scope.user.is_empty()
+            || scope.integration.is_empty()
+            || self.ttl_ms == 0
+            || self.capacity == 0
+        {
+            return Err(OAuthError::Config);
+        }
+        self.pending.retain(|_, p| p.expires_at_ms > time_ms);
+        if self.pending.len() >= self.capacity {
+            let oldest = self
+                .pending
+                .iter()
+                .min_by_key(|(_, p)| p.expires_at_ms)
+                .map(|(key, _)| key.clone())
+                .ok_or(OAuthError::State)?;
+            self.pending.remove(&oldest);
+        }
+        let state = random()?;
+        let code_verifier = random()?;
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(code_verifier.as_bytes()));
+        self.pending.insert(
+            state.clone(),
+            OAuthTransaction {
+                scope,
+                code_verifier,
+                expires_at_ms: time_ms.saturating_add(self.ttl_ms),
+            },
+        );
+        Ok((state, challenge))
+    }
+    pub fn consume(
+        &mut self,
+        state: &str,
+        integration: &str,
+        user: Option<&str>,
+        time_ms: u64,
+    ) -> Result<OAuthTransaction, OAuthError> {
+        let p = self.pending.get(state).ok_or(OAuthError::State)?;
+        if p.expires_at_ms <= time_ms {
+            self.pending.remove(state);
+            return Err(OAuthError::State);
+        }
+        if p.scope.integration != integration || user.is_some_and(|u| u != p.scope.user) {
+            return Err(OAuthError::State);
+        }
+        self.pending.remove(state).ok_or(OAuthError::State)
+    }
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
 }
 
 /// Keep one manager per provider. Share it across requests to serialize refreshes.
@@ -72,7 +144,7 @@ pub struct OAuthManager<S> {
     config: OAuthConfig,
     store: Arc<S>,
     http: reqwest::Client,
-    pending: Mutex<HashMap<String, Pending>>,
+    pending: Mutex<OAuthStates>,
     refresh: Mutex<()>,
 }
 
@@ -121,7 +193,7 @@ impl<S: TokenStore> OAuthManager<S> {
             config,
             store,
             http,
-            pending: Mutex::new(HashMap::new()),
+            pending: Mutex::new(OAuthStates::new(600_000, 4096)),
             refresh: Mutex::new(()),
         })
     }
@@ -130,9 +202,7 @@ impl<S: TokenStore> OAuthManager<S> {
         if scope.user.is_empty() || scope.integration.is_empty() {
             return Err(OAuthError::Config);
         }
-        let state = random()?;
-        let verifier = random()?;
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let (state, challenge) = self.pending.lock().await.begin(scope, now())?;
         let mut url = self.config.authorization_endpoint.clone();
         url.query_pairs_mut()
             .append_pair("response_type", "code")
@@ -142,20 +212,6 @@ impl<S: TokenStore> OAuthManager<S> {
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("scope", &self.config.scopes.join(" "));
-        let mut pending = self.pending.lock().await;
-        let time = now();
-        pending.retain(|_, p| p.expires_at_ms > time);
-        if pending.len() >= 4096 {
-            return Err(OAuthError::State);
-        }
-        pending.insert(
-            state,
-            Pending {
-                scope,
-                verifier,
-                expires_at_ms: time.saturating_add(600_000),
-            },
-        );
         Ok(url)
     }
 
@@ -165,19 +221,21 @@ impl<S: TokenStore> OAuthManager<S> {
         state: &str,
         code: &str,
     ) -> Result<(), OAuthError> {
-        let mut pending = self.pending.lock().await;
-        let p = pending.get(state).ok_or(OAuthError::State)?;
-        if &p.scope != scope || p.expires_at_ms <= now() || code.is_empty() {
+        if code.is_empty() {
             return Err(OAuthError::State);
         }
-        let p = pending.remove(state).ok_or(OAuthError::State)?;
-        drop(pending);
+        let p = self.pending.lock().await.consume(
+            state,
+            &scope.integration,
+            Some(&scope.user),
+            now(),
+        )?;
         let token = self
             .exchange(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
                 ("redirect_uri", self.config.redirect_uri.as_str()),
-                ("code_verifier", &p.verifier),
+                ("code_verifier", &p.code_verifier),
             ])
             .await?;
         let _guard = self.refresh.lock().await;
