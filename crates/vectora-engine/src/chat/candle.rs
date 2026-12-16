@@ -115,20 +115,15 @@ impl CandleClient {
         let prompt = prompt.clone();
         let tokenizer = self.tokenizer.clone();
         let model = self.model.clone();
-        let context = self.settings.context_tokens;
-        let eos = self.eos;
+        let limits = GenerationLimits {
+            temperature,
+            max,
+            context: self.settings.context_tokens,
+            eos: self.eos,
+        };
         let (tx, mut rx) = mpsc::channel(16);
         tokio::task::spawn_blocking(move || {
-            let result = generate(
-                &model,
-                &tokenizer,
-                &prompt,
-                temperature,
-                max,
-                context,
-                eos,
-                &tx,
-            );
+            let result = generate(&model, &tokenizer, &prompt, limits, &tx);
             if let Err(error) = result {
                 let _ = tx.blocking_send(Err(error));
             }
@@ -170,16 +165,27 @@ impl CandleClient {
     }
 }
 
-fn generate(
-    model: &Mutex<quantized_llama::ModelWeights>,
-    tokenizer: &Tokenizer,
-    prompt: &str,
+#[derive(Clone, Copy)]
+struct GenerationLimits {
     temperature: Option<f64>,
     max: usize,
     context: usize,
     eos: u32,
+}
+
+fn generate(
+    model: &Mutex<quantized_llama::ModelWeights>,
+    tokenizer: &Tokenizer,
+    prompt: &str,
+    limits: GenerationLimits,
     tx: &mpsc::Sender<Result<ChatEvent, ChatError>>,
 ) -> Result<(), ChatError> {
+    let GenerationLimits {
+        temperature,
+        max,
+        context,
+        eos,
+    } = limits;
     let encoding = tokenizer
         .encode(prompt, true)
         .map_err(|_| ChatError::InvalidRequest("tokenization failed"))?;
