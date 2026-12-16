@@ -88,12 +88,15 @@ impl Bridge {
             body["identity"]["idempotency_key"] = json!(key);
             body["identity"]["thread_id"] = json!(p.session_id);
             body["request"]["messages"] = json!(messages);
-            session.messages.push(json!({"role":"user","content":text}));
         }
         let _ = ready.send(());
         let mut answer = String::new();
         let mut reason = None;
         if self.post("/v1/runs", body, Some(&key)).await {
+            // Only commit the prompt after the server accepts the run.
+            if let Some(session) = self.sessions.lock().await.get_mut(&p.session_id) {
+                session.messages.push(json!({"role":"user","content":text}));
+            }
             let cancelled = self
                 .sessions
                 .lock()
