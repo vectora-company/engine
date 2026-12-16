@@ -8,6 +8,7 @@
 /// Version of this crate's public package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod acp;
 pub mod chat;
 pub mod delegation;
 pub mod harness;

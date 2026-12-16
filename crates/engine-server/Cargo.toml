@@ -21,10 +21,16 @@ jsonschema.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+reqwest.workspace = true
+futures-util.workspace = true
 toml.workspace = true
 tower-http.workspace = true
 vectora-engine = { version = "0.0.1", path = "../vectora-engine" }
 
 [dev-dependencies]
 tower = { version = "0.5.2", features = ["util"] }
+
+[[bin]]
+name = "vectora-engine-acp"
+path = "src/acp_main.rs"
