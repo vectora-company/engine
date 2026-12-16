@@ -1,0 +1,42 @@
+import importlib.util
+import json
+import pathlib
+import unittest
+
+spec = importlib.util.spec_from_file_location("compare", pathlib.Path(__file__).with_name("compare.py"))
+compare = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(compare)
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_cache_is_not_billed_twice(self):
+        usage = {"prompt_tokens": 100, "completion_tokens": 10,
+                 "prompt_tokens_details": {"cached_tokens": 40}}
+        self.assertAlmostEqual(compare.cost(usage, {"input": 2, "cache": 1, "output": 3}),
+                               (60 * 2 + 40 + 10 * 3) / 1_000_000)
+        self.assertIsNone(compare.cost(None, None))
+
+    def test_stream_usage_and_first_token(self):
+        import time
+        event = {"first_token_seconds": None, "usage": None}
+        start = time.monotonic()
+        compare.ProxyHandler.inspect(b'{"choices":[{"delta":{"content":"a"}}]}', event, start)
+        first = event["first_token_seconds"]
+        compare.ProxyHandler.inspect(b'{"usage":{"prompt_tokens":5},"choices":[]}', event, start)
+        self.assertIsNotNone(first)
+        self.assertEqual(event["first_token_seconds"], first)
+        self.assertEqual(event["usage"]["prompt_tokens"], 5)
+
+    def test_command_runs_in_fresh_workspace(self):
+        result = compare.run_case(["python3", "-c", "print(391)"], "", r"^391", "unused", 5)
+        self.assertTrue(result["approved"])
+        self.assertEqual(result["exit_code"], 0)
+
+    def test_example_configuration(self):
+        config = json.loads(pathlib.Path(__file__).with_name("example.json").read_text())
+        self.assertEqual(set(config["agents"]), {"engine", "goose", "opencode"})
+        self.assertGreaterEqual(config["repetitions"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

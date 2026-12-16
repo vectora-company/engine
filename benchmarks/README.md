@@ -1,0 +1,42 @@
+# Comparação de agentes
+
+O executor Linux usa processos isolados em diretórios temporários e um proxy
+OpenAI-compatible local. Os agentes precisam estar instalados no PATH.
+Configure o endpoint base do servidor sem o sufixo `/v1`.
+
+```bash
+export BENCH_UPSTREAM=http://100.115.214.83:8080
+export BENCH_MODEL=qwen-local
+read -rs BENCH_API_KEY
+export BENCH_API_KEY
+python3 benchmarks/compare.py benchmarks/example.json --output /tmp/engine-bench-001
+```
+
+O arquivo de saída deve ser um diretório novo. A execução faz pelo menos cinco
+repetições por tarefa, agente e modo. Os adaptadores selecionam o mesmo modelo e
+proxy. O modo comum fixa o endpoint e usa tarefas sem ferramentas. O modo padrão
+preserva as configurações de ferramentas de cada agente, incluindo o workspace
+da CLI da Engine. Para comparar ferramentas, adapte as configurações dos três
+agentes e registre as diferenças. Os comandos são executados sem shell.
+
+`results.jsonl` contém saídas, erros, amostras da árvore de processos e eventos
+do proxy. `summary.json` resume aprovação, duração, RSS, primeiro token e custos.
+`environment.json` registra as condições básicas. Guarde também as versões dos
+binários e os commits usados em cada execução. O resultado pode conter conteúdo
+produzido pelos agentes. Revise antes de publicar.
+
+Para estimar custo, adicione `prices` ao JSON com `input`, `cache` e `output`
+em moeda por milhão de tokens. Tokens em cache são subtraídos da entrada comum.
+Sem uso informado pelo provedor, o custo fica ausente. A disponibilidade de
+usage em streaming depende do cliente e do servidor.
+
+RSS pode contar páginas compartilhadas mais de uma vez. PSS depende de acesso a
+`smaps_rollup`. A memória do cgroup pode incluir outros processos da mesma
+sessão. As amostras de CPU e I/O refletem os processos ainda vivos no instante
+da coleta e podem perder filhos muito curtos. Primeiro token é observado no
+proxy, incluindo o tempo de rede até o upstream.
+
+Os exemplos usam tarefas textuais simples. Para tarefas de arquivo, informe
+`fixture` em cada tarefa com o diretório de entrada copiado para cada tentativa.
+A expressão `pattern` avalia stdout. Ajuste os comandos e critérios às versões
+instaladas dos agentes antes de publicar resultados.

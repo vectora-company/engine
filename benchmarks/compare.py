@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Linux process-tree benchmark runner with an OpenAI-compatible usage proxy."""
+import argparse
+import http.server
+import json
+import os
+import pathlib
+import re
+import signal
+import shutil
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+
+def process_tree(root):
+    processes = {}
+    for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
+        try:
+            raw = path.read_text()
+            fields = raw[raw.rfind(")") + 2:].split()
+            processes[int(path.parent.name)] = (int(fields[1]), int(fields[11]) + int(fields[12]))
+        except (OSError, ValueError, IndexError):
+            continue
+    selected = {root}
+    while True:
+        children = {pid for pid, (parent, _) in processes.items() if parent in selected}
+        if children <= selected:
+            break
+        selected |= children
+    rss = pss = ticks = read = written = 0
+    pss_available = True
+    for pid in selected:
+        if pid not in processes:
+            continue
+        ticks += processes[pid][1]
+        base = pathlib.Path("/proc") / str(pid)
+        try:
+            status = (base / "status").read_text()
+            match = re.search(r"^VmRSS:\s+(\d+)", status, re.M)
+            rss += int(match.group(1)) * 1024 if match else 0
+            rollup = (base / "smaps_rollup").read_text()
+            match = re.search(r"^Pss:\s+(\d+)", rollup, re.M)
+            pss += int(match.group(1)) * 1024 if match else 0
+        except OSError:
+            pss_available = False
+        try:
+            io = dict(line.split(": ", 1) for line in (base / "io").read_text().splitlines())
+            read += int(io.get("read_bytes", 0))
+            written += int(io.get("write_bytes", 0))
+        except (OSError, ValueError):
+            pass
+    return dict(rss_bytes=rss, pss_bytes=pss if pss_available else None,
+                cpu_ticks=ticks, read_bytes=read, written_bytes=written)
+
+
+def cgroup_memory(root):
+    try:
+        entry = next(line for line in pathlib.Path(f"/proc/{root}/cgroup").read_text().splitlines()
+                     if line.startswith("0::"))
+        relative = pathlib.PurePosixPath(entry[3:]).relative_to("/")
+        if ".." in relative.parts:
+            return None
+        return int((pathlib.Path("/sys/fs/cgroup") / relative / "memory.current").read_text())
+    except (OSError, ValueError, StopIteration):
+        return None
+
+
+class UsageProxy(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, upstream, key):
+        super().__init__(("127.0.0.1", 0), ProxyHandler)
+        self.upstream = upstream.rstrip("/")
+        self.key = key
+        self.events = []
+        self.lock = threading.Lock()
+
+
+class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.forward()
+
+    def do_POST(self):
+        self.forward()
+
+    def forward(self):
+        started = time.monotonic()
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 16 * 1024 * 1024:
+            self.send_error(413)
+            return
+        body = self.rfile.read(length) if length else None
+        headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
+        if self.server.key:
+            headers["Authorization"] = "Bearer " + self.server.key
+        request = urllib.request.Request(self.server.upstream + self.path,
+                                         data=body, headers=headers, method=self.command)
+        event = {"method": self.command, "path": self.path.split("?")[0], "usage": None,
+                 "first_token_seconds": None}
+        try:
+            try:
+                response = urllib.request.urlopen(request, timeout=600)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                event["status"] = response.status
+                content_type = response.headers.get("Content-Type", "")
+                self.send_response(response.status)
+                self.send_header("Content-Type", content_type)
+                self.end_headers()
+                buffer = b""
+                streaming = "text/event-stream" in content_type
+                while chunk := response.read1(8192):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    buffer += chunk
+                    if streaming:
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            if line.startswith(b"data:"):
+                                self.inspect(line[5:].strip(), event, started)
+                    elif len(buffer) > 16 * 1024 * 1024:
+                        buffer = b""
+                if not streaming:
+                    self.inspect(buffer, event, started)
+        except (OSError, ValueError, urllib.error.URLError):
+            event["error"] = "transport"
+            self.close_connection = True
+        finally:
+            event["duration_seconds"] = time.monotonic() - started
+            with self.server.lock:
+                self.server.events.append(event)
+
+    @staticmethod
+    def inspect(data, event, started):
+        try:
+            obj = json.loads(data)
+            if obj.get("usage"):
+                event["usage"] = obj["usage"]
+            for choice in obj.get("choices", []):
+                delta = choice.get("delta", choice.get("message", {}))
+                if any(delta.get(k) for k in ("content", "tool_calls", "reasoning_content")):
+                    if event["first_token_seconds"] is None:
+                        event["first_token_seconds"] = time.monotonic() - started
+        except (ValueError, AttributeError, TypeError):
+            pass
+
+
+def cost(usage, prices):
+    if not usage or not prices:
+        return None
+    prompt = usage.get("prompt_tokens", 0)
+    output = usage.get("completion_tokens", 0)
+    cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0)
+    cached = min(max(cached or 0, 0), prompt)
+    return ((prompt - cached) * prices["input"] + cached * prices["cache"]
+            + output * prices["output"]) / 1_000_000
+
+
+def run_case(command, prompt, pattern, endpoint, timeout, fixture=None):
+    adapter = str(pathlib.Path(__file__).resolve().with_name("adapter.py"))
+    args = [part.replace("{prompt}", prompt).replace("{endpoint}", endpoint).replace("{adapter}", adapter)
+            for part in command]
+    before = time.monotonic()
+    samples = []
+    with tempfile.TemporaryDirectory(prefix="engine-bench-") as directory:
+        if fixture:
+            shutil.copytree(fixture, directory, dirs_exist_ok=True)
+        with subprocess.Popen(args, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as process:
+            output = []
+            def collect():
+                output.append(process.communicate())
+            thread = threading.Thread(target=collect, daemon=True)
+            thread.start()
+            while thread.is_alive():
+                sample = process_tree(process.pid)
+                sample["cgroup_memory_bytes"] = cgroup_memory(process.pid)
+                samples.append(sample)
+                if time.monotonic() - before > timeout:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    break
+                thread.join(0.2)
+            thread.join()
+            stdout, stderr = output[0]
+            duration = time.monotonic() - before
+            text = stdout.decode(errors="replace")
+            return {"exit_code": process.returncode, "duration_seconds": duration,
+                    "approved": process.returncode == 0 and bool(re.search(pattern, text, re.S)),
+                    "stdout": text, "stderr": stderr.decode(errors="replace"), "samples": samples}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", type=pathlib.Path)
+    parser.add_argument("--output", type=pathlib.Path, required=True)
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text())
+    repetitions = config.get("repetitions", 5)
+    if repetitions < 5:
+        parser.error("at least five repetitions are required")
+    upstream = os.environ[config["endpoint_env"]]
+    key = os.environ.get(config.get("key_env", ""), "")
+    args.output.mkdir(parents=True, exist_ok=False)
+    proxy = UsageProxy(upstream, key)
+    thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{proxy.server_port}/v1"
+    results = []
+    try:
+        for mode in ("common", "default"):
+            for name, commands in config["agents"].items():
+                command = commands[mode]
+                for task in config["tasks"]:
+                    for iteration in range(repetitions):
+                        with proxy.lock:
+                            start = len(proxy.events)
+                        try:
+                            result = run_case(command, task["prompt"], task["pattern"], endpoint,
+                                              config.get("timeout_seconds", 600), task.get("fixture"))
+                        except OSError as error:
+                            result = {"approved": False, "error": type(error).__name__}
+                        with proxy.lock:
+                            events = list(proxy.events[start:])
+                        costs = [cost(e.get("usage"), config.get("prices")) for e in events
+                                 if e["method"] == "POST" and "completion" in e["path"]]
+                        result.update(agent=name, mode=mode, task=task["id"], repetition=iteration,
+                                      requests=events, cost=sum(c for c in costs if c is not None)
+                                      if costs and all(c is not None for c in costs) else None)
+                        results.append(result)
+                        with (args.output / "results.jsonl").open("a") as file:
+                            file.write(json.dumps(result, ensure_ascii=False) + "\n")
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+    summary = {}
+    for result in results:
+        key = "/".join(str(result[k]) for k in ("mode", "agent", "task"))
+        summary.setdefault(key, []).append(result)
+    report = {}
+    for key, rows in summary.items():
+        approved = sum(r["approved"] for r in rows)
+        durations = [r["duration_seconds"] for r in rows if "duration_seconds" in r]
+        costs = [r["cost"] for r in rows if r.get("cost") is not None]
+        peaks = [max((s["rss_bytes"] for s in r.get("samples", [])), default=0) for r in rows]
+        first = [e["first_token_seconds"] for r in rows for e in r.get("requests", [])
+                 if e.get("first_token_seconds") is not None]
+        report[key] = {"attempts": len(rows), "approved": approved,
+                       "median_seconds": statistics.median(durations) if durations else None,
+                       "median_peak_rss_bytes": statistics.median(peaks),
+                       "median_first_token_seconds": statistics.median(first) if first else None,
+                       "cost_per_attempt": sum(costs) / len(rows) if len(costs) == len(rows) else None,
+                       "cost_per_approved": sum(costs) / approved if approved and len(costs) == len(rows) else None}
+    (args.output / "summary.json").write_text(json.dumps(report, indent=2))
+    (args.output / "environment.json").write_text(json.dumps(
+        {"platform": os.uname().sysname, "kernel": os.uname().release,
+         "clock_ticks": os.sysconf("SC_CLK_TCK"), "repetitions": repetitions,
+         "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]]}, indent=2))
+
+
+if __name__ == "__main__":
+    main()
