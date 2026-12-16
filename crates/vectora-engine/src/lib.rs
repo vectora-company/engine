@@ -12,5 +12,6 @@ pub mod chat;
 pub mod harness;
 pub mod llm;
 pub mod mcp;
+pub mod oauth;
 pub mod skills;
 pub mod storage;

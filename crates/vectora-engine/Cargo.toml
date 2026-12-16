@@ -30,7 +30,7 @@ jsonschema.workspace = true
 lancedb = { version = "0.41", default-features = false }
 lance-arrow = "=14.0.2"
 redis = { version = "1.8", features = ["tokio-comp"] }
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["form"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 semver = "1"
