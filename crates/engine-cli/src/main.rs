@@ -12,12 +12,14 @@ use indicatif::{ProgressBar, ProgressStyle};
 use rustyline::{Config as ReadlineConfig, DefaultEditor, error::ReadlineError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use termimad::print_text;
+mod runtime;
+mod session;
+mod workspace;
 use vectora_engine::chat::{
-    ChatCompletion, ChatRequest, DecisionQuestion, DecisionQuestionKind, DecisionRequest,
-    LayaClient, LayaSettings, LlamaServerClient, LlamaServerSettings, Message, MessageRole,
-    NativeChatClient, NativeChatSettings, OpenAiCompatibleClient, OpenAiCompatibleProfile,
-    OpenAiCompatibleSettings, ToolArguments, ToolCall, ToolDefinition,
+    ChatRequest, DecisionQuestion, DecisionQuestionKind, DecisionRequest, LayaClient, LayaSettings,
+    LlamaServerClient, LlamaServerSettings, Message, MessageRole, NativeChatClient,
+    NativeChatSettings, OpenAiCompatibleClient, OpenAiCompatibleProfile, OpenAiCompatibleSettings,
+    ToolArguments, ToolCall, ToolDefinition,
 };
 
 const TOOL_NAME: &str = "calculator";
@@ -81,8 +83,22 @@ struct DecisionConfig {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+struct McpServerConfig {
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    /// Tool names explicitly trusted by the operator as read-only.
+    read_only_tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Config {
     chat: ChatConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mcp: Vec<McpServerConfig>,
+    #[serde(default)]
+    workspace: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decision: Option<DecisionConfig>,
     #[serde(default = "default_tool_turns")]
@@ -96,6 +112,8 @@ const fn default_tool_turns() -> usize {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            mcp: Vec::new(),
+            workspace: None,
             chat: ChatConfig {
                 backend: ChatBackend::LlamaServer,
                 profile: None,
@@ -277,16 +295,6 @@ enum ChatClient {
     Native(Box<NativeChatClient>),
 }
 
-impl ChatClient {
-    async fn complete(&self, request: ChatRequest) -> Result<ChatCompletion, Box<dyn Error>> {
-        match self {
-            Self::LlamaServer(client) => Ok(client.complete(request).await?),
-            Self::OpenAi(client) => Ok(client.complete(request).await?),
-            Self::Native(client) => Ok(client.complete(request).await?),
-        }
-    }
-}
-
 fn tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: TOOL_NAME.into(),
@@ -324,6 +332,9 @@ struct Expr<'a> {
 }
 
 fn evaluate(input: &str) -> Result<f64, String> {
+    if input.len() > 256 {
+        return Err("expression exceeds limit".into());
+    }
     let mut parser = Expr {
         input: input.as_bytes(),
         cursor: 0,
@@ -414,64 +425,25 @@ impl Expr<'_> {
     }
 }
 
-fn append_assistant(messages: &mut Vec<Message>, completion: &ChatCompletion) {
-    let mut message = Message::text(MessageRole::Assistant, completion.content.clone());
-    message.tool_calls = completion.tool_calls.clone();
-    messages.push(message);
-}
-
-fn append_tool_results(messages: &mut Vec<Message>, calls: &[ToolCall]) {
-    for call in calls {
-        let result = execute_tool(call);
-        let (content, is_error) = match result {
-            Ok(value) => (value, false),
-            Err(error) => (error, true),
-        };
-        messages.push(Message {
-            role: MessageRole::Tool,
-            content: vectora_engine::chat::MessageContent::Text(content),
-            tool_calls: Vec::new(),
-            tool_call_id: Some(call.id.clone()),
-            name: Some(call.name.clone()),
-            is_error,
-        });
+impl ChatClient {
+    async fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> Result<vectora_engine::chat::ChatStream, Box<dyn Error>> {
+        match self {
+            Self::LlamaServer(client) => Ok(client.stream(request).await?),
+            Self::OpenAi(client) => Ok(client.stream(request).await?),
+            Self::Native(client) => Ok(client.stream(request).await?),
+        }
     }
 }
 
 fn spinner() -> ProgressBar {
     let bar = ProgressBar::new_spinner();
-    bar.set_style(
-        ProgressStyle::with_template("{spinner:.cyan} {msg}").expect("static spinner template"),
-    );
+    bar.set_style(ProgressStyle::with_template("{spinner:.cyan} {msg}").expect("static template"));
     bar.set_message("Engine thinking");
     bar.enable_steady_tick(Duration::from_millis(90));
     bar
-}
-
-async fn react_turn(
-    client: &ChatClient,
-    config: &ChatConfig,
-    history: &mut Vec<Message>,
-    max_tool_turns: usize,
-) -> Result<(), Box<dyn Error>> {
-    for _ in 0..=max_tool_turns {
-        let mut request = ChatRequest::new(&config.model, history.clone());
-        request.tools.push(tool_definition());
-        let progress = spinner();
-        let completion = client.complete(request).await;
-        progress.finish_and_clear();
-        let completion = completion?;
-        append_assistant(history, &completion);
-        if completion.tool_calls.is_empty() {
-            if !completion.content.is_empty() {
-                print_text(&completion.content);
-            }
-            return Ok(());
-        }
-        append_tool_results(history, &completion.tool_calls);
-    }
-    println!("Tool-call limit reached; send another message to continue.");
-    Ok(())
 }
 
 async fn decide(
@@ -526,7 +498,7 @@ async fn decide(
 
 fn usage() {
     eprintln!(
-        "engine-cli [setup|init|show|validate|set|chat|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
+        "engine-cli [setup|init|show|validate|set|chat|run|session|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
     );
 }
 
@@ -689,6 +661,8 @@ fn setup_wizard(path: &Path) -> Result<Config, Box<dyn Error>> {
         _ => return Err("choose a Decision Model runtime from 1 to 3".into()),
     };
     let config = Config {
+        mcp: Vec::new(),
+        workspace: None,
         chat: ChatConfig {
             backend,
             profile,
@@ -743,6 +717,12 @@ fn run_config_command(command: &str, args: &[String]) -> Result<(), Box<dyn Erro
             }
             let path = args.get(2).map(PathBuf::from).unwrap_or_else(config_path);
             let mut value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            if args[0] == "workspace" && value.get("workspace").is_none() {
+                value
+                    .as_object_mut()
+                    .ok_or("invalid config")?
+                    .insert("workspace".into(), Value::Null);
+            }
             set_dotted(&mut value, &args[0], &args[1])?;
             let config: Config = serde_json::from_value(value)?;
             validate_config(&config)?;
@@ -754,6 +734,19 @@ fn run_config_command(command: &str, args: &[String]) -> Result<(), Box<dyn Erro
 }
 
 fn validate_config(config: &Config) -> Result<(), Box<dyn Error>> {
+    for server in &config.mcp {
+        if server.program.trim().is_empty()
+            || server.read_only_tools.is_empty()
+            || server
+                .read_only_tools
+                .iter()
+                .any(|name| name.trim().is_empty())
+        {
+            return Err(
+                "MCP requires a program and explicitly trusted read-only tool names".into(),
+            );
+        }
+    }
     if config.chat.base_url.trim().is_empty()
         || config.chat.model.trim().is_empty()
         || config.max_tool_turns == 0
@@ -835,26 +828,95 @@ fn main_result() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn run_chat(config: &Config, config_path: &Path) -> Result<(), Box<dyn Error>> {
-    let client = make_chat_client(&config.chat, config_path)?;
-    let mut editor = DefaultEditor::new()?;
-    let mut history = vec![Message::text(
+fn initial_history() -> Vec<Message> {
+    vec![Message::text(
         MessageRole::System,
         "You are a concise assistant. Use the calculator tool for arithmetic; never invent tool results.",
-    )];
+    )]
+}
+
+async fn run_chat(
+    config: &Config,
+    config_path: &Path,
+    resume: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    let client = make_chat_client(&config.chat, config_path)?;
+    let mut registry =
+        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+    let mut editor = DefaultEditor::new()?;
+    let mut session = session::Session::open(config_path, resume)?;
+    println!("Sessão {}. Use /help para comandos.", session.id());
     loop {
         match editor.readline("you> ") {
-            Ok(line) if line.trim() == "/exit" || line.trim() == "/quit" => break,
-            Ok(line) if line.trim().is_empty() => continue,
             Ok(line) => {
-                let _ = editor.add_history_entry(line.as_str());
-                history.push(Message::text(MessageRole::User, line));
-                react_turn(&client, &config.chat, &mut history, config.max_tool_turns).await?;
+                let line = line.trim();
+                match line {
+                    "" => continue,
+                    "/exit" | "/quit" => break,
+                    "/help" => {
+                        println!("/help /new /session /tools /exit");
+                        continue;
+                    }
+                    "/tools" => {
+                        for tool in registry.contracts() {
+                            println!("{}", tool.name);
+                        }
+                        continue;
+                    }
+                    "/session" => {
+                        println!("{}", session.id());
+                        continue;
+                    }
+                    "/new" => {
+                        session = session::Session::open(config_path, None)?;
+                        println!("Sessão {}", session.id());
+                        continue;
+                    }
+                    _ if line.starts_with('/') => {
+                        eprintln!("Comando desconhecido. Use /help.");
+                        continue;
+                    }
+                    _ => {}
+                }
+                let _ = editor.add_history_entry(line);
+                if let Err(error) =
+                    execute_turn(&client, config, &registry, &mut session, line).await
+                {
+                    eprintln!("engine-cli: {error}");
+                    // A cancelled MCP exchange may leave unread protocol frames.
+                    registry.close().await;
+                    registry =
+                        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref())
+                            .await?;
+                }
             }
             Err(ReadlineError::Interrupted | ReadlineError::Eof) => break,
             Err(error) => return Err(error.into()),
         }
     }
+    registry.close().await;
+    Ok(())
+}
+
+async fn execute_turn(
+    client: &ChatClient,
+    config: &Config,
+    registry: &runtime::ToolRegistry,
+    session: &mut session::Session,
+    prompt: &str,
+) -> Result<(), Box<dyn Error>> {
+    let mut history = initial_history();
+    history.extend_from_slice(session.messages());
+    let start = history.len();
+    history.push(Message::text(MessageRole::User, prompt));
+    tokio::select! {
+        result = runtime::turn(client, &config.chat, registry, session.id(), &mut history, config.max_tool_turns) => result?,
+        _ = tokio::signal::ctrl_c() => {
+            return Err("turno cancelado".into());
+        }
+    }
+    println!();
+    session.append(&history[start..])?;
     Ok(())
 }
 
@@ -863,18 +925,31 @@ async fn main() {
     let result = async {
         let args: Vec<String> = env::args().skip(1).collect();
         let command = args.first().map(String::as_str).unwrap_or("chat");
+        if command == "candle" {
+            #[cfg(feature = "candle")]
+            return runtime::candle(&args[1..]).await;
+            #[cfg(not(feature = "candle"))]
+            return Err("recompile engine-cli with --features candle".into());
+        }
         if matches!(
             command,
             "setup" | "init" | "show" | "validate" | "set" | "help" | "--help" | "-h"
         ) {
             return main_result();
         }
-        let path = args
-            .iter()
-            .skip(1)
-            .find(|arg| Path::new(arg).exists())
-            .map(PathBuf::from)
-            .unwrap_or_else(config_path);
+        let path = if command == "chat" {
+            args.get(1).map(PathBuf::from).unwrap_or_else(config_path)
+        } else if command == "decide" {
+            args.get(2).map(PathBuf::from).unwrap_or_else(config_path)
+        } else {
+            config_path()
+        };
+        if command == "session" && args.get(1).map(String::as_str) == Some("list") {
+            for (id, title) in session::list(&path)? {
+                println!("{id}\t{title}");
+            }
+            return Ok(());
+        }
         let config = if command == "chat" && !path.exists() {
             setup_wizard(&path)?
         } else {
@@ -882,7 +957,33 @@ async fn main() {
         };
         validate_config(&config)?;
         match command {
-            "chat" => run_chat(&config, &path).await?,
+            "chat" => run_chat(&config, &path, None).await?,
+            "run" => {
+                let prompt = args
+                    .get(1)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or("run requires a prompt")?;
+                let client = make_chat_client(&config.chat, &path)?;
+                let registry =
+                    runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+                let mut session = session::Session::open(&path, None)?;
+                let result = execute_turn(&client, &config, &registry, &mut session, prompt).await;
+                registry.close().await;
+                result?;
+                eprintln!("Sessão {}", session.id());
+            }
+            "session" => match args.get(1).map(String::as_str) {
+                Some("list") => {
+                    for (id, title) in session::list(&path)? {
+                        println!("{id}\t{title}");
+                    }
+                }
+                Some("resume") => {
+                    let id = args.get(2).ok_or("session resume requires an id")?;
+                    run_chat(&config, &path, Some(id)).await?;
+                }
+                _ => return Err("use session list or session resume <id>".into()),
+            },
             "decide" => {
                 let prompt = args.get(1).ok_or("decide requires a prompt")?;
                 let decision = config
@@ -1071,34 +1172,5 @@ mod tests {
         assert_eq!(evaluate("-8 / 2 + 1").unwrap(), -3.0);
         assert!(evaluate("1 / 0").is_err());
         assert!(evaluate("std::process::exit(1)").is_err());
-    }
-
-    #[test]
-    fn react_history_pairs_tool_result_with_the_models_call_id() {
-        let call = ToolCall {
-            id: "call-42".into(),
-            name: TOOL_NAME.into(),
-            arguments: ToolArguments::from_json(r#"{"expression":"2 + 3 * 4"}"#),
-        };
-        let completion = ChatCompletion {
-            contract_version: vectora_engine::chat::CHAT_CONTRACT_VERSION,
-            id: Some("completion-1".into()),
-            selected_model_id: None,
-            content: String::new(),
-            reasoning: None,
-            tool_calls: vec![call.clone()],
-            finish_reason: None,
-            usage: None,
-            media_decisions: Vec::new(),
-        };
-        let mut messages = Vec::new();
-        append_assistant(&mut messages, &completion);
-        append_tool_results(&mut messages, &completion.tool_calls);
-        assert_eq!(messages[0].tool_calls[0].id, "call-42");
-        assert_eq!(messages[1].tool_call_id.as_deref(), Some("call-42"));
-        assert_eq!(
-            messages[1].content,
-            vectora_engine::chat::MessageContent::Text("14".into())
-        );
     }
 }

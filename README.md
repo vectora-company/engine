@@ -32,7 +32,12 @@ Esses contratos têm semânticas e limites diferentes. SQLite é a autoridade lo
 
 ### CLI e bindings
 
-`engine-cli` ajuda a configurar providers e exercitar um subconjunto do core: setup, inspeção/validação de configuração, chat interativo com uma calculadora local allowlisted e chamadas de Decision Model. É uma ferramenta de desenvolvimento, não a aplicação Vectora nem um executor geral de tools. O arquivo de segredos separado não é criptografado.
+`engine-cli` oferece configuração de providers, chat com streaming, execução de
+prompts, sessões locais em SQLite e consultas ao Decision Model. O loop usa os
+contratos da Engine e disponibiliza calculadora, leitura opcional do workspace
+e ferramentas MCP de leitura explicitamente configuradas. Consulte o
+[guia da CLI](docs/cli.md) para comandos e limites. O arquivo de segredos separado
+não é criptografado.
 
 Python e TypeScript/Node publicam superfícies documentadas nos próprios diretórios. As versões de pacote nos manifests não garantem que uma versão tenha sido publicada. A lista de exports, tipos e limites está em [bindings](docs/reference/bindings.md), [guia Python](bindings/python/README.md) e [guia TypeScript](bindings/typescript/README.md).
 
