@@ -22,8 +22,8 @@ pub struct DeviceAuthorization {
 struct DeviceResponse {
     device_code: String,
     user_code: String,
-    verification_uri: Url,
-    verification_uri_complete: Option<Url>,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
     expires_in: u64,
     interval: Option<u64>,
 }
@@ -75,11 +75,19 @@ impl<S: TokenStore> OAuthManager<S> {
         }
         let data: DeviceResponse = serde_json::from_value(bounded_json(response).await?)
             .map_err(|_| OAuthError::Provider)?;
+        let verification_uri =
+            Url::parse(&data.verification_uri).map_err(|_| OAuthError::Provider)?;
+        let verification_uri_complete = data
+            .verification_uri_complete
+            .as_deref()
+            .map(Url::parse)
+            .transpose()
+            .map_err(|_| OAuthError::Provider)?;
         if data.device_code.is_empty()
             || data.user_code.is_empty()
             || data.expires_in == 0
             || data.expires_in > 86400
-            || !endpoint_valid(&data.verification_uri)
+            || !endpoint_valid(&verification_uri)
             || data
                 .verification_uri_complete
                 .as_ref()
@@ -90,8 +98,8 @@ impl<S: TokenStore> OAuthManager<S> {
         }
         Ok(DeviceAuthorization {
             user_code: data.user_code,
-            verification_uri: data.verification_uri,
-            verification_uri_complete: data.verification_uri_complete,
+            verification_uri,
+            verification_uri_complete,
             expires_at_ms: now().saturating_add(data.expires_in.saturating_mul(1000)),
             device_code: data.device_code,
             interval_secs: data.interval.unwrap_or(5),
