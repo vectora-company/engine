@@ -1,0 +1,375 @@
+//! MCP client transport and tool adaptation for trusted host registrations.
+use crate::harness::{
+    TOOL_CONTRACT_VERSION, ToolContract, ToolDecision, ToolEffect, ToolIdempotency,
+};
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, process::Stdio, time::Duration};
+use thiserror::Error;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::Mutex,
+};
+
+const VERSION: &str = "2025-03-26";
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum McpError {
+    #[error("MCP transport failed")]
+    Transport,
+    #[error("MCP request timed out")]
+    Timeout,
+    #[error("invalid MCP response")]
+    Protocol,
+    #[error("MCP request was rejected")]
+    Remote,
+    #[error("tool invocation was not authorized")]
+    Denied,
+    #[error("invalid MCP tool schema")]
+    Schema,
+}
+
+#[async_trait]
+pub trait McpTransport: Send + Sync {
+    async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError>;
+    async fn close(&self) -> Result<(), McpError> {
+        Ok(())
+    }
+}
+
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+/// Runs a host-selected executable. Arguments are passed directly without a shell.
+pub struct StdioTransport(Mutex<Process>);
+
+impl StdioTransport {
+    pub fn spawn(program: &str, args: &[String]) -> Result<Self, McpError> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| McpError::Transport)?;
+        let input = child.stdin.take().ok_or(McpError::Transport)?;
+        let output = BufReader::new(child.stdout.take().ok_or(McpError::Transport)?);
+        Ok(Self(Mutex::new(Process {
+            child,
+            input,
+            output,
+        })))
+    }
+}
+
+#[async_trait]
+impl McpTransport for StdioTransport {
+    async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
+        let mut process = self.0.lock().await;
+        let id = message.get("id").cloned();
+        let mut bytes = serde_json::to_vec(&message).map_err(|_| McpError::Protocol)?;
+        bytes.push(b'\n');
+        process
+            .input
+            .write_all(&bytes)
+            .await
+            .map_err(|_| McpError::Transport)?;
+        process
+            .input
+            .flush()
+            .await
+            .map_err(|_| McpError::Transport)?;
+        let Some(id) = id else { return Ok(None) };
+        loop {
+            let mut line = Vec::new();
+            let n = tokio::io::AsyncReadExt::take(&mut process.output, (MAX_FRAME + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|_| McpError::Transport)?;
+            if n == 0 || n > MAX_FRAME {
+                return Err(McpError::Protocol);
+            }
+            let response: Value = serde_json::from_slice(&line).map_err(|_| McpError::Protocol)?;
+            if response.get("id") == Some(&id) {
+                return Ok(Some(response));
+            }
+            if response.get("id").is_some() {
+                return Err(McpError::Protocol);
+            }
+        }
+    }
+    async fn close(&self) -> Result<(), McpError> {
+        self.0
+            .lock()
+            .await
+            .child
+            .kill()
+            .await
+            .map_err(|_| McpError::Transport)
+    }
+}
+
+/// Streamable HTTP endpoint. Bearer credentials are never included in errors.
+pub struct HttpTransport {
+    client: reqwest::Client,
+    endpoint: url::Url,
+    bearer: Option<String>,
+    session: Mutex<Option<String>>,
+}
+
+impl HttpTransport {
+    pub fn new(endpoint: &str, bearer: Option<String>) -> Result<Self, McpError> {
+        let endpoint = url::Url::parse(endpoint).map_err(|_| McpError::Transport)?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+        {
+            return Err(McpError::Transport);
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| McpError::Transport)?;
+        Ok(Self {
+            client,
+            endpoint,
+            bearer,
+            session: Mutex::new(None),
+        })
+    }
+}
+
+#[async_trait]
+impl McpTransport for HttpTransport {
+    async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
+        let expected = message.get("id").cloned();
+        let mut request = self
+            .client
+            .post(self.endpoint.clone())
+            .header("Accept", "application/json, text/event-stream")
+            .json(&message);
+        if let Some(key) = &self.bearer {
+            request = request.bearer_auth(key);
+        }
+        if let Some(session) = self.session.lock().await.as_ref() {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request.send().await.map_err(|_| McpError::Transport)?;
+        if !response.status().is_success() {
+            return Err(McpError::Remote);
+        }
+        if let Some(session) = response.headers().get("Mcp-Session-Id") {
+            *self.session.lock().await =
+                Some(session.to_str().map_err(|_| McpError::Protocol)?.into());
+        }
+        let Some(id) = expected else { return Ok(None) };
+        let sse = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"));
+        let mut stream = response.bytes_stream();
+        let mut body = Vec::new();
+        let mut decoder = crate::chat::sse::SseDecoder::new(MAX_FRAME);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| McpError::Transport)?;
+            if sse {
+                for frame in decoder.push(&chunk).map_err(|_| McpError::Protocol)? {
+                    let value: Value =
+                        serde_json::from_str(&frame).map_err(|_| McpError::Protocol)?;
+                    if value.get("id") == Some(&id) {
+                        return Ok(Some(value));
+                    }
+                }
+            } else {
+                if body.len().saturating_add(chunk.len()) > MAX_FRAME {
+                    return Err(McpError::Protocol);
+                }
+                body.extend_from_slice(&chunk);
+            }
+        }
+        if sse {
+            return Err(McpError::Protocol);
+        }
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| McpError::Protocol)
+    }
+}
+
+pub struct McpClient<T> {
+    transport: T,
+    next_id: std::sync::atomic::AtomicU64,
+    timeout: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RemoteTool {
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: Value,
+}
+
+impl RemoteTool {
+    /// Effect and capability come from host policy, never from remote annotations.
+    pub fn contract(
+        &self,
+        capability: String,
+        effect: ToolEffect,
+        timeout_ms: u64,
+    ) -> ToolContract {
+        ToolContract {
+            contract_version: TOOL_CONTRACT_VERSION,
+            schema_version: "1".into(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            input_schema: self.input_schema.clone(),
+            output_schema: None,
+            required_capability: capability,
+            timeout_ms,
+            effect,
+            idempotency: ToolIdempotency::NotGuaranteed,
+        }
+    }
+}
+
+impl<T: McpTransport> McpClient<T> {
+    pub fn new(transport: T, timeout: Duration) -> Self {
+        Self {
+            transport,
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            timeout,
+        }
+    }
+    async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let response = tokio::time::timeout(
+            self.timeout,
+            self.transport.exchange(json!({
+                "jsonrpc":"2.0", "id":id, "method":method, "params":params
+            })),
+        )
+        .await
+        .map_err(|_| McpError::Timeout)??
+        .ok_or(McpError::Protocol)?;
+        if response["jsonrpc"] != "2.0" || response["id"] != id {
+            return Err(McpError::Protocol);
+        }
+        if response.get("error").is_some() {
+            return Err(McpError::Remote);
+        }
+        response.get("result").cloned().ok_or(McpError::Protocol)
+    }
+    pub async fn initialize(&self) -> Result<(), McpError> {
+        let result = self
+            .request(
+                "initialize",
+                json!({"protocolVersion":VERSION,
+            "capabilities":{}, "clientInfo":{"name":"vectora-engine","version":crate::VERSION}}),
+            )
+            .await?;
+        if result["protocolVersion"] != VERSION {
+            return Err(McpError::Protocol);
+        }
+        tokio::time::timeout(
+            self.timeout,
+            self.transport.exchange(json!({
+                "jsonrpc":"2.0","method":"notifications/initialized"
+            })),
+        )
+        .await
+        .map_err(|_| McpError::Timeout)??;
+        Ok(())
+    }
+    pub async fn tools(&self) -> Result<BTreeMap<String, RemoteTool>, McpError> {
+        let mut tools = BTreeMap::new();
+        let mut cursor: Option<String> = None;
+        let mut cursors = std::collections::BTreeSet::new();
+        loop {
+            let result = self.request("tools/list", json!({"cursor":cursor})).await?;
+            let page: Vec<RemoteTool> =
+                serde_json::from_value(result["tools"].clone()).map_err(|_| McpError::Schema)?;
+            for tool in page {
+                if tool.name.is_empty()
+                    || !tool.input_schema.is_object()
+                    || tools.insert(tool.name.clone(), tool).is_some()
+                    || tools.len() > 1024
+                {
+                    return Err(McpError::Schema);
+                }
+            }
+            cursor = result["nextCursor"].as_str().map(str::to_owned);
+            match &cursor {
+                None => return Ok(tools),
+                Some(c) if !cursors.insert(c.clone()) || cursors.len() > 1024 => {
+                    return Err(McpError::Protocol);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Execute only a decision issued by the host's policy and approval flow.
+    pub async fn invoke(&self, decision: &ToolDecision) -> Result<Value, McpError> {
+        let ToolDecision::Invoke { call, .. } = decision else {
+            return Err(McpError::Denied);
+        };
+        let crate::chat::ToolArguments::Object { value: args } = &call.arguments else {
+            return Err(McpError::Schema);
+        };
+        self.request("tools/call", json!({"name":call.name,"arguments":args}))
+            .await
+    }
+    pub async fn close(&self) -> Result<(), McpError> {
+        self.transport.close().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake;
+    #[async_trait]
+    impl McpTransport for Fake {
+        async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
+            let result = match message["method"].as_str().unwrap_or_default() {
+                "initialize" => json!({"protocolVersion": VERSION}),
+                "notifications/initialized" => return Ok(None),
+                "tools/list" => {
+                    json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]})
+                }
+                _ => return Err(McpError::Remote),
+            };
+            Ok(Some(
+                json!({"jsonrpc":"2.0","id":message["id"],"result":result}),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn discovers_tools_and_rejects_denied_calls() {
+        let client = McpClient::new(Fake, Duration::from_secs(1));
+        client.initialize().await.unwrap();
+        assert!(client.tools().await.unwrap().contains_key("lookup"));
+        let denied = ToolDecision::Deny {
+            call_id: "1".into(),
+            tool_name: "lookup".into(),
+            code: crate::harness::ToolDenialCode::CapabilityNotGranted,
+        };
+        assert!(matches!(
+            client.invoke(&denied).await,
+            Err(McpError::Denied)
+        ));
+    }
+}

@@ -12,7 +12,7 @@ mod native_providers;
 mod openai_compatible;
 mod realtime;
 mod speech;
-mod sse;
+pub(crate) mod sse;
 mod turn;
 mod types;
 
