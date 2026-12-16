@@ -2194,6 +2194,7 @@ dependencies = [
  "futures-util",
  "indicatif",
  "rpassword",
+ "rustix",
  "rustyline",
  "serde",
  "serde_json",

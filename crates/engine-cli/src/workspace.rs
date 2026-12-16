@@ -2,7 +2,7 @@
 use std::{
     fs,
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 use serde_json::{Value, json};
@@ -14,7 +14,10 @@ use vectora_engine::{
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 const MAX_ENTRIES: usize = 200;
 
-pub(crate) struct Workspace(PathBuf);
+pub(crate) struct Workspace {
+    #[cfg(target_os = "linux")]
+    root: rustix::fd::OwnedFd,
+}
 
 fn permitted(path: &Path) -> bool {
     path.components().all(|component| match component {
@@ -32,51 +35,65 @@ fn permitted(path: &Path) -> bool {
 }
 
 impl Workspace {
+    #[cfg(target_os = "linux")]
     pub(crate) fn open(path: &Path) -> Result<Self, &'static str> {
-        let root = path.canonicalize().map_err(|_| "workspace unavailable")?;
-        if !root.is_dir() {
-            return Err("workspace must be a directory");
-        }
-        Ok(Self(root))
+        use rustix::fs::{Mode, OFlags, open};
+        let root = open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| "workspace unavailable")?;
+        Ok(Self { root })
     }
 
-    fn resolve(&self, relative: &Path) -> Result<PathBuf, &'static str> {
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn open(_: &Path) -> Result<Self, &'static str> {
+        Err("secure workspace access is unavailable on this platform")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve(
+        &self,
+        relative: &Path,
+        directory: bool,
+    ) -> Result<rustix::fd::OwnedFd, &'static str> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
         if !permitted(relative) {
             return Err("path denied");
         }
-        let mut path = self.0.clone();
-        for component in relative.components() {
-            if let Component::Normal(name) = component {
-                path.push(name);
-                let metadata = fs::symlink_metadata(&path).map_err(|_| "path unavailable")?;
-                if metadata.file_type().is_symlink() {
-                    return Err("symbolic links are denied");
-                }
-            }
+        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        if directory {
+            flags |= OFlags::DIRECTORY;
         }
-        let resolved = path.canonicalize().map_err(|_| "path unavailable")?;
-        let local = resolved.strip_prefix(&self.0).map_err(|_| "path denied")?;
-        if !permitted(local) {
-            return Err("path denied");
-        }
-        Ok(resolved)
+        openat2(
+            &self.root,
+            relative,
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )
+        .map_err(|_| "path unavailable or denied")
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn execute(&self, call: &ToolCall) -> Result<String, &'static str> {
+        use rustix::fs::{Dir, FileType};
         let ToolArguments::Object { value } = &call.arguments else {
             return Err("invalid arguments");
         };
         let relative = value.get("path").and_then(Value::as_str).unwrap_or(".");
-        let path = self.resolve(Path::new(relative))?;
         match call.name.as_str() {
             "workspace_read" => {
-                if !path.is_file() {
+                let fd = self.resolve(Path::new(relative), false)?;
+                let file = fs::File::from(fd);
+                use std::os::unix::fs::MetadataExt;
+                let metadata = file.metadata().map_err(|_| "file unavailable")?;
+                if !metadata.is_file() || metadata.nlink() != 1 {
                     return Err("expected a regular file");
                 }
                 let mut bytes = Vec::new();
-                fs::File::open(path)
-                    .map_err(|_| "file unavailable")?
-                    .take(MAX_FILE_BYTES + 1)
+                file.take(MAX_FILE_BYTES + 1)
                     .read_to_end(&mut bytes)
                     .map_err(|_| "file unavailable")?;
                 if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -85,18 +102,22 @@ impl Workspace {
                 String::from_utf8(bytes).map_err(|_| "file is not UTF-8")
             }
             "workspace_list" => {
+                let fd = self.resolve(Path::new(relative), true)?;
+                let mut dir = Dir::read_from(&fd).map_err(|_| "directory unavailable")?;
                 let mut entries = Vec::new();
-                for entry in fs::read_dir(path).map_err(|_| "directory unavailable")? {
-                    let entry = entry.map_err(|_| "directory unavailable")?;
-                    let name = entry.file_name();
-                    if !permitted(Path::new(&name)) {
+                while let Some(entry) = dir.read() {
+                    let entry = entry.map_err(|_| "entry unavailable")?;
+                    let name = entry.file_name().to_string_lossy();
+                    if name == "."
+                        || name == ".."
+                        || !permitted(Path::new(name.as_ref()))
+                        || entry.file_type() == FileType::Symlink
+                    {
                         continue;
                     }
-                    let kind = entry.file_type().map_err(|_| "entry unavailable")?;
-                    if kind.is_symlink() {
-                        continue;
-                    }
-                    entries.push(json!({"name":name.to_string_lossy(), "directory":kind.is_dir()}));
+                    entries.push(
+                        json!({"name":name, "directory":entry.file_type() == FileType::Directory}),
+                    );
                     if entries.len() > MAX_ENTRIES {
                         return Err("directory exceeds entry limit");
                     }
@@ -106,6 +127,11 @@ impl Workspace {
             }
             _ => Err("unknown workspace tool"),
         }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn execute(&self, _: &ToolCall) -> Result<String, &'static str> {
+        Err("secure workspace access is unavailable on this platform")
     }
 }
 
@@ -172,10 +198,14 @@ mod tests {
         assert_eq!(workspace.execute(&call("hello.txt")).unwrap(), "hello");
         assert!(workspace.execute(&call("../hello.txt")).is_err());
         assert!(workspace.execute(&call(".env")).is_err());
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             std::os::unix::fs::symlink(root.join("hello.txt"), root.join("link")).unwrap();
             assert!(workspace.execute(&call("link")).is_err());
+            fs::hard_link(root.join(".env"), root.join("disguised.txt")).unwrap();
+            assert!(workspace.execute(&call("disguised.txt")).is_err());
+            std::os::unix::fs::symlink(std::env::temp_dir(), root.join("outside")).unwrap();
+            assert!(workspace.execute(&call("outside/anything")).is_err());
         }
         fs::remove_dir_all(root).unwrap();
     }
