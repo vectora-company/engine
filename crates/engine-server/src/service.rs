@@ -1758,7 +1758,7 @@ async fn load_run_request(
 }
 
 fn same_run_input(existing: &Value, expected: &Value) -> bool {
-    ["request", "provider", "model", "tools", "policy"]
+    ["request", "provider", "model", "tools", "policy", "context"]
         .into_iter()
         .all(|field| existing.get(field) == expected.get(field))
 }
@@ -3870,5 +3870,22 @@ mod tests {
         .unwrap();
         assert_eq!(interrupted_snapshot["status"], "recovery_required");
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod immutable_run_input_tests {
+    use super::same_run_input;
+    use serde_json::json;
+
+    #[test]
+    fn context_revision_is_part_of_idempotent_run_input() {
+        let first =
+            json!({"request": {}, "context": {"revision": "1"}, "pending_completion": null});
+        let mut resumed = first.clone();
+        resumed["pending_completion"] = json!({"id": "completion"});
+        assert!(same_run_input(&resumed, &first));
+        resumed["context"]["revision"] = json!("2");
+        assert!(!same_run_input(&resumed, &first));
     }
 }
