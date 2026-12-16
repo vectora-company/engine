@@ -87,6 +87,8 @@ pub struct ServerConfig {
     pub workspace_root: Option<PathBuf>,
     #[serde(default)]
     pub workspace_writes: bool,
+    #[serde(default)]
+    pub workspace_executables: BTreeSet<PathBuf>,
     /// Optional private file containing the current bearer token. Replaced atomically for rotation.
     #[serde(default)]
     pub service_token_file: Option<PathBuf>,
@@ -3190,6 +3192,7 @@ mod tests {
             services: None,
             workspace_root: None,
             workspace_writes: false,
+            workspace_executables: BTreeSet::new(),
             service_token_file: None,
             trusted_skill_sources: BTreeSet::new(),
             context_budgets: BTreeMap::new(),

@@ -973,7 +973,7 @@ async fn main() {
             return skill_command(&args[1..]);
         }
         if command == "workspace" {
-            return workspace::command(&args[1..]);
+            return workspace::command(&args[1..]).await;
         }
         if command == "candle" {
             #[cfg(feature = "candle")]

@@ -22,3 +22,19 @@ O servidor permite configurar `workspace_root` e habilitar separadamente
 `confirmed: true` e aceita `expected_sha256` nulo para criação.
 As ferramentas oferecidas ao modelo permanecem somente leitura até o host
 implementar aprovação por chamada para efeitos de escrita.
+
+## Execução isolada
+
+No Linux, `workspace test` copia somente os arquivos explicitamente indicados
+para um snapshot privado. Bubblewrap isola rede e processos, e `prlimit`
+limita memória e CPU. O processo recebe limites de tempo e saída. As alterações
+no snapshot são descartadas. São necessários `/usr/bin/bwrap`,
+`/usr/bin/prlimit` e namespaces de usuário habilitados.
+
+```sh
+engine-cli workspace test <root> /usr/bin/cat --confirm file.txt -- file.txt
+```
+
+O servidor aceita `workspace_executables` como lista de caminhos permitidos e
+expõe `POST /v1/workspace/test` com confirmação explícita. O host seleciona
+arquivos e argumentos. A execução não recebe credenciais do ambiente.

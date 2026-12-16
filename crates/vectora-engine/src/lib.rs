@@ -24,3 +24,5 @@ pub mod skill_store;
 pub mod context_window;
 
 pub mod workspace;
+
+pub mod workspace_sandbox;

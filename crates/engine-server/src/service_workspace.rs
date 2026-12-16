@@ -24,11 +24,61 @@ struct ReplaceRequest {
     content: String,
     confirmed: bool,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestRequest {
+    executable: PathBuf,
+    arguments: Vec<String>,
+    files: Vec<PathBuf>,
+    confirmed: bool,
+}
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspace/read", post(read))
         .route("/v1/workspace/preview", post(preview))
         .route("/v1/workspace/replace", post(replace))
+        .route("/v1/workspace/test", post(test))
+}
+async fn test(
+    State(state): State<AppState>,
+    Json(input): Json<TestRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    if !input.confirmed
+        || !state
+            .config
+            .workspace_executables
+            .contains(&input.executable)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use vectora_engine::workspace_sandbox::{SandboxPolicy, SandboxRequest};
+        let workspace = workspace(&state)?;
+        let policy = SandboxPolicy {
+            executables: state.config.workspace_executables.clone(),
+            timeout_ms: 60_000,
+            cpu_seconds: 30,
+            memory_bytes: 1024 * 1024 * 1024,
+            output_bytes: 1024 * 1024,
+        };
+        let result = workspace
+            .run_sandbox(
+                SandboxRequest {
+                    executable: input.executable,
+                    arguments: input.arguments,
+                    files: input.files,
+                },
+                &policy,
+            )
+            .await
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        Ok(Json(json!({"exit_code":result.exit_code,
+            "stdout":String::from_utf8_lossy(&result.stdout),
+            "stderr":String::from_utf8_lossy(&result.stderr)})))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err(StatusCode::SERVICE_UNAVAILABLE)
 }
 async fn preview(
     State(state): State<AppState>,
