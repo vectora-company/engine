@@ -52,6 +52,8 @@ use vectora_engine::{
     },
 };
 
+#[path = "service_automations.rs"]
+mod automation_api;
 #[path = "service_delegation.rs"]
 mod delegation_api;
 #[path = "service_services.rs"]
@@ -793,6 +795,7 @@ fn build_router_inner(
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
         .merge(delegation_api::routes())
+        .merge(automation_api::routes())
         .merge(services::routes())
         .merge(workspace_api::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
