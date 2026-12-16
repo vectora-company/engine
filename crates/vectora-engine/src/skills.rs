@@ -282,3 +282,67 @@ mod tests {
         ));
     }
 }
+
+/// Validate an installed set with one version per skill and return dependency order.
+pub fn validate_installed_skills(
+    candidates: &BTreeMap<String, (String, BTreeMap<String, String>)>,
+) -> Result<Vec<String>, SkillError> {
+    if candidates.len() > 256 {
+        return Err(SkillError::Invalid);
+    }
+    let mut packages = BTreeMap::new();
+    for (name, (version, dependencies)) in candidates {
+        if !valid_name(name)
+            || Version::parse(version).is_err()
+            || dependencies
+                .iter()
+                .any(|(n, r)| !valid_name(n) || VersionReq::parse(r).is_err())
+        {
+            return Err(SkillError::Invalid);
+        }
+        packages.insert(
+            name.clone(),
+            SkillPackage {
+                contract_version: SKILL_CONTRACT_VERSION,
+                name: name.clone(),
+                version: version.clone(),
+                kind: PackageKind::Skill,
+                instructions: String::new(),
+                dependencies: dependencies.clone(),
+                integrity: String::new(),
+            },
+        );
+    }
+    let mut order = Vec::new();
+    let mut visited = BTreeSet::new();
+    for name in packages.keys() {
+        resolve(
+            &packages,
+            name,
+            &mut BTreeSet::new(),
+            &mut visited,
+            &mut order,
+        )?;
+    }
+    Ok(order.into_iter().map(|p| p.name).collect())
+}
+
+#[cfg(test)]
+mod installed_tests {
+    use super::*;
+    #[test]
+    fn validates_installed_dependencies_in_order() {
+        let mut candidates = BTreeMap::new();
+        candidates.insert(
+            "a".into(),
+            ("1.0.0".into(), [("b".into(), "^1.0.0".into())].into()),
+        );
+        candidates.insert("b".into(), ("1.1.0".into(), BTreeMap::new()));
+        assert_eq!(validate_installed_skills(&candidates).unwrap(), ["b", "a"]);
+        candidates.get_mut("b").unwrap().0 = "2.0.0".into();
+        assert!(matches!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Version(_))
+        ));
+    }
+}

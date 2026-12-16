@@ -1100,6 +1100,7 @@ interface NativeBinding {
     scope: string,
     aggregate: string,
   ): Promise<string>;
+  validateInstalledSkillsJson(candidatesJson: string): string;
   runContractVersion(): number;
   evidenceGateContractVersion(): number;
   evaluateVerificationJson(reportJson: string, policyJson: string): string;
@@ -2347,6 +2348,13 @@ export async function sqliteLedgerRestore(
   return JSON.parse(
     await native.sqliteLedgerRestore(backup, destination, replace),
   ) as LedgerBackupReport;
+}
+
+/** Validate installed skill dependencies and return dependency order. */
+export function validateInstalledSkills(
+  candidates: Record<string, [string, Record<string, string>]>,
+): string[] {
+  return JSON.parse(native.validateInstalledSkillsJson(JSON.stringify(candidates))) as string[];
 }
 
 /** Version of the experimental run lifecycle contract. */

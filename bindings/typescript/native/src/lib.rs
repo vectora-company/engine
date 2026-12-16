@@ -466,6 +466,15 @@ pub fn transcription_contract_version() -> u32 {
 }
 
 #[napi]
+pub fn validate_installed_skills_json(candidates_json: String) -> Result<String> {
+    let candidates = serde_json::from_str(&candidates_json)
+        .map_err(|_| Error::from_reason("invalid skill candidates"))?;
+    let order = vectora_engine::skills::validate_installed_skills(&candidates)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    encode_json(&order)
+}
+
+#[napi]
 pub fn run_contract_version() -> u32 {
     u32::from(RUN_CONTRACT_VERSION)
 }

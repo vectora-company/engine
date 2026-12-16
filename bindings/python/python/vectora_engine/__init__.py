@@ -745,6 +745,14 @@ def assemble_turn(
     return json.loads(result)
 
 
+def validate_installed_skills(
+    candidates: Mapping[str, tuple[str, Mapping[str, str]]],
+) -> list[str]:
+    """Validate installed skill dependencies and return dependency order."""
+    result = json.loads(_native.validate_installed_skills_json(json.dumps(candidates)))
+    return list(result)
+
+
 def run_contract_version() -> int:
     """Return the version of the experimental run lifecycle contract."""
     return _native.run_contract_version()
@@ -1832,6 +1840,7 @@ __all__ = [
     "tool_result_contract_version",
     "tool_result_to_chat_message",
     "transition_run",
+    "validate_installed_skills",
     "validate_storage_selection",
     "validate_tool_result_output",
     "vector_store_delete",
