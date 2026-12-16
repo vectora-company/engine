@@ -6,12 +6,17 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod context;
 mod events;
 mod model_tool_loop;
 mod policy;
 mod tool_dispatch;
 mod verification;
 
+pub use context::{
+    ContextLayer, RUN_CONTEXT_CONTRACT_VERSION, ResolvedRunContext, RunContext, RunContextError,
+    resolve_run_context,
+};
 pub use events::{
     CONVERSATION_EVENT_CONTRACT_VERSION, ConversationEvent, ConversationEventError,
     ConversationEventKind, ConversationTerminalStatus, conversation_event_for_run_transition,
