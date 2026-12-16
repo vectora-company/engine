@@ -135,6 +135,12 @@ pub enum OAuthError {
     NoRefresh,
     #[error("randomness unavailable")]
     Random,
+    #[error("device authorization was denied")]
+    Denied,
+    #[error("device authorization expired")]
+    Expired,
+    #[error("device authorization cancelled")]
+    Cancelled,
 }
 
 /// A consumed authorization transaction. The verifier must never be logged.
@@ -564,3 +570,6 @@ mod tests {
 mod secret_service;
 #[cfg(target_os = "linux")]
 pub use secret_service::SecretServiceTokenStore;
+
+mod device;
+pub use device::DeviceAuthorization;
