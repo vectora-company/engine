@@ -164,7 +164,7 @@ impl crate::workspace::Workspace {
         let stdout = child.stdout.take().ok_or(SandboxError::Unavailable)?;
         let stderr = child.stderr.take().ok_or(SandboxError::Unavailable)?;
         let limit = policy.output_bytes;
-        let collect = |mut reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>| async move {
+        let collect = |reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>| async move {
             let mut bytes = Vec::new();
             reader
                 .take(limit as u64 + 1)
