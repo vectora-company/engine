@@ -193,10 +193,17 @@ impl SqliteLedger {
 mod tests {
     use super::*;
     use crate::chat::MessageRole;
-    use std::path::Path;
     #[test]
     fn scoped_versioned_sessions_replay_and_reject_conflicts() {
-        let mut ledger = SqliteLedger::open_persistent(Path::new(":memory:")).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "engine-sessions-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut ledger = SqliteLedger::open_persistent(&path).unwrap();
         let info = SessionInfo {
             scope: "a".into(),
             session_id: "s".into(),
@@ -285,5 +292,7 @@ mod tests {
                 .sequence,
             4
         );
+        drop(ledger);
+        let _ = std::fs::remove_file(path);
     }
 }
