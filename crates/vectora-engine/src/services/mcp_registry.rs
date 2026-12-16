@@ -144,6 +144,78 @@ impl McpRegistry {
     }
 }
 
+/// A host explicitly starts a registered connection and supplies any credential.
+pub enum RegisteredTransport {
+    Http(crate::mcp::HttpTransport),
+    Stdio(crate::mcp::StdioTransport),
+}
+
+impl McpRegistration {
+    pub fn connect(
+        &self,
+        bearer: Option<String>,
+        allow_process: bool,
+    ) -> Result<RegisteredTransport, ServicesError> {
+        match &self.connection {
+            McpConnection::Http { url } => {
+                // Revalidate persisted data before opening a connection.
+                let parsed = url::Url::parse(url).map_err(|_| ServicesError::Invalid)?;
+                if !(parsed.scheme() == "https"
+                    || (parsed.scheme() == "http"
+                        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+                {
+                    return Err(ServicesError::Invalid);
+                }
+                crate::mcp::HttpTransport::new(url, bearer)
+                    .map(RegisteredTransport::Http)
+                    .map_err(|_| ServicesError::Transport)
+            }
+            McpConnection::Stdio { program, args } if allow_process => {
+                let valid_id = |id: &str| {
+                    !id.is_empty()
+                        && id.len() <= 256
+                        && !id.starts_with('-')
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"@/._-".contains(&b))
+                };
+                let valid = match (program.as_str(), args.as_slice()) {
+                    ("npx", [flag, id]) => flag == "-y" && valid_id(id),
+                    ("uvx", [id]) => valid_id(id),
+                    ("docker", [run, rm, id]) => run == "run" && rm == "--rm" && valid_id(id),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(ServicesError::Invalid);
+                }
+                crate::mcp::StdioTransport::spawn(program, args)
+                    .map(RegisteredTransport::Stdio)
+                    .map_err(|_| ServicesError::Transport)
+            }
+            McpConnection::Stdio { .. } => Err(ServicesError::Forbidden),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::mcp::McpTransport for RegisteredTransport {
+    async fn exchange(
+        &self,
+        message: serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, crate::mcp::McpError> {
+        match self {
+            Self::Http(t) => t.exchange(message).await,
+            Self::Stdio(t) => t.exchange(message).await,
+        }
+    }
+    async fn close(&self) -> Result<(), crate::mcp::McpError> {
+        match self {
+            Self::Http(t) => t.close().await,
+            Self::Stdio(t) => t.close().await,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,65 +244,5 @@ mod tests {
         registry.remove("a", "id").unwrap();
         drop(registry);
         let _ = std::fs::remove_file(path);
-    }
-}
-
-/// A host explicitly starts a registered connection and supplies any credential.
-pub enum RegisteredTransport {
-    Http(crate::mcp::HttpTransport),
-    Stdio(crate::mcp::StdioTransport),
-}
-
-impl McpRegistration {
-    pub fn connect(
-        &self,
-        bearer: Option<String>,
-        allow_process: bool,
-    ) -> Result<RegisteredTransport, ServicesError> {
-        match &self.connection {
-            McpConnection::Http { url } => {
-                // Revalidate persisted data before opening a connection.
-                let parsed = url::Url::parse(url).map_err(|_| ServicesError::Invalid)?;
-                if !(parsed.scheme() == "https"
-                    || (parsed.scheme() == "http"
-                        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
-                {
-                    return Err(ServicesError::Invalid);
-                }
-                crate::mcp::HttpTransport::new(url, bearer)
-                    .map(RegisteredTransport::Http)
-                    .map_err(|_| ServicesError::Transport)
-            }
-            McpConnection::Stdio { program, args } if allow_process => {
-                if !matches!(program.as_str(), "npx" | "uvx" | "docker") {
-                    return Err(ServicesError::Invalid);
-                }
-                crate::mcp::StdioTransport::spawn(program, args)
-                    .map(RegisteredTransport::Stdio)
-                    .map_err(|_| ServicesError::Transport)
-            }
-            McpConnection::Stdio { .. } => Err(ServicesError::Forbidden),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::mcp::McpTransport for RegisteredTransport {
-    async fn exchange(
-        &self,
-        message: serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, crate::mcp::McpError> {
-        use crate::mcp::McpTransport;
-        match self {
-            Self::Http(t) => t.exchange(message).await,
-            Self::Stdio(t) => t.exchange(message).await,
-        }
-    }
-    async fn close(&self) -> Result<(), crate::mcp::McpError> {
-        use crate::mcp::McpTransport;
-        match self {
-            Self::Http(t) => t.close().await,
-            Self::Stdio(t) => t.close().await,
-        }
     }
 }

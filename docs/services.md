@@ -63,3 +63,18 @@ e vincula o conteúdo ao escopo. A inclusão de credenciais exige consentimento
 explícito na exportação e na importação. A guarda da chave, a resolução de
 conflitos e o transporte remoto dependem do host. Os contratos atuais do
 Services não oferecem armazenamento remoto de backups.
+
+## Conexões MCP e buckets locais
+
+`POST /v1/services/library/mcp/register` recebe `{"slug":"org/server"}`.
+O servidor consulta o catálogo da conta configurada e registra a conexão
+HTTP ou stdio no SQLite local. Para stdio, inclua `"allow_process":true`
+após autorizar o comando. O registro não inicia processos. O host pode usar
+`McpRegistration::connect` e deve autorizar novamente o início de processos.
+`GET /v1/services/registered/mcp` consulta o registro offline.
+
+`MemoryBucket` aceita um formato JSON portátil de versão 1 com
+`embedding_model`, `dimensions` e `records` contendo `id`, `vector` e
+`metadata`. `LibraryStore::import_bucket` valida a compatibilidade e grava
+em um escopo novo. O host publica o escopo retornado após sucesso e controla
+seu acesso. Outros formatos exigem conversão ou reindexação explícita.
