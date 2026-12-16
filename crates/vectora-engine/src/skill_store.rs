@@ -191,6 +191,71 @@ impl SqliteSkillStore {
         Ok(())
     }
 
+    /// Activate a verified Library skill as instructions. The host explicitly chooses
+    /// the trusted source and scope. Remote versions that are not semver receive
+    /// a reproducible local version derived from the artifact digest.
+    pub fn activate_library_skill(
+        &mut self,
+        scope: &str,
+        source: &str,
+        library: &crate::services::LibraryStore,
+        artifact_scope: &str,
+        entry: &crate::services::LibraryEntry,
+        version: &crate::services::LibraryVersion,
+    ) -> Result<InstalledSkill, SkillStoreError> {
+        if entry.kind != crate::services::LibraryKind::Skills {
+            return Err(SkillStoreError::Invalid);
+        }
+        let bytes = library
+            .artifact(artifact_scope, entry, version)
+            .map_err(|_| SkillStoreError::Invalid)?;
+        use sha2::{Digest, Sha256};
+        let actual = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        if !version
+            .checksum
+            .as_deref()
+            .is_some_and(|expected| expected.eq_ignore_ascii_case(&actual))
+        {
+            return Err(SkillStoreError::Invalid);
+        }
+        let instructions = String::from_utf8(bytes).map_err(|_| SkillStoreError::Invalid)?;
+        // Library slugs may contain paths. Derive a stable, collision-resistant
+        // registry name without interpreting the slug as a filesystem path.
+        let digest = blake3::hash(entry.id.as_bytes()).to_hex().to_string();
+        let name = format!("library-{}", &digest[..24]);
+        let revision = version
+            .checksum
+            .as_deref()
+            .ok_or(SkillStoreError::Invalid)?;
+        let package_version = if semver::Version::parse(&version.version).is_ok() {
+            version.version.clone()
+        } else {
+            format!("0.0.0+sha256.{}", revision.to_ascii_lowercase())
+        };
+        let mut package = crate::skills::SkillPackage {
+            contract_version: crate::skills::SKILL_CONTRACT_VERSION,
+            name,
+            version: package_version,
+            kind: crate::skills::PackageKind::Skill,
+            instructions,
+            dependencies: Default::default(),
+            integrity: String::new(),
+        };
+        package.integrity = package.content_digest();
+        let installed = InstalledSkill {
+            package,
+            origin: SkillOrigin {
+                source: source.into(),
+                revision: revision.into(),
+            },
+        };
+        self.install(scope, vec![installed.clone()])?;
+        Ok(installed)
+    }
+
     pub fn remove(&mut self, scope: &str, name: &str) -> Result<(), SkillStoreError> {
         let tx = self
             .connection
@@ -320,6 +385,82 @@ mod tests {
                 revision: "r1".into(),
             },
         }
+    }
+
+    #[test]
+    fn library_activation_requires_trust_and_verified_content() {
+        use crate::services::{LibraryEntry, LibraryKind, LibraryStore, LibraryVersion};
+        use sha2::{Digest, Sha256};
+        let root =
+            std::env::temp_dir().join(format!("engine-library-skill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let library = LibraryStore::new(root.join("library")).unwrap();
+        let entry: LibraryEntry = serde_json::from_value(serde_json::json!({
+            "id":"id", "kind":"skills", "slug":"org/review", "name":"Review",
+            "description":"", "origin":"github", "verified":true, "vectora_verified":false
+        }))
+        .unwrap();
+        assert_eq!(entry.kind, LibraryKind::Skills);
+        let bytes = b"# Review\nReview changes carefully.";
+        let version = LibraryVersion {
+            id: "v1".into(),
+            version: "commit-sha".into(),
+            size_bytes: Some(bytes.len() as u64),
+            checksum: Some(
+                Sha256::digest(bytes)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+            ),
+            status: "ready".into(),
+        };
+        library.install("account", &entry, &version, bytes).unwrap();
+        let mut store = SqliteSkillStore::open(
+            &root.join("skills.sqlite"),
+            BTreeSet::from(["services:account".into()]),
+        )
+        .unwrap();
+        assert!(matches!(
+            store.activate_library_skill(
+                "scope",
+                "untrusted",
+                &library,
+                "account",
+                &entry,
+                &version
+            ),
+            Err(SkillStoreError::Untrusted)
+        ));
+        let installed = store
+            .activate_library_skill(
+                "scope",
+                "services:account",
+                &library,
+                "account",
+                &entry,
+                &version,
+            )
+            .unwrap();
+        assert_eq!(installed.package.instructions.as_bytes(), bytes);
+        assert_eq!(store.list("scope").unwrap().len(), 1);
+        assert!(store.list("other").unwrap().is_empty());
+        let mut forged = version.clone();
+        forged.checksum = Some("0".repeat(64));
+        assert!(
+            store
+                .activate_library_skill(
+                    "scope",
+                    "services:account",
+                    &library,
+                    "account",
+                    &entry,
+                    &forged
+                )
+                .is_err()
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

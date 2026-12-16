@@ -35,3 +35,14 @@ Para instalar, informe o caminho do JSON com a lista de instalações e configur
 Para usar skills em uma conversa, configure `ENGINE_SKILL_DB`,
 `ENGINE_SKILL_SCOPE` e `ENGINE_SKILLS` (lista JSON de nomes). Cada turno captura
 sua seleção antes da primeira chamada ao modelo.
+
+## Ativação de skills da Library
+
+Após instalar um artefato verificado na Library local, envie
+`POST /v1/services/library/skills/activate` com `{"slug":"org/skill","version":"1.0.0"}`.
+O servidor lê o artefato do cache do escopo da conta configurada, valida seu
+checksum e registra o texto UTF-8 como instruções. Configure
+`services:<account_id>` em `trusted_skill_sources` para autorizar a origem.
+A ativação não executa comandos nem extrai arquivos. O nome local é derivado
+do identificador da entrada e retornado na resposta. Selecione esse nome nas
+capturas de run. Arquivos binários ou sem integridade verificável são recusados.
