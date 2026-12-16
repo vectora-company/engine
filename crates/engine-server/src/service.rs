@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tower_http::limit::RequestBodyLimitLayer;
 use vectora_engine::storage::{
+    sqlite_delegation::{DelegationOperation, DelegationStoreError, SqliteDelegationStore},
     sqlite_loop::SqliteModelToolLoopStore,
     sqlite_policy::SqliteToolPolicyStore,
     sqlite_run::{DurableRunLifecycleState, SqliteRunLifecycleStore},
@@ -338,6 +339,7 @@ struct AppState {
     database: Arc<Mutex<SqliteLedger>>,
     runs: Arc<Mutex<SqliteRunLifecycleStore>>,
     loops: Arc<Mutex<SqliteModelToolLoopStore>>,
+    delegations: Arc<Mutex<SqliteDelegationStore>>,
     policies: Arc<Mutex<SqliteToolPolicyStore>>,
     run_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     run_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
@@ -560,6 +562,8 @@ fn build_router_inner(
         .map_err(|_| ServerError::StoreUnavailable)?;
     let loops = SqliteModelToolLoopStore::open(path, &config.scope_id)
         .map_err(|_| ServerError::StoreUnavailable)?;
+    let delegations = SqliteDelegationStore::open(path, config.scope_id.clone())
+        .map_err(|_| ServerError::StoreUnavailable)?;
     let policies = SqliteToolPolicyStore::open(path, &config.scope_id)
         .map_err(|_| ServerError::StoreUnavailable)?;
     #[cfg(feature = "candle")]
@@ -588,6 +592,7 @@ fn build_router_inner(
         database: Arc::new(Mutex::new(database)),
         runs: Arc::new(Mutex::new(runs)),
         loops: Arc::new(Mutex::new(loops)),
+        delegations: Arc::new(Mutex::new(delegations)),
         policies: Arc::new(Mutex::new(policies)),
         run_locks: Arc::new(Mutex::new(HashMap::new())),
         run_tasks: Arc::new(Mutex::new(HashMap::new())),
@@ -610,6 +615,14 @@ fn build_router_inner(
         .route(
             "/v1/runs/{run_id}/approvals/{approval_id}",
             post(resolve_approval),
+        )
+        .route(
+            "/v1/runs/{run_id}/delegation",
+            get(get_delegation).post(create_delegation),
+        )
+        .route(
+            "/v1/runs/{run_id}/delegation/operations",
+            post(apply_delegation),
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
@@ -1859,6 +1872,146 @@ async fn append_tool_round_to_transcript(
     Ok(request)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateDelegation {
+    limits: vectora_engine::delegation::DelegationLimits,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyDelegation {
+    operation_id: String,
+    expected_sequence: u64,
+    operation: DelegationOperation,
+}
+
+fn delegation_error(error: DelegationStoreError) -> ApiError {
+    match error {
+        DelegationStoreError::Ledger(_) => ApiError::unavailable(),
+        DelegationStoreError::Invalid => ApiError::bad_request(),
+        DelegationStoreError::Conflict | DelegationStoreError::Tree(_) => ApiError::conflict(),
+    }
+}
+
+async fn get_delegation(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let checkpoint = state
+        .delegations
+        .lock()
+        .await
+        .load(&run_id)
+        .map_err(delegation_error)?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(checkpoint))
+}
+
+async fn create_delegation(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+    Json(input): Json<CreateDelegation>,
+) -> Result<impl IntoResponse, ApiError> {
+    let limits = &input.limits;
+    if limits.max_children_running == 0
+        || limits.max_children_running > state.config.max_concurrent_runs
+        || limits.max_depth > 8
+        || limits.total_budget == 0
+        || limits.total_budget > 1_000_000
+    {
+        return Err(ApiError::bad_request());
+    }
+    let operation_lock = run_lock(&state, &run_id).await;
+    let _guard = operation_lock.lock().await;
+    let lifecycle = state
+        .runs
+        .lock()
+        .await
+        .load_latest(&run_id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?
+        .lifecycle;
+    if lifecycle.status != RunStatus::Running {
+        return Err(ApiError::conflict());
+    }
+    let tools = load_run_tools(&state, &lifecycle.identity).await?;
+    let capabilities: std::collections::BTreeSet<_> =
+        lifecycle.identity.capabilities.iter().collect();
+    let allowed = tools
+        .into_iter()
+        .filter(|tool| capabilities.contains(&tool.required_capability))
+        .map(|tool| tool.name)
+        .collect();
+    let checkpoint = state
+        .delegations
+        .lock()
+        .await
+        .create(&run_id, allowed, input.limits)
+        .map_err(delegation_error)?;
+    Ok(Json(checkpoint))
+}
+
+async fn apply_delegation(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+    Json(input): Json<ApplyDelegation>,
+) -> Result<impl IntoResponse, ApiError> {
+    let operation_lock = run_lock(&state, &run_id).await;
+    let _guard = operation_lock.lock().await;
+    let lifecycle = state
+        .runs
+        .lock()
+        .await
+        .load_latest(&run_id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?
+        .lifecycle;
+    if lifecycle.status != RunStatus::Running {
+        return Err(ApiError::conflict());
+    }
+    if input.operation_id.starts_with("system:") {
+        return Err(ApiError::bad_request());
+    }
+    // The root lifecycle is owned by the run API.
+    match &input.operation {
+        DelegationOperation::Start { child }
+        | DelegationOperation::Finish { child, .. }
+        | DelegationOperation::Cancel { child }
+            if child == &run_id =>
+        {
+            return Err(ApiError::bad_request());
+        }
+        _ => {}
+    }
+    let (checkpoint, output, fresh) = state
+        .delegations
+        .lock()
+        .await
+        .apply(
+            &run_id,
+            &input.operation_id,
+            input.expected_sequence,
+            input.operation,
+        )
+        .map_err(delegation_error)?;
+    if fresh {
+        append_event(
+            &state,
+            &lifecycle.identity,
+            None,
+            ConversationEventKind::Progress {
+                code: "delegation.updated".into(),
+            },
+            now_ms(),
+        )
+        .await?;
+    }
+    Ok(Json(
+        json!({"checkpoint":checkpoint,"output":output,"fresh":fresh}),
+    ))
+}
+
 async fn run_events(
     State(state): State<AppState>,
     AxumPath(run_id): AxumPath<String>,
@@ -2580,6 +2733,21 @@ async fn cancel_run(
                 current.lifecycle.status,
             )),
         ));
+    }
+    {
+        let mut store = state.delegations.lock().await;
+        if let Some(checkpoint) = store.load(&run_id).map_err(delegation_error)? {
+            store
+                .apply(
+                    &run_id,
+                    "system:cancel",
+                    checkpoint.sequence,
+                    DelegationOperation::Cancel {
+                        child: run_id.clone(),
+                    },
+                )
+                .map_err(delegation_error)?;
+        }
     }
     let loop_state = state
         .loops
