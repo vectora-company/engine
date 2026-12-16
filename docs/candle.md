@@ -37,3 +37,18 @@ O teste de integração requer arquivos locais compatíveis. Para executá-lo
 ```sh
 VECTORA_CANDLE_GGUF=/models/llama.gguf VECTORA_CANDLE_TOKENIZER=/models/tokenizer.json cargo test -p vectora-engine --features candle local_model_streams_and_completes -- --ignored
 ```
+
+## Medição de referência
+
+O exemplo `candle_reference` informa tempo de carregamento, geração e pico de memória residente no Linux. Configure `VECTORA_CANDLE_GGUF` e `VECTORA_CANDLE_TOKENIZER` e execute
+
+```sh
+cargo run -p vectora-engine --features candle --example candle_reference --locked
+```
+
+Uma execução do código do adaptador em um executável mínimo de verificação usou [SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF) e o [tokenizer correspondente](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct). Em CPU Linux, com 16 tokens máximos e temperatura zero, o carregamento levou 632 ms, a geração 7143 ms e o pico residente foi 278924 KiB. A execução ocorreu em perfil de desenvolvimento sem informações de depuração. Os tempos variam com o hardware.
+
+SHA-256 dos arquivos usados
+
+- GGUF `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`
+- Tokenizer `9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c`
