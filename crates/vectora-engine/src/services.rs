@@ -10,6 +10,11 @@ use thiserror::Error;
 use tokio_websockets::{ClientBuilder, Limits, Message, WebSocketStream, tls::MaybeTlsStream};
 use url::Url;
 
+mod backup;
+mod library_store;
+pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
+pub use library_store::{InstalledArtifact, LibraryStore};
+
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Error)]
@@ -524,7 +529,11 @@ impl ServicesClient {
             .limits(Limits::default().max_payload_len(Some(MAX_RESPONSE)))
             .add_header(
                 reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", registration.connector_secret),
+                reqwest::header::HeaderValue::from_str(&format!(
+                    "Bearer {}",
+                    registration.connector_secret
+                ))
+                .map_err(|_| ServicesError::Invalid)?,
             )
             .map_err(|_| ServicesError::Invalid)?;
         let (socket, _) = tokio::time::timeout(timeout, builder.connect())
