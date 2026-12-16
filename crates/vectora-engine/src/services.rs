@@ -15,12 +15,14 @@ mod devices;
 mod library_store;
 mod mcp_registry;
 mod memory_bucket;
+mod reconciliation;
 mod resource_sync;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
 pub use devices::ServiceDevice;
 pub use library_store::{InstalledArtifact, LibraryStore};
 pub use mcp_registry::{McpConnection, McpRegistration, McpRegistry, RegisteredTransport};
 pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
+pub use reconciliation::{ResourceKey, SyncAction, SyncBase, reconcile_resources};
 pub use resource_sync::{ResourceKind, ResourceRevision};
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
