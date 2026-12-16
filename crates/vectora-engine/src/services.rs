@@ -1,11 +1,13 @@
 //! Optional client for the Vectora Services Library. Local resources remain usable offline.
 use std::time::Duration;
 
+use futures_util::SinkExt;
 use futures_util::StreamExt;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio_websockets::{ClientBuilder, Limits, Message, WebSocketStream, tls::MaybeTlsStream};
 use url::Url;
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
@@ -91,6 +93,128 @@ pub struct Account {
     pub email: String,
     pub full_name: Option<String>,
     pub role: String,
+    pub country: Option<String>,
+    pub language: Option<String>,
+    pub email_verified: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Organization {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub seat_limit: u32,
+    pub seats_used: u32,
+    pub role: String,
+    pub member_status: String,
+}
+
+#[derive(Deserialize)]
+struct Organizations {
+    organizations: Vec<Organization>,
+}
+
+#[derive(Deserialize)]
+struct OAuthProviders {
+    providers: Vec<String>,
+}
+
+/// The host must persist this transaction with the account and device before
+/// opening the authorization URL. Results require a confidential broker.
+pub struct ServiceOAuthStart {
+    pub provider: String,
+    pub state: String,
+    pub authorization_url: Url,
+}
+
+/// The gateway returns this secret only on registration. Store it in a
+/// protected host credential store and never include it in logs.
+#[derive(Deserialize)]
+pub struct GatewayRegistration {
+    pub token: String,
+    pub subdomain: String,
+    pub websocket_url: String,
+    pub connector_secret: String,
+}
+
+#[derive(Deserialize)]
+pub struct GatewayHealth {
+    pub connected: bool,
+    pub queued: u64,
+}
+
+/// Requests are delivered to the host for authorization. No local service is
+/// exposed automatically.
+#[derive(Deserialize)]
+pub struct GatewayRequest {
+    pub id: String,
+    pub method: String,
+    pub path: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body: String,
+    #[serde(rename = "enqueuedAt")]
+    pub enqueued_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GatewayMessage {
+    Request(GatewayRequest),
+    Queued { items: Vec<GatewayRequest> },
+    Ping,
+    Health { connected: bool, queued: u64 },
+}
+
+pub struct GatewayConnection {
+    socket: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+}
+
+impl GatewayConnection {
+    pub async fn receive(&mut self) -> Result<Option<GatewayMessage>, ServicesError> {
+        let message = self
+            .socket
+            .next()
+            .await
+            .ok_or(ServicesError::Transport)?
+            .map_err(|_| ServicesError::Transport)?;
+        if message.is_close() {
+            return Ok(None);
+        }
+        let text = message.as_text().ok_or(ServicesError::Response)?;
+        serde_json::from_str(text)
+            .map(Some)
+            .map_err(|_| ServicesError::Response)
+    }
+
+    pub async fn respond(
+        &mut self,
+        id: &str,
+        status: u16,
+        headers: &std::collections::BTreeMap<String, String>,
+        body: &str,
+    ) -> Result<(), ServicesError> {
+        if id.is_empty() || !(100..=599).contains(&status) || body.len() > MAX_RESPONSE {
+            return Err(ServicesError::Invalid);
+        }
+        let message = serde_json::json!({"type":"response","id":id,"status":status,"headers":headers,"body":body});
+        self.send(message).await
+    }
+
+    pub async fn pong(&mut self) -> Result<(), ServicesError> {
+        self.send(serde_json::json!({"type":"pong"})).await
+    }
+
+    async fn send(&mut self, message: serde_json::Value) -> Result<(), ServicesError> {
+        let text = message.to_string();
+        if text.len() > MAX_RESPONSE {
+            return Err(ServicesError::Invalid);
+        }
+        self.socket
+            .send(Message::text(text))
+            .await
+            .map_err(|_| ServicesError::Transport)
+    }
 }
 
 /// A relay token is a credential and intentionally has no Debug implementation.
@@ -227,6 +351,187 @@ impl ServicesClient {
     pub async fn account(&self) -> Result<Account, ServicesError> {
         let bytes = self.get(self.endpoint(&["auth", "me"])?).await?;
         serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)
+    }
+
+    pub async fn organizations(&self) -> Result<Vec<Organization>, ServicesError> {
+        let bytes = self.get(self.endpoint(&["organizations"])?).await?;
+        let result: Organizations =
+            serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
+        Ok(result.organizations)
+    }
+
+    pub async fn oauth_providers(&self) -> Result<Vec<String>, ServicesError> {
+        let bytes = self
+            .get(self.endpoint(&["oauth", "integrations", "providers"])?)
+            .await?;
+        let result: OAuthProviders =
+            serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
+        Ok(result.providers)
+    }
+
+    pub async fn start_oauth(
+        &self,
+        provider: &str,
+        return_to: &str,
+    ) -> Result<ServiceOAuthStart, ServicesError> {
+        if !matches!(provider, "github" | "gitlab" | "google") {
+            return Err(ServicesError::Invalid);
+        }
+        let target = Url::parse(return_to).map_err(|_| ServicesError::Invalid)?;
+        let host = target.host_str().ok_or(ServicesError::Invalid)?;
+        if target.scheme() != "https"
+            || !(host == "vectora.chat" || host.ends_with(".vectora.chat"))
+            || !target.username().is_empty()
+            || target.password().is_some()
+            || target.fragment().is_some()
+        {
+            return Err(ServicesError::Invalid);
+        }
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random).map_err(|_| ServicesError::Transport)?;
+        let state =
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, random);
+        let mut url = self.endpoint(&["oauth", "integrations", provider, "start"])?;
+        url.query_pairs_mut()
+            .append_pair("state", &state)
+            .append_pair("return_to", return_to);
+        let response = self
+            .http
+            .get(url)
+            .header("X-Vectora-Token", &self.token)
+            .send()
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        if response.status() != StatusCode::FOUND {
+            Self::read_response(response).await?;
+            return Err(ServicesError::Response);
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ServicesError::Response)?;
+        let authorization_url = Url::parse(location).map_err(|_| ServicesError::Response)?;
+        if authorization_url.scheme() != "https"
+            || !authorization_url.username().is_empty()
+            || authorization_url.password().is_some()
+            || !authorization_url
+                .query_pairs()
+                .any(|(key, value)| key == "state" && value == state)
+        {
+            return Err(ServicesError::Response);
+        }
+        Ok(ServiceOAuthStart {
+            provider: provider.into(),
+            state,
+            authorization_url,
+        })
+    }
+
+    /// Call on a client configured with the gateway origin. Registration
+    /// rotates the connector secret for this account and fingerprint.
+    pub async fn register_gateway(
+        &self,
+        fingerprint: &str,
+    ) -> Result<GatewayRegistration, ServicesError> {
+        if fingerprint.trim().is_empty() || fingerprint.len() > 256 {
+            return Err(ServicesError::Invalid);
+        }
+        let bytes = self
+            .post(
+                &["register"],
+                serde_json::json!({
+                    "fingerprint": fingerprint, "vectora_token": self.token
+                }),
+            )
+            .await?;
+        let registration: GatewayRegistration =
+            serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
+        let ws = Url::parse(&registration.websocket_url).map_err(|_| ServicesError::Response)?;
+        if registration.token.is_empty()
+            || registration.connector_secret.is_empty()
+            || ws.scheme() != "wss"
+            || ws.host_str() != self.base.host_str()
+            || ws.port() != self.base.port()
+            || !ws.username().is_empty()
+            || ws.password().is_some()
+            || ws.query().is_some()
+            || ws.fragment().is_some()
+            || ws.path() != format!("/ws/{}", registration.token)
+        {
+            return Err(ServicesError::Response);
+        }
+        Ok(registration)
+    }
+
+    /// Reauthorize an existing registration without rotating its secret.
+    pub async fn authorize_gateway(
+        &self,
+        fingerprint: &str,
+        token: &str,
+    ) -> Result<(), ServicesError> {
+        if fingerprint.trim().is_empty() || fingerprint.len() > 256 || token.trim().is_empty() {
+            return Err(ServicesError::Invalid);
+        }
+        self.post(
+            &["authorize"],
+            serde_json::json!({
+                "fingerprint": fingerprint, "vectora_token": self.token, "token": token
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn gateway_health(&self, token: &str) -> Result<GatewayHealth, ServicesError> {
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(ServicesError::Invalid);
+        }
+        let bytes = self.get(self.endpoint(&["health", token])?).await?;
+        serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)
+    }
+
+    /// Connect only to the configured gateway origin. The host decides how to
+    /// handle each incoming request and whether any local target is permitted.
+    pub async fn connect_gateway(
+        &self,
+        registration: &GatewayRegistration,
+        timeout: Duration,
+    ) -> Result<GatewayConnection, ServicesError> {
+        let url = Url::parse(&registration.websocket_url).map_err(|_| ServicesError::Invalid)?;
+        if timeout.is_zero()
+            || url.scheme() != "wss"
+            || url.host_str() != self.base.host_str()
+            || url.port() != self.base.port()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || registration.token.is_empty()
+            || url.path() != format!("/ws/{}", registration.token)
+            || registration.connector_secret.is_empty()
+            || registration.connector_secret.chars().any(char::is_control)
+        {
+            return Err(ServicesError::Invalid);
+        }
+        let builder = ClientBuilder::new()
+            .uri(url.as_str())
+            .map_err(|_| ServicesError::Invalid)?
+            .limits(Limits::default().max_payload_len(Some(MAX_RESPONSE)))
+            .add_header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", registration.connector_secret),
+            )
+            .map_err(|_| ServicesError::Invalid)?;
+        let (socket, _) = tokio::time::timeout(timeout, builder.connect())
+            .await
+            .map_err(|_| ServicesError::Transport)?
+            .map_err(|_| ServicesError::Transport)?;
+        Ok(GatewayConnection { socket })
     }
 
     pub async fn open_relay(
@@ -395,5 +700,43 @@ mod tests {
             Err(ServicesError::Checksum)
         ));
         server.join().unwrap();
+    }
+    #[test]
+    fn gateway_messages_follow_services_wire_format() {
+        let message: GatewayMessage = serde_json::from_value(serde_json::json!({
+            "type":"request", "id":"r1", "method":"GET", "path":"/example",
+            "headers":{}, "body":""
+        }))
+        .unwrap();
+        assert!(matches!(message, GatewayMessage::Request(request) if request.id == "r1"));
+        let queued: GatewayMessage =
+            serde_json::from_value(serde_json::json!({"type":"queued","items":[]})).unwrap();
+        assert!(matches!(queued, GatewayMessage::Queued { items } if items.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn rejects_untrusted_oauth_return_targets_before_network() {
+        let client = ServicesClient::new(
+            "https://example.com",
+            "token".into(),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        for target in [
+            "http://vectora.chat/callback",
+            "https://vectora.chat.evil/callback",
+            "https://evil@vectora.chat/callback",
+        ] {
+            assert!(matches!(
+                client.start_oauth("github", target).await,
+                Err(ServicesError::Invalid)
+            ));
+        }
+        assert!(matches!(
+            client
+                .start_oauth("../other", "https://vectora.chat/callback")
+                .await,
+            Err(ServicesError::Invalid)
+        ));
     }
 }
