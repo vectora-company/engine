@@ -276,7 +276,11 @@ impl ServerConfig {
         if self.service_token_file.is_none() && !valid_token(self.service_token.as_deref()) {
             return Err(ServerError::InvalidConfiguration);
         }
-        if self.resource_policy.as_ref().is_some_and(|policy| policy.scope_id != self.scope_id) {
+        if self
+            .resource_policy
+            .as_ref()
+            .is_some_and(|policy| policy.scope_id != self.scope_id)
+        {
             return Err(ServerError::InvalidConfiguration);
         }
         if let Some(path) = &self.service_token_file
