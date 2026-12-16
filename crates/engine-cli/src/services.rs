@@ -96,6 +96,35 @@ async fn resources(args: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if args.first().map(String::as_str) == Some("devices") {
+        let client = client()?;
+        let account = required("ENGINE_SERVICES_ACCOUNT_ID")?;
+        if client.account().await?.id != account {
+            return Err("Services account mismatch".into());
+        }
+        match args.get(1).map(String::as_str) {
+            Some("list") if args.len() == 2 => println!(
+                "{}",
+                serde_json::to_string_pretty(&client.devices().await?)?
+            ),
+            Some("enroll") if args.len() == 5 => {
+                let key: serde_json::Value = serde_json::from_slice(&std::fs::read(&args[4])?)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &client.enroll_device(&args[2], &args[3], &key).await?
+                    )?
+                );
+            }
+            Some("revoke") if args.len() == 3 => client.revoke_device(&args[2]).await?,
+            _ => {
+                return Err(
+                    "use devices list|enroll <uuid> <name> <public-jwk-file>|revoke <uuid>".into(),
+                );
+            }
+        }
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("resources") {
         return resources(&args[1..]).await;
     }
