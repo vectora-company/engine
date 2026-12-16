@@ -273,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn authorizes_each_step_and_passes_prior_results() {
         let host = Host::default();
-        let (_, rx) = watch::channel(false);
+        let (_cancel, rx) = watch::channel(false);
         let mut p = program(&["read", "write", "denied"]);
         p.steps[1].inputs.push(ProgramInput {
             argument: "previous".into(),
@@ -293,7 +293,7 @@ mod tests {
     #[tokio::test]
     async fn failed_effect_requires_reconciliation_and_invalid_forward_refs_are_rejected() {
         let host = Host::default();
-        let (_, rx) = watch::channel(false);
+        let (_cancel, rx) = watch::channel(false);
         assert!(matches!(
             execute_tool_program(&program(&["crash"]), limits(), &host, rx).await,
             Err(ProgramError::Uncertain(0))
@@ -308,7 +308,7 @@ mod tests {
             step: 0,
             pointer: "/value".into(),
         });
-        let (_, rx) = watch::channel(false);
+        let (_cancel, rx) = watch::channel(false);
         assert!(matches!(
             execute_tool_program(&p, limits(), &host, rx).await,
             Err(ProgramError::Invalid)
