@@ -99,6 +99,11 @@ pub struct ServerConfig {
     /// Explicit opt-in for models using byte-based token bounds.
     #[serde(default)]
     pub context_budgets: BTreeMap<String, vectora_engine::context_window::ContextBudget>,
+    #[serde(default)]
+    pub resource_policy: Option<vectora_engine::harness::ResourcePolicy>,
+    /// Trusted host registry mapping tool names to their owners.
+    #[serde(default)]
+    pub tool_owners: BTreeMap<String, String>,
     #[serde(default = "default_body_limit")]
     pub max_body_bytes: usize,
     #[serde(default = "default_concurrency")]
@@ -269,6 +274,9 @@ impl ServerConfig {
             return Err(ServerError::InvalidConfiguration);
         }
         if self.service_token_file.is_none() && !valid_token(self.service_token.as_deref()) {
+            return Err(ServerError::InvalidConfiguration);
+        }
+        if self.resource_policy.as_ref().is_some_and(|policy| policy.scope_id != self.scope_id) {
             return Err(ServerError::InvalidConfiguration);
         }
         if let Some(path) = &self.service_token_file
@@ -1212,6 +1220,11 @@ async fn create_run(
         untrusted_content: false,
         approval_mode: None,
     });
+    if state.config.resource_policy.as_ref().is_some_and(|policy| {
+        policy.digest() != policy_input.digest || policy.revision != policy_input.revision
+    }) {
+        return Err(ApiError::bad_request());
+    }
     let policy = PolicySnapshot {
         contract_version: TOOL_POLICY_CONTRACT_VERSION,
         run_id: input.identity.run_id.clone(),
@@ -1731,7 +1744,7 @@ async fn process_completion(
         .policies
         .lock()
         .await
-        .authorize(
+        .authorize_with_resources(
             &policy,
             &running.lifecycle,
             &completion,
@@ -1741,6 +1754,11 @@ async fn process_completion(
             },
             &format!("authorize:{}:{}", identity.run_id, now),
             now,
+            state
+                .config
+                .resource_policy
+                .as_ref()
+                .map(|policy| (policy, &state.config.tool_owners)),
         )
         .map_err(|_| ApiError::conflict())?;
     if evaluated.evaluation.status
@@ -3196,6 +3214,8 @@ mod tests {
             service_token_file: None,
             trusted_skill_sources: BTreeSet::new(),
             context_budgets: BTreeMap::new(),
+            resource_policy: None,
+            tool_owners: BTreeMap::new(),
             providers: BTreeMap::from([(
                 "local".into(),
                 ProviderConfig {

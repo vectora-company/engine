@@ -225,6 +225,7 @@ pub enum ToolDenialCode {
     PolicyToolDisabled,
     PolicyCapabilityDenied,
     UntrustedContentEffect,
+    ResourceDenied,
 }
 
 /// Prepared, ordered decisions for one assistant turn.

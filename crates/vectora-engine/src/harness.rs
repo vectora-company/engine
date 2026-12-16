@@ -35,6 +35,9 @@ pub use policy::{
     authorize_tool_dispatch, authorize_tool_dispatch_with_identity, validate_approval_grant,
     validate_policy_snapshot,
 };
+pub use policy::{
+    ResourcePolicy, ResourceRule, ResourceToolRule, authorize_tool_dispatch_with_resources,
+};
 pub use tool_dispatch::{
     TOOL_CONTRACT_VERSION, TOOL_DISPATCH_CONTRACT_VERSION, ToolContract, ToolDecision,
     ToolDenialCode, ToolDispatch, ToolDispatchError, ToolDispatchSettings, ToolEffect,

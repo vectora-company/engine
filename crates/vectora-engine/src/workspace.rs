@@ -298,7 +298,7 @@ pub fn contracts() -> Vec<ToolContract> {
         (
             "workspace_list",
             "List entries in a workspace directory.",
-            false,
+            true,
         ),
     ]
     .into_iter()
