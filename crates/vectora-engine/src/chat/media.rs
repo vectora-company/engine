@@ -1383,6 +1383,32 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn shared_media_contract_checks_digest() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/media-v1.json")).unwrap();
+        let data = STANDARD
+            .decode(fixture["asset_base64"].as_str().unwrap())
+            .unwrap();
+        let mut store = MemoryStore::default();
+        store.0.insert("asset-pdf".into(), data);
+        for case in fixture["cases"].as_array().unwrap() {
+            let part: ContentPart = serde_json::from_value(case["part"].clone()).unwrap();
+            let prepared = prepare_content(
+                vec![part],
+                &caps(true, true),
+                &store,
+                "fixture-model",
+                ContentSite::UserMessage,
+            )
+            .await;
+            assert_eq!(
+                serde_json::to_value(prepared.decisions[0].mode).unwrap(),
+                case["mode"]
+            );
+        }
+    }
+
     #[test]
     fn classifica_pelos_bytes_e_nao_pelo_mime_declarado() {
         assert_eq!(classify(PNG, Some("text/plain")).kind, MediaKind::Image);
