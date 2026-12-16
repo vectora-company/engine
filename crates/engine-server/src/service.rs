@@ -566,12 +566,12 @@ fn build_router_inner(
         for provider in config.providers.values() {
             if let ProviderClientConfig::Candle(value) = &provider.client {
                 let key = value.to_string();
-                if !loaded.contains_key(&key) {
+                if let std::collections::hash_map::Entry::Vacant(entry) = loaded.entry(key) {
                     let settings = serde_json::from_value(value.clone())
                         .map_err(|_| ServerError::InvalidConfiguration)?;
                     let client = vectora_engine::chat::CandleClient::load(settings)
                         .map_err(|_| ServerError::InvalidConfiguration)?;
-                    loaded.insert(key, client);
+                    entry.insert(client);
                 }
             }
         }
