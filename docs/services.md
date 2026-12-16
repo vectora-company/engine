@@ -83,3 +83,22 @@ A CLI registra conexões com `engine-cli services mcp-register <slug>` e
 consulta com `engine-cli services mcp-list`. Configure
 `ENGINE_SERVICES_REGISTRY_DB` com o caminho do SQLite local. Para registrar
 um servidor stdio, autorize explicitamente com `--allow-process`.
+
+## Revisões remotas opcionais
+
+O cliente Rust e a CLI podem listar, enviar, baixar e marcar exclusões de
+recursos no endpoint de revisões do Services. Configure a URL, o arquivo de
+token e `ENGINE_SERVICES_ACCOUNT_ID`. O escopo remoto padrão é `account`.
+Para uma organização, configure `ENGINE_SERVICES_REMOTE_SCOPE` com seu ID.
+
+```sh
+engine-cli services resources list
+engine-cli services resources push skills minha-skill 0 ./skill.json
+engine-cli services resources pull skills minha-skill latest ./restaurada.json
+engine-cli services resources delete skills minha-skill 1
+```
+
+Envios exigem a revisão esperada. Um conflito HTTP 409 deve ser resolvido pelo
+host antes de repetir. Downloads verificam SHA-256 e criam um arquivo novo.
+Para credenciais, o host deve cifrar o conteúdo antes do envio e proteger a
+chave de recuperação. As operações exigem `--credential-consent` explícito.

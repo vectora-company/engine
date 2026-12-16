@@ -1,6 +1,8 @@
 //! Explicit, optional Services commands. Credentials are read from a host-owned file.
 use std::{env, error::Error, path::PathBuf, time::Duration};
-use vectora_engine::services::{LibraryKind, LibraryStore, McpRegistry, ServicesClient};
+use vectora_engine::services::{
+    CredentialConsent, LibraryKind, LibraryStore, McpRegistry, ResourceKind, ServicesClient,
+};
 
 fn required(name: &str) -> Result<String, Box<dyn Error>> {
     env::var(name)
@@ -16,7 +18,87 @@ fn kind(value: &str) -> Result<LibraryKind, Box<dyn Error>> {
         _ => Err("use skills, mcp ou memory-buckets".into()),
     }
 }
+fn client() -> Result<ServicesClient, Box<dyn Error>> {
+    let token_path = PathBuf::from(required("ENGINE_SERVICES_TOKEN_FILE")?);
+    let metadata = std::fs::metadata(&token_path)?;
+    if !metadata.is_file() || metadata.len() > 4096 {
+        return Err("invalid token file".into());
+    }
+    let token = std::fs::read_to_string(token_path)?;
+    Ok(ServicesClient::new(
+        &required("ENGINE_SERVICES_URL")?,
+        token.trim().into(),
+        Duration::from_secs(30),
+    )?)
+}
+
+async fn resources(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let client = client()?;
+    let account = required("ENGINE_SERVICES_ACCOUNT_ID")?;
+    if client.account().await?.id != account {
+        return Err("Services account mismatch".into());
+    }
+    let scope = env::var("ENGINE_SERVICES_REMOTE_SCOPE").unwrap_or_else(|_| "account".into());
+    if args.first().map(String::as_str) == Some("list") && args.len() == 1 {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&client.resource_revisions(&scope).await?)?
+        );
+        return Ok(());
+    }
+    let operation = args
+        .first()
+        .ok_or("resources requires an operation")?
+        .as_str();
+    let kind = match args.get(1).map(String::as_str) {
+        Some("skills") => ResourceKind::Skills,
+        Some("mcp") => ResourceKind::Mcp,
+        Some("memory-buckets") => ResourceKind::MemoryBuckets,
+        Some("credentials") => ResourceKind::Credentials,
+        _ => return Err("invalid resource kind".into()),
+    };
+    let id = args.get(2).ok_or("resource id required")?;
+    let consent = if args.last().is_some_and(|s| s == "--credential-consent") {
+        CredentialConsent::Include
+    } else {
+        CredentialConsent::Exclude
+    };
+    let n = args.len() - usize::from(consent == CredentialConsent::Include);
+    match operation {
+        "push" if n == 5 => {
+            let expected = args[3].parse()?;
+            let path = PathBuf::from(&args[4]);
+            if std::fs::metadata(&path)?.len() > 8 * 1024 * 1024 { return Err("resource too large".into()); }
+            let bytes = std::fs::read(path)?;
+            println!("{}", client.put_resource(&scope, kind, id, expected, bytes, consent).await?);
+        }
+        "pull" if n == 5 => {
+            let revision = if args[3] == "latest" { None } else { Some(args[3].parse()?) };
+            let bytes = client.fetch_resource(&scope, kind, id, revision, consent).await?;
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut output = options.open(&args[4])?;
+            output.write_all(&bytes)?;
+            output.sync_all()?;
+        }
+        "delete" if n == 4 => {
+            println!("{}", client.delete_resource(&scope, kind, id, args[3].parse()?, consent).await?);
+        }
+        _ => return Err("use resources list|push <kind> <id> <revision> <file>|pull <kind> <id> <revision|latest> <new-file>|delete <kind> <id> <revision> [--credential-consent]".into()),
+    }
+    Ok(())
+}
+
 pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if args.first().map(String::as_str) == Some("resources") {
+        return resources(&args[1..]).await;
+    }
     let scope = required("ENGINE_SERVICES_SCOPE")?;
     let account = required("ENGINE_SERVICES_ACCOUNT_ID")?;
     let scope = serde_json::to_string(&(&scope, &account))?;
@@ -36,17 +118,7 @@ pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let token_path = PathBuf::from(required("ENGINE_SERVICES_TOKEN_FILE")?);
-    let metadata = std::fs::metadata(&token_path)?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return Err("invalid token file".into());
-    }
-    let token = std::fs::read_to_string(token_path)?;
-    let client = ServicesClient::new(
-        &required("ENGINE_SERVICES_URL")?,
-        token.trim().into(),
-        Duration::from_secs(30),
-    )?;
+    let client = client()?;
     match args.first().map(String::as_str) {
         Some("account") => println!("{}", serde_json::to_string_pretty(&client.account().await?)?),
         Some("organizations") => println!("{}", serde_json::to_string_pretty(&client.organizations().await?)?),
