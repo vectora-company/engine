@@ -1,17 +1,20 @@
 //! Rooted workspace access using platform-enforced path resolution.
-use std::{
-    fs,
-    io::Read,
-    path::{Component, Path},
-};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Component;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{fs, io::Read};
 
 use crate::{
     chat::{ToolArguments, ToolCall},
     harness::{TOOL_CONTRACT_VERSION, ToolContract, ToolEffect, ToolIdempotency},
 };
-use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use serde_json::Value;
+use serde_json::json;
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
+#[cfg(target_os = "linux")]
 const MAX_ENTRIES: usize = 200;
 
 pub struct Workspace {
@@ -19,6 +22,7 @@ pub struct Workspace {
     root: rustix::fd::OwnedFd,
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn permitted(path: &Path) -> bool {
     path.components().all(|component| match component {
         Component::CurDir => true,
@@ -349,6 +353,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn reads_only_regular_files_inside_the_workspace() {
         let root = std::env::temp_dir().join(format!(

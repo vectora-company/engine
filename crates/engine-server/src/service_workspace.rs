@@ -57,13 +57,11 @@ async fn read(
 ) -> Result<Json<Value>, StatusCode> {
     let workspace = workspace(&state)?;
     let result = tokio::task::spawn_blocking(move || {
-        workspace
-            .execute(&ToolCall {
-                id: "server-read".into(),
-                name: "workspace_read".into(),
-                arguments: ToolArguments::from_json(&json!({"path":input.path}).to_string()),
-            })
-            .map(str::to_owned)
+        workspace.execute(&ToolCall {
+            id: "server-read".into(),
+            name: "workspace_read".into(),
+            arguments: ToolArguments::from_json(&json!({"path":input.path}).to_string()),
+        })
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
