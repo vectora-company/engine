@@ -78,3 +78,8 @@ após autorizar o comando. O registro não inicia processos. O host pode usar
 `metadata`. `LibraryStore::import_bucket` valida a compatibilidade e grava
 em um escopo novo. O host publica o escopo retornado após sucesso e controla
 seu acesso. Outros formatos exigem conversão ou reindexação explícita.
+
+A CLI registra conexões com `engine-cli services mcp-register <slug>` e
+consulta com `engine-cli services mcp-list`. Configure
+`ENGINE_SERVICES_REGISTRY_DB` com o caminho do SQLite local. Para registrar
+um servidor stdio, autorize explicitamente com `--allow-process`.
