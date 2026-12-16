@@ -263,10 +263,10 @@ impl ServerConfig {
         if self.service_token_file.is_none() && !valid_token(self.service_token.as_deref()) {
             return Err(ServerError::InvalidConfiguration);
         }
-        if let Some(path) = &self.service_token_file {
-            if read_service_token(path).is_none() {
-                return Err(ServerError::InvalidConfiguration);
-            }
+        if let Some(path) = &self.service_token_file
+            && read_service_token(path).is_none()
+        {
+            return Err(ServerError::InvalidConfiguration);
         }
         for provider in self.providers.values() {
             if provider.models.is_empty()
