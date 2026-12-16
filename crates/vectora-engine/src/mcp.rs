@@ -31,6 +31,10 @@ pub enum McpError {
     Denied,
     #[error("invalid MCP tool schema")]
     Schema,
+    #[error("MCP invocation outcome is unknown; do not retry automatically")]
+    Uncertain,
+    #[error("MCP tool catalog changed; register tools again")]
+    CatalogChanged,
 }
 
 #[async_trait]
@@ -171,6 +175,11 @@ impl McpTransport for HttpTransport {
             request = request.header("Mcp-Session-Id", session);
         }
         let response = request.send().await.map_err(|_| McpError::Transport)?;
+        if matches!(response.status().as_u16(), 401 | 403 | 404 | 408 | 429)
+            || response.status().is_server_error()
+        {
+            return Err(McpError::Transport);
+        }
         if !response.status().is_success() {
             return Err(McpError::Remote);
         }
@@ -219,7 +228,7 @@ pub struct McpClient<T> {
     timeout: Duration,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct RemoteTool {
     pub name: String,
     pub description: Option<String>,
@@ -343,6 +352,80 @@ impl<T: McpTransport> McpClient<T> {
     }
 }
 
+/// Owns a connection and its registered catalog. The host supplies fresh transports,
+/// including credentials, when a connection must be established again.
+pub struct ReconnectingMcpClient<T, F> {
+    connect: F,
+    timeout: Duration,
+    catalog: BTreeMap<String, RemoteTool>,
+    client: Mutex<Option<McpClient<T>>>,
+}
+
+impl<T, F> ReconnectingMcpClient<T, F>
+where
+    T: McpTransport,
+    F: Fn() -> Result<T, McpError> + Send + Sync,
+{
+    pub async fn open(connect: F, timeout: Duration) -> Result<Self, McpError> {
+        let client = McpClient::new(connect()?, timeout);
+        client.initialize().await?;
+        let catalog = client.tools().await?;
+        Ok(Self {
+            connect,
+            timeout,
+            catalog,
+            client: Mutex::new(Some(client)),
+        })
+    }
+
+    pub fn catalog(&self) -> &BTreeMap<String, RemoteTool> {
+        &self.catalog
+    }
+
+    async fn reconnect(&self) -> Result<McpClient<T>, McpError> {
+        let client = McpClient::new((self.connect)()?, self.timeout);
+        client.initialize().await?;
+        if client.tools().await? != self.catalog {
+            let _ = client.close().await;
+            return Err(McpError::CatalogChanged);
+        }
+        Ok(client)
+    }
+
+    pub async fn invoke(&self, decision: &ToolDecision) -> Result<Value, McpError> {
+        if !matches!(decision, ToolDecision::Invoke { .. }) {
+            return Err(McpError::Denied);
+        }
+        let mut slot = self.client.lock().await;
+        // Removing the connection also invalidates it if this future is cancelled.
+        let client = match slot.take() {
+            Some(client) => client,
+            None => self.reconnect().await?,
+        };
+        match client.invoke(decision).await {
+            Ok(value) => {
+                *slot = Some(client);
+                Ok(value)
+            }
+            Err(error @ (McpError::Denied | McpError::Schema | McpError::Remote)) => {
+                *slot = Some(client);
+                Err(error)
+            }
+            Err(_) => {
+                let _ = client.close().await;
+                Err(McpError::Uncertain)
+            }
+        }
+    }
+
+    pub async fn close(&self) -> Result<(), McpError> {
+        match self.client.lock().await.take() {
+            Some(client) => client.close().await,
+            None => Ok(()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +463,77 @@ mod tests {
             Err(McpError::Denied)
         ));
     }
+    struct Flaky {
+        generation: usize,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl McpTransport for Flaky {
+        async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
+            let result = match message["method"].as_str().unwrap_or_default() {
+                "initialize" => json!({"protocolVersion": VERSION}),
+                "notifications/initialized" => return Ok(None),
+                "tools/list" => json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"},
+                    "description": if self.generation > 1 { "changed" } else { "original" }}]}),
+                "tools/call" => {
+                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Err(McpError::Timeout);
+                }
+                _ => return Err(McpError::Remote),
+            };
+            Ok(Some(
+                json!({"jsonrpc":"2.0","id":message["id"],"result":result}),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_calls_are_never_replayed_and_changed_catalog_is_rejected() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let connections = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let connect = {
+            let connections = connections.clone();
+            let calls = calls.clone();
+            move || {
+                Ok(Flaky {
+                    generation: connections.fetch_add(1, Ordering::SeqCst) + 1,
+                    calls: calls.clone(),
+                })
+            }
+        };
+        let client = ReconnectingMcpClient::open(connect, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let decision = ToolDecision::Invoke {
+            call: crate::chat::ToolCall {
+                id: "1".into(),
+                name: "lookup".into(),
+                arguments: crate::chat::ToolArguments::from_json("{}"),
+            },
+            schema_version: "1".into(),
+            required_capability: "mcp.read".into(),
+            timeout_ms: 1000,
+            effect: ToolEffect::ReadOnly,
+            idempotency: ToolIdempotency::NotGuaranteed,
+            idempotency_key: None,
+        };
+        assert!(matches!(
+            client.invoke(&decision).await,
+            Err(McpError::Uncertain)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            client.invoke(&decision).await,
+            Err(McpError::CatalogChanged)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn cancelled_stdio_exchange_cannot_consume_a_late_response() {
