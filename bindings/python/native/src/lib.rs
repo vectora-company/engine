@@ -436,6 +436,41 @@ fn transcription_contract_version() -> u16 {
     vectora_engine::llm::transcription::TRANSCRIPTION_CONTRACT_VERSION
 }
 
+#[pyclass(name = "OAuthStates")]
+struct PyOAuthStates(Mutex<vectora_engine::oauth::OAuthStates>);
+
+#[pymethods]
+impl PyOAuthStates {
+    #[new]
+    fn new(ttl_ms: u64, capacity: usize) -> Self {
+        Self(Mutex::new(vectora_engine::oauth::OAuthStates::new(
+            ttl_ms, capacity,
+        )))
+    }
+    fn begin(&self, user: String, integration: String, time_ms: u64) -> PyResult<(String, String)> {
+        self.0
+            .lock()
+            .map_err(py_error)?
+            .begin(
+                vectora_engine::oauth::CredentialScope { user, integration },
+                time_ms,
+            )
+            .map_err(py_error)
+    }
+    fn consume(&self, state: &str, integration: &str, time_ms: u64) -> PyResult<String> {
+        let transaction = self
+            .0
+            .lock()
+            .map_err(py_error)?
+            .consume(state, integration, None, time_ms)
+            .map_err(py_error)?;
+        encode_json(
+            &serde_json::json!({"user_id":transaction.scope.user, "provider":transaction.scope.integration,
+            "code_verifier":transaction.code_verifier, "expires_at_ms":transaction.expires_at_ms}),
+        )
+    }
+}
+
 #[pyfunction]
 fn validate_installed_skills_json(candidates_json: &str) -> PyResult<String> {
     let candidates =
@@ -3325,6 +3360,7 @@ fn fallback_chat_stream_start_ephemeral<'py>(
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyOAuthStates>()?;
     module.add_function(wrap_pyfunction!(validate_installed_skills_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_contract_version, module)?)?;
     module.add_function(wrap_pyfunction!(evidence_gate_contract_version, module)?)?;

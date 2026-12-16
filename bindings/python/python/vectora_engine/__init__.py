@@ -11,6 +11,7 @@ from typing import Any, Self
 from . import _native
 
 JsonObject = Mapping[str, Any]
+OAuthStates = _native.OAuthStates
 
 
 @dataclass(frozen=True, slots=True)
