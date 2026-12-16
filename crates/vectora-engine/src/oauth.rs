@@ -26,6 +26,38 @@ pub struct CredentialScope {
     pub integration: String,
 }
 
+/// Stable isolation dimensions for credentials shared across host devices.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialIdentity {
+    pub account: String,
+    pub organization: Option<String>,
+    pub device: String,
+    pub provider: String,
+    pub client: String,
+}
+
+impl CredentialIdentity {
+    pub fn scope(&self) -> Result<CredentialScope, OAuthError> {
+        if [&self.account, &self.device, &self.provider, &self.client]
+            .iter()
+            .any(|part| {
+                part.trim().is_empty() || part.len() > 256 || part.chars().any(char::is_control)
+            })
+            || self.organization.as_ref().is_some_and(|part| {
+                part.trim().is_empty() || part.len() > 256 || part.chars().any(char::is_control)
+            })
+        {
+            return Err(OAuthError::Store);
+        }
+        let encoded = serde_json::to_vec(self).map_err(|_| OAuthError::Store)?;
+        Ok(CredentialScope {
+            user: self.account.clone(),
+            integration: format!("identity:{}", blake3::hash(&encoded).to_hex()),
+        })
+    }
+}
+
 #[async_trait]
 pub trait TokenStore: Send + Sync {
     /// Acquire an exclusive lease for this scope across all processes sharing the store.

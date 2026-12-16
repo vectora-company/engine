@@ -143,3 +143,55 @@ impl TokenStore for SecretServiceTokenStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth::CredentialIdentity;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn keyring_adapter_roundtrips_without_plaintext_in_arguments() {
+        let root = std::env::temp_dir().join(format!("engine-keyring-test-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let executable = root.join("secret-tool");
+        let data = root.join("mock-secret");
+        std::fs::write(&executable, format!(
+            "#!/bin/sh\ncase \"$1\" in\nstore) /bin/cat > '{}' ;;\nlookup) if [ -f '{}' ]; then /bin/cat '{}'; else exit 1; fi ;;\nclear) /bin/rm -f '{}' ;;\nesac\n",
+            data.display(), data.display(), data.display(), data.display()
+        )).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = SecretServiceTokenStore::new(&executable, &root.join("locks")).unwrap();
+        let identity = CredentialIdentity {
+            account: "a".into(),
+            organization: None,
+            device: "d".into(),
+            provider: "p".into(),
+            client: "c".into(),
+        };
+        let scope = identity.scope().unwrap();
+        let mut other = identity.clone();
+        other.organization = Some("org".into());
+        assert_ne!(scope.integration, other.scope().unwrap().integration);
+        let _lease = store.acquire(&scope).await.unwrap();
+        assert!(store.load(&scope).await.unwrap().is_none());
+        store
+            .save(
+                &scope,
+                &OAuthToken {
+                    access_token: "test".into(),
+                    refresh_token: None,
+                    expires_at_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.load(&scope).await.unwrap().unwrap().access_token,
+            "test"
+        );
+        store.delete(&scope).await.unwrap();
+        drop(_lease);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
