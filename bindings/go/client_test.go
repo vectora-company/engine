@@ -101,3 +101,45 @@ func TestCancellationAndInvalidInput(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 }
+
+func TestSharedEventEnvelopeFixtures(t *testing.T) {
+	data, err := os.ReadFile("../../tests/fixtures/conversation-events-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name  string `json:"name"`
+			Valid bool   `json:"valid"`
+			Event Event  `json:"event"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range fixture.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			if valid := c.Event.Validate() == nil; valid != c.Valid {
+				t.Fatalf("valid = %v, want %v", valid, c.Valid)
+			}
+		})
+	}
+}
+
+func TestToolArgumentsWireFormat(t *testing.T) {
+	for _, tc := range []struct {
+		args ToolArguments
+		want string
+	}{
+		{ToolArguments{State: "object"}, `{"state":"object","value":{}}`},
+		{ToolArguments{State: "invalid_json", Raw: "{"}, `{"state":"invalid_json","raw":"{"}`},
+	} {
+		got, err := json.Marshal(tc.args)
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("got %s: %v", got, err)
+		}
+	}
+	if _, err := json.Marshal(ToolArguments{}); err == nil {
+		t.Fatal("accepted invalid state")
+	}
+}
