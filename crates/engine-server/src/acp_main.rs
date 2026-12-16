@@ -110,50 +110,64 @@ impl Bridge {
                 .bearer_auth(&self.token)
                 .send()
                 .await;
-            if let Ok(response) = response {
-                if response.status().is_success() {
-                    let mut stream = response.bytes_stream();
-                    let mut buffer = Vec::new();
-                    'events: while let Some(Ok(chunk)) = stream.next().await {
-                        buffer.extend_from_slice(&chunk);
-                        if buffer.len() > 4 * 1024 * 1024 {
-                            break;
+            if let Ok(response) = response
+                && response.status().is_success()
+            {
+                let mut stream = response.bytes_stream();
+                let mut buffer = Vec::new();
+                'events: while let Some(Ok(chunk)) = stream.next().await {
+                    buffer.extend_from_slice(&chunk);
+                    if buffer.len() > 4 * 1024 * 1024 {
+                        break;
+                    }
+                    while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+                        let line: Vec<_> = buffer.drain(..=end).collect();
+                        let Some(data) = line.strip_prefix(b"data:") else {
+                            continue;
+                        };
+                        let Ok(event) = serde_json::from_slice::<ConversationEvent>(data) else {
+                            continue;
+                        };
+                        if let Some(update) = acp::session_update(&p.session_id, &event) {
+                            self.send(update).await;
                         }
-                        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-                            let line: Vec<_> = buffer.drain(..=end).collect();
-                            let Some(data) = line.strip_prefix(b"data:") else {
-                                continue;
-                            };
-                            let Ok(event) = serde_json::from_slice::<ConversationEvent>(data)
-                            else {
-                                continue;
-                            };
-                            if let Some(update) = acp::session_update(&p.session_id, &event) {
-                                self.send(update).await;
-                            }
-                            match &event.kind {
-                                vectora_engine::harness::ConversationEventKind::MessageDelta { text } => answer.push_str(text),
-                                vectora_engine::harness::ConversationEventKind::ApprovalRequested { approval_id } => {
-                                    let permission_id = self.id();
-                                    let (tx, rx) = oneshot::channel();
-                                    self.permissions.lock().await.insert(permission_id.clone(), (p.session_id.clone(), tx));
-                                    self.send(json!({"jsonrpc":"2.0","id":permission_id,"method":"session/request_permission",
+                        match &event.kind {
+                            vectora_engine::harness::ConversationEventKind::MessageDelta {
+                                text,
+                            } => answer.push_str(text),
+                            vectora_engine::harness::ConversationEventKind::ApprovalRequested {
+                                approval_id,
+                            } => {
+                                let permission_id = self.id();
+                                let (tx, rx) = oneshot::channel();
+                                self.permissions
+                                    .lock()
+                                    .await
+                                    .insert(permission_id.clone(), (p.session_id.clone(), tx));
+                                self.send(json!({"jsonrpc":"2.0","id":permission_id,"method":"session/request_permission",
                                         "params":acp::permission_request(&p.session_id, approval_id, "Tool execution")})).await;
-                                    let approved = tokio::time::timeout(std::time::Duration::from_secs(120), rx).await
-                                        .ok().and_then(Result::ok).unwrap_or(false);
-                                    self.permissions.lock().await.remove(&permission_id);
-                                    // The host issues a short-lived grant only after an explicit client approval.
-                                    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-                                    let grant = approved.then(|| json!({"contract_version":1,"binding_digest":approval_id,
+                                let approved =
+                                    tokio::time::timeout(std::time::Duration::from_secs(120), rx)
+                                        .await
+                                        .ok()
+                                        .and_then(Result::ok)
+                                        .unwrap_or(false);
+                                self.permissions.lock().await.remove(&permission_id);
+                                // The host issues a short-lived grant only after an explicit client approval.
+                                let now = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_millis() as u64;
+                                let grant = approved.then(|| json!({"contract_version":1,"binding_digest":approval_id,
                                         "approved_by":"acp-client","issued_at_ms":now,"expires_at_ms":now.saturating_add(60000)}));
-                                    if !self.post(&format!("/v1/runs/{run}/approvals/{approval_id}"),
+                                if !self.post(&format!("/v1/runs/{run}/approvals/{approval_id}"),
                                         json!({"approval_id":approval_id,"approved":approved,"grant":grant}), None).await { break 'events; }
-                                }
-                                vectora_engine::harness::ConversationEventKind::Terminal { status } => {
-                                    reason = acp::stop_reason(status); break 'events;
-                                }
-                                _ => {}
                             }
+                            vectora_engine::harness::ConversationEventKind::Terminal { status } => {
+                                reason = acp::stop_reason(status);
+                                break 'events;
+                            }
+                            _ => {}
                         }
                     }
                 }
