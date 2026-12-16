@@ -1356,10 +1356,16 @@ mod tests {
                         Err(error) => panic!("test server accept failed: {error}"),
                     }
                 };
+                // Accepted sockets can inherit nonblocking mode on macOS.
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
                 let mut received = Vec::new();
                 let mut chunk = [0; 4096];
                 let (body_start, content_length) = loop {
                     let count = socket.read(&mut chunk).unwrap();
+                    assert!(count > 0, "test client closed before sending the request");
                     received.extend_from_slice(&chunk[..count]);
                     if let Some(index) =
                         received.windows(4).position(|window| window == b"\r\n\r\n")
