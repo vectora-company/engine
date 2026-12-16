@@ -352,6 +352,10 @@ def _lint(target, source, env):
         cwd=os.path.join(ROOT, "bindings", "typescript"),
     )
     _pnpm("typecheck", cwd=os.path.join(ROOT, "bindings", "typescript"))
+    go_dir = os.path.join(ROOT, "bindings", "go")
+    _run("go", "vet", "./...", cwd=go_dir)
+    if subprocess.check_output(["gofmt", "-l", "."], cwd=go_dir, text=True).strip():
+        raise SystemExit("Go files need gofmt")
 
 
 def _tests(target, source, env):
@@ -359,6 +363,7 @@ def _tests(target, source, env):
     _run("uv", "run", "pytest")
     _pnpm("build", cwd=os.path.join(ROOT, "bindings", "typescript"))
     _pnpm("test", cwd=os.path.join(ROOT, "bindings", "typescript"))
+    _run("go", "test", "./...", cwd=os.path.join(ROOT, "bindings", "go"))
 
 
 def _update(target, source, env):

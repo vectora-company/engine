@@ -146,3 +146,17 @@ repos:
         language: system
         pass_filenames: false
         files: \.rs$|Cargo\.toml$|Cargo\.lock$
+
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: Go formatting
+        entry: gofmt -w
+        language: system
+        types: [go]
+      - id: go-vet
+        name: Go vet
+        entry: go -C bindings/go vet ./...
+        language: system
+        files: ^bindings/go/.*\.go$
+        pass_filenames: false
