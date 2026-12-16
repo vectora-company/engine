@@ -7,3 +7,59 @@ O cliente limita respostas a 25 MiB, rejeita redirecionamentos e verifica SHA-25
 O token da conta é passado em `X-Vectora-Token`. O host deve proteger e renovar essa credencial. A abertura de relay retorna uma credencial sensível e a verificação de concessão deve ser repetida pelo host durante o uso.
 
 O cliente não altera os fluxos locais de OAuth, skills, MCP ou armazenamento. O endpoint de resultado OAuth do Services exige um segredo exclusivo do servidor e não pode ser chamado diretamente pelo desktop. A integração de entrega segura de resultados e os endpoints de backup e sincronização dependem de contratos adicionais no Services.
+
+## Conta, catálogo e instalação
+
+O cliente consulta organizações e provedores OAuth. `start_oauth` gera um
+state aleatório e devolve a URL de autorização. O host deve associar o state à
+conta e ao dispositivo antes de abrir a URL. A recuperação de resultados exige
+um broker confidencial autorizado pelo Services. O segredo desse broker não
+deve ser distribuído com a Engine.
+
+`LibraryStore` guarda artefatos por escopo, valida tamanho e SHA-256 e publica
+o diretório somente após a gravação dos arquivos. Os arquivos são mantidos como
+artefatos opacos. O host decide quando importar uma skill, configurar um MCP ou
+reindexar um bucket. Nenhum comando de instalação é executado pelo cache.
+
+A CLI usa as variáveis `ENGINE_SERVICES_URL`, `ENGINE_SERVICES_TOKEN_FILE`,
+`ENGINE_SERVICES_SCOPE`, `ENGINE_SERVICES_ACCOUNT_ID` e
+`ENGINE_SERVICES_LIBRARY_DIR`.
+
+```sh
+engine-cli services account
+engine-cli services organizations
+engine-cli services list skills
+engine-cli services install skills <slug> <version>
+engine-cli services installed
+```
+
+O servidor aceita configuração opcional:
+
+```toml
+[services]
+base_url = "https://services.example"
+token_file = "/private/vectora-token"
+account_id = "account-id"
+library_directory = "/private/engine-library"
+timeout_secs = 30
+```
+
+As rotas protegidas são `/v1/services/account`,
+`/v1/services/organizations`, `/v1/services/library/{kind}`,
+`/v1/services/library/{kind}/install` e `/v1/services/installed`.
+A instalação exige que a conta do token corresponda à conta configurada.
+A consulta local funciona sem conexão com o Services.
+
+## Gateway e backups
+
+Configure um cliente separado com a origem HTTPS do gateway para registro,
+autorização e saúde. O registro retorna um segredo de conexão de uso sensível.
+`connect_gateway` valida a origem WebSocket. O host recebe as mensagens e
+autoriza cada destino antes de responder. O cliente não encaminha requisições
+automaticamente para a rede local.
+
+`EncryptedBackup` usa AES-256-GCM com chave de recuperação fornecida pelo host
+e vincula o conteúdo ao escopo. A inclusão de credenciais exige consentimento
+explícito na exportação e na importação. A guarda da chave, a resolução de
+conflitos e o transporte remoto dependem do host. Os contratos atuais do
+Services não oferecem armazenamento remoto de backups.

@@ -13,6 +13,7 @@ use rustyline::{Config as ReadlineConfig, DefaultEditor, error::ReadlineError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod runtime;
+mod services;
 mod session;
 mod workspace;
 use vectora_engine::chat::{
@@ -498,7 +499,8 @@ async fn decide(
 
 fn usage() {
     eprintln!(
-        "engine-cli [setup|init|show|validate|set|chat|run|session|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
+        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  services <command>          access optional Vectora Services
+  candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
     );
 }
 
@@ -925,6 +927,9 @@ async fn main() {
     let result = async {
         let args: Vec<String> = env::args().skip(1).collect();
         let command = args.first().map(String::as_str).unwrap_or("chat");
+        if command == "services" {
+            return services::run(&args[1..]).await;
+        }
         if command == "candle" {
             #[cfg(feature = "candle")]
             return runtime::candle(&args[1..]).await;

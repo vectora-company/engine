@@ -52,6 +52,10 @@ use vectora_engine::{
     },
 };
 
+#[path = "service_services.rs"]
+mod services;
+pub use services::ServicesConfig;
+
 const CONFIG_VERSION: u16 = 1;
 const SERVICE_SCOPE: &str = "vectora-engine-server";
 const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -75,6 +79,8 @@ pub struct ServerConfig {
     pub sqlite_path: PathBuf,
     #[serde(default)]
     pub service_token: Option<String>,
+    #[serde(default)]
+    pub services: Option<ServicesConfig>,
     pub providers: BTreeMap<String, ProviderConfig>,
     #[serde(default = "default_body_limit")]
     pub max_body_bytes: usize,
@@ -625,6 +631,7 @@ fn build_router_inner(
             post(apply_delegation),
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
+        .merge(services::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Ok(Router::new()
         .route("/health/live", get(|| async { StatusCode::NO_CONTENT }))
@@ -2856,6 +2863,7 @@ mod tests {
                 std::process::id()
             )),
             service_token: Some("test-service-token".into()),
+            services: None,
             providers: BTreeMap::from([(
                 "local".into(),
                 ProviderConfig {

@@ -5,4 +5,4 @@
 
 mod service;
 
-pub use service::{ServerConfig, ServerError, build_router, recover_startup};
+pub use service::{ServerConfig, ServerError, ServicesConfig, build_router, recover_startup};
