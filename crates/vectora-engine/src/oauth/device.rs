@@ -88,8 +88,7 @@ impl<S: TokenStore> OAuthManager<S> {
             || data.expires_in == 0
             || data.expires_in > 86400
             || !endpoint_valid(&verification_uri)
-            || data
-                .verification_uri_complete
+            || verification_uri_complete
                 .as_ref()
                 .is_some_and(|url| !endpoint_valid(url))
             || data.interval.is_some_and(|n| n == 0 || n > 3600)
