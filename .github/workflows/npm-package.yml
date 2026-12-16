@@ -1,0 +1,96 @@
+name: npm package verification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - bindings/typescript/**
+      - crates/vectora-engine/**
+      - Cargo.lock
+      - .github/workflows/npm-package.yml
+      - utils/assemble_npm_package.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64-gnu
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64-gnu
+          - os: windows-2025
+            platform: win32-x64-msvc
+          - os: macos-15-intel
+            platform: darwin-x64
+          - os: macos-15
+            platform: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Protocol Buffers compiler
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
+        with:
+          version: "36.2"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm --dir bindings/typescript install --frozen-lockfile
+      - run: pnpm --dir bindings/typescript build
+      - run: pnpm --dir bindings/typescript test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            bindings/typescript/dist/
+            bindings/typescript/native/*.node
+            bindings/typescript/native/index.js
+            bindings/typescript/native/index.d.ts
+
+  package:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: npm-*
+          path: artifacts
+      - name: Assemble native package
+        run: node utils/assemble_npm_package.mjs artifacts bindings/typescript
+      - name: Verify tarball and installation
+        working-directory: bindings/typescript
+        shell: bash
+        run: |
+          npm pack --json > pack.json
+          archive="$(node -p "JSON.parse(require('fs').readFileSync('pack.json', 'utf8'))[0].filename")"
+          npm publish --dry-run --ignore-scripts --access public
+          temp="$(mktemp -d)"
+          npm install --prefix "$temp" --ignore-scripts --no-audit --no-fund "$PWD/$archive"
+          cd "$temp"
+          node --input-type=module -e 'const engine = await import("@vectora/engine"); if (engine.chatContractVersion() !== 1) process.exit(1)'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-npm-package
+          path: bindings/typescript/*.tgz
+          if-no-files-found: error
