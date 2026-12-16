@@ -12,6 +12,7 @@ pub mod messaging;
 pub mod postgres;
 pub mod resilient_ledger;
 pub mod sqlite;
+pub mod sqlite_delegation;
 pub mod sqlite_loop;
 pub mod sqlite_policy;
 pub mod sqlite_run;
