@@ -197,6 +197,9 @@ pub struct ModelToolLoopState {
     pub cancellation_requested: bool,
     pub model_turns: u32,
     pub tool_calls: u32,
+    /// Call IDs are unique for the lifetime of a run, including completed rounds.
+    #[serde(default)]
+    pub seen_call_ids: std::collections::BTreeSet<String>,
     pub pending_completion: Option<ChatCompletion>,
     pub pending_results: Vec<PendingToolResult>,
 }
@@ -230,6 +233,7 @@ impl ModelToolLoopState {
             cancellation_requested: false,
             model_turns: 0,
             tool_calls: 0,
+            seen_call_ids: Default::default(),
             pending_completion: None,
             pending_results: Vec::new(),
         })
@@ -312,6 +316,8 @@ pub enum ModelToolLoopError {
     DispatchIdentityMismatch,
     #[error("tool dispatch does not exactly match the model tool calls")]
     DispatchMismatch,
+    #[error("tool call ID was already used in this run")]
+    ReusedCallId,
     #[error("tool result contract version {received} is unsupported")]
     UnsupportedToolResultContractVersion { received: u16 },
     #[error("tool result identity does not match the active run and turn")]
@@ -442,6 +448,11 @@ pub fn accept_model_turn(
                 tool_calls: next.tool_calls,
             },
         ));
+    }
+    for call in &assistant_completion.tool_calls {
+        if !next.seen_call_ids.insert(call.id.clone()) {
+            return Err(ModelToolLoopError::ReusedCallId);
+        }
     }
     next.tool_calls = total_calls;
 
@@ -864,6 +875,8 @@ fn validate_state(state: &ModelToolLoopState) -> Result<(), ModelToolLoopError> 
     }
     if state.model_turns > state.settings.max_model_turns
         || state.tool_calls > state.settings.max_tool_calls
+        || state.seen_call_ids.len() != state.tool_calls as usize
+        || state.seen_call_ids.iter().any(|id| id.trim().is_empty())
     {
         return Err(ModelToolLoopError::InvalidState);
     }
@@ -1248,6 +1261,28 @@ mod tests {
                 model_turns: 1,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn completed_tool_call_cannot_be_replayed_in_a_later_round() {
+        let calls = vec![call("once", "write")];
+        let (state, _) = accept_model_turn(
+            &state(5, 10),
+            completion(calls.clone()),
+            dispatch(&calls, "run-1", "turn-1"),
+        )
+        .unwrap();
+        let (state, _) = submit_tool_result(&state, result("once", "write")).unwrap();
+        let restored: ModelToolLoopState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(matches!(
+            accept_model_turn(
+                &restored,
+                completion(calls.clone()),
+                dispatch(&calls, "run-1", "turn-1")
+            ),
+            Err(ModelToolLoopError::ReusedCallId)
         ));
     }
 
