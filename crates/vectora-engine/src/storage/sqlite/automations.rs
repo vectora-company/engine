@@ -55,6 +55,23 @@ fn aggregate(id: &str) -> String {
     format!("automation:{id}")
 }
 
+/// Outcome accepted by the durable job state machine.
+pub enum AutomationFinish {
+    Completed(Value),
+    Failed(Value),
+    RetrySafe { result: Value, retry_at_ms: u64 },
+}
+
+/// A host-issued claim for one scheduled job revision.
+pub struct AutomationClaim<'a> {
+    pub scope: &'a str,
+    pub id: &'a str,
+    pub expected: u64,
+    pub claim: &'a str,
+    pub now_ms: u64,
+    pub lease_ms: u64,
+}
+
 impl SqliteLedger {
     pub fn automation(&self, scope: &str, id: &str) -> Result<Option<JobRevision>, LedgerError> {
         if !valid(id) {
@@ -203,9 +220,7 @@ impl SqliteLedger {
         id: &str,
         expected: u64,
         claim: &str,
-        result: Value,
-        success: bool,
-        retry_at_ms: Option<u64>,
+        outcome: AutomationFinish,
     ) -> Result<JobRevision, LedgerError> {
         if !valid(claim) {
             return Err(LedgerError::InvalidInput);
@@ -222,13 +237,23 @@ impl SqliteLedger {
         {
             return Err(LedgerError::VersionConflict);
         }
-        state.job.status = if success {
-            JobStatus::Completed
-        } else if retry_at_ms.is_some() && state.job.attempts < state.job.max_attempts {
-            state.job.due_ms = retry_at_ms.unwrap();
-            JobStatus::Scheduled
-        } else {
-            JobStatus::Failed
+        let result = match outcome {
+            AutomationFinish::Completed(result) => {
+                state.job.status = JobStatus::Completed;
+                result
+            }
+            AutomationFinish::RetrySafe {
+                result,
+                retry_at_ms,
+            } if state.job.attempts < state.job.max_attempts => {
+                state.job.due_ms = retry_at_ms;
+                state.job.status = JobStatus::Scheduled;
+                result
+            }
+            AutomationFinish::RetrySafe { result, .. } | AutomationFinish::Failed(result) => {
+                state.job.status = JobStatus::Failed;
+                result
+            }
         };
         state.job.result = Some(result);
         state.job.claim = None;
@@ -289,14 +314,17 @@ pub enum ActionOutcome {
 /// reconciliation. Completed actions must be deduplicated by the host on retry.
 pub async fn execute_automation<E: AutomationExecutor>(
     ledger: &tokio::sync::Mutex<SqliteLedger>,
-    scope: &str,
-    id: &str,
-    expected: u64,
-    claim: &str,
-    now_ms: u64,
-    lease_ms: u64,
+    claim_request: AutomationClaim<'_>,
     executor: &E,
 ) -> Result<JobRevision, LedgerError> {
+    let AutomationClaim {
+        scope,
+        id,
+        expected,
+        claim,
+        now_ms,
+        lease_ms,
+    } = claim_request;
     let mut state = ledger
         .lock()
         .await
@@ -320,9 +348,7 @@ pub async fn execute_automation<E: AutomationExecutor>(
                 id,
                 state.version,
                 claim,
-                serde_json::json!({"code":"hook_denied"}),
-                false,
-                None,
+                AutomationFinish::Failed(serde_json::json!({"code":"hook_denied"})),
             );
         }
         match executor.execute(id, claim, index, action).await {
@@ -339,9 +365,10 @@ pub async fn execute_automation<E: AutomationExecutor>(
                     id,
                     state.version,
                     claim,
-                    result,
-                    false,
-                    Some(retry_at_ms),
+                    AutomationFinish::RetrySafe {
+                        result,
+                        retry_at_ms,
+                    },
                 );
             }
             ActionOutcome::Failed(result) => {
@@ -350,9 +377,7 @@ pub async fn execute_automation<E: AutomationExecutor>(
                     id,
                     state.version,
                     claim,
-                    result,
-                    false,
-                    None,
+                    AutomationFinish::Failed(result),
                 );
             }
             ActionOutcome::Uncertain => {
@@ -368,9 +393,7 @@ pub async fn execute_automation<E: AutomationExecutor>(
         id,
         state.version,
         claim,
-        Value::Array(results),
-        true,
-        None,
+        AutomationFinish::Completed(Value::Array(results)),
     )?;
     Ok(state)
 }
