@@ -359,6 +359,7 @@ pub(crate) async fn candle(args: &[String]) -> Result<(), Box<dyn Error>> {
         tokenizer: PathBuf::from(tokenizer),
         context_tokens: 2048,
         max_output_tokens: 128,
+        chat_template: Default::default(),
     })?;
     let request = ChatRequest::new(model, vec![Message::text(MessageRole::User, prompt)]);
     let mut stream = client.stream(request)?;
