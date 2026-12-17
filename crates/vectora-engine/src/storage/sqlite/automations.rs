@@ -84,6 +84,53 @@ pub struct AutomationClaim<'a> {
 }
 
 impl SqliteLedger {
+    /// Find due jobs and expired claims within one consumer scope. Expired
+    /// claims are included so the dispatcher can mark them for recovery.
+    pub fn due_automations(
+        &self,
+        scope: &str,
+        now_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<JobRevision>, LedgerError> {
+        if scope.trim().is_empty() || !(1..=1000).contains(&limit) {
+            return Err(LedgerError::InvalidInput);
+        }
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT aggregate_id FROM ve_ledger_events WHERE scope=?1 AND event_type='automation_job.v1' AND aggregate_id LIKE 'automation:%'",
+        )?;
+        let ids = query.query_map([scope], |row| row.get::<_, String>(0))?;
+        let mut due = Vec::new();
+        for id in ids {
+            let aggregate = id?;
+            let Some(id) = aggregate.strip_prefix("automation:") else {
+                continue;
+            };
+            let Some(state) = self.automation(scope, id)? else {
+                continue;
+            };
+            let eligible = match state.job.status {
+                JobStatus::Scheduled => {
+                    let mut ready =
+                        state.job.due_ms <= now_ms && state.job.attempts < state.job.max_attempts;
+                    for dep in &state.job.dependencies {
+                        ready &= self
+                            .automation(scope, dep)?
+                            .is_some_and(|s| s.job.status == JobStatus::Completed);
+                    }
+                    ready
+                }
+                JobStatus::Running => state.job.lease_until_ms.is_some_and(|t| t <= now_ms),
+                _ => false,
+            };
+            if eligible {
+                due.push(state);
+            }
+        }
+        due.sort_by(|a, b| (a.job.due_ms, &a.job.id).cmp(&(b.job.due_ms, &b.job.id)));
+        due.truncate(limit);
+        Ok(due)
+    }
+
     pub fn automation(&self, scope: &str, id: &str) -> Result<Option<JobRevision>, LedgerError> {
         if !valid(id) {
             return Err(LedgerError::InvalidInput);
@@ -445,6 +492,58 @@ pub enum ActionOutcome {
     Uncertain,
 }
 
+/// One dispatch result. Conflicts are expected when another worker claims a job.
+#[derive(Debug)]
+pub struct DispatchResult {
+    pub id: String,
+    pub result: Result<JobRevision, LedgerError>,
+}
+
+/// Dispatch one bounded batch. The host controls polling and supplies the clock,
+/// executor policy and lease duration. Jobs are claimed before any effects run.
+pub async fn dispatch_due_automations<E: AutomationExecutor>(
+    ledger: &tokio::sync::Mutex<SqliteLedger>,
+    scope: &str,
+    now_ms: u64,
+    lease_ms: u64,
+    limit: usize,
+    concurrency: usize,
+    executor: &E,
+) -> Result<Vec<DispatchResult>, LedgerError> {
+    use futures_util::{StreamExt, stream};
+    if lease_ms == 0 || !(1..=32).contains(&concurrency) {
+        return Err(LedgerError::InvalidInput);
+    }
+    let jobs = ledger.lock().await.due_automations(scope, now_ms, limit)?;
+    let mut claims = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| LedgerError::Storage)?;
+        claims.push((job, blake3::hash(&bytes).to_hex().to_string()));
+    }
+    let results = stream::iter(claims.into_iter().map(|(job, claim)| async move {
+        let id = job.job.id;
+        let result = execute_automation(
+            ledger,
+            AutomationClaim {
+                scope,
+                id: &id,
+                expected: job.version,
+                claim: &claim,
+                now_ms,
+                lease_ms,
+            },
+            executor,
+        )
+        .await;
+        DispatchResult { id, result }
+    }))
+    .buffer_unordered(concurrency)
+    .collect()
+    .await;
+    Ok(results)
+}
+
 /// Run a claimed recipe. A crash or uncertain effect leaves the job requiring
 /// reconciliation. Completed actions must be deduplicated by the host on retry.
 pub async fn execute_automation<E: AutomationExecutor>(
@@ -593,6 +692,25 @@ mod tests {
             result: None,
             checkpoints: BTreeMap::new(),
         }
+    }
+    #[test]
+    fn discovery_respects_scope_time_dependencies_and_expired_claims() {
+        let mut ledger = SqliteLedger::open(":memory:").unwrap();
+        let first = ledger.schedule_automation("a", job("first")).unwrap();
+        let mut dependent = job("dependent");
+        dependent.dependencies.insert("first".into());
+        ledger.schedule_automation("a", dependent).unwrap();
+        ledger.schedule_automation("b", job("other")).unwrap();
+        assert!(ledger.due_automations("a", 9, 10).unwrap().is_empty());
+        let due = ledger.due_automations("a", 10, 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].job.id, "first");
+        ledger
+            .claim_automation("a", "first", first.version, "worker", 10, 10)
+            .unwrap();
+        assert!(ledger.due_automations("a", 19, 10).unwrap().is_empty());
+        assert_eq!(ledger.due_automations("a", 20, 10).unwrap().len(), 1);
+        assert!(ledger.due_automations("a", 20, 0).is_err());
     }
     #[test]
     fn uncertain_actions_require_explicit_reconciliation() {
