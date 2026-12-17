@@ -128,3 +128,10 @@ Buckets podem ser preparados com `SqliteSyncStore::stage_bucket` a partir de
 um escopo completo do LanceDB ou Qdrant. A ativação por `activate_bucket`
 exige modelo, dimensões e consentimento. Ela retorna um novo escopo vetorial
 para o host publicar após o sucesso.
+
+Credenciais exigem consentimento e uma chave de recuperação de 32 bytes
+fornecida pelo host. `backup_credential` cifra antes do envio e
+`restore_credential` valida conta, organização, provedor e cliente. A restauração
+em outro dispositivo recusa substituir credenciais existentes. A guarda e
+recuperação da chave pertencem ao host. Credenciais pessoais usam o escopo
+remoto da conta.
