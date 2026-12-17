@@ -8,7 +8,10 @@ use std::{
 
 use vectora_engine::{
     chat::Message,
-    storage::sqlite::{EventDraft, SqliteLedger},
+    storage::sqlite::{
+        EventDraft, SqliteLedger,
+        sessions::{SessionEntry, SessionInfo},
+    },
 };
 
 const SCOPE: &str = "engine-cli";
@@ -57,7 +60,7 @@ impl Session {
         if resume.is_some() && !path.is_file() {
             return Err("session not found".into());
         }
-        let ledger = SqliteLedger::open_persistent(&path)?;
+        let mut ledger = SqliteLedger::open_persistent(&path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -66,14 +69,65 @@ impl Session {
         let mut messages = Vec::new();
         let mut version = 0;
         loop {
-            let events = ledger.read(SCOPE, &id, version, 1000)?;
+            let events = ledger.session_history(SCOPE, &id, version, 1000)?;
+            if events.is_empty() {
+                break;
+            }
+            for event in events {
+                if let SessionEntry::Messages {
+                    messages: batch, ..
+                } = event.entry
+                {
+                    messages.extend(batch);
+                }
+                version = event.sequence;
+            }
+        }
+        if version == 0 {
+            let title = messages
+                .iter()
+                .find_map(|m| match (&m.role, &m.content) {
+                    (
+                        vectora_engine::chat::MessageRole::User,
+                        vectora_engine::chat::MessageContent::Text(text),
+                    ) => Some(text.chars().take(60).collect()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "Sem título".into());
+            if version == 0 {
+                version = ledger
+                    .create_session(SessionInfo {
+                        scope: SCOPE.into(),
+                        session_id: id.clone(),
+                        title,
+                    })?
+                    .sequence;
+            }
+        }
+        // Each legacy batch has a stable key, so an interrupted import resumes safely.
+        let mut legacy_version = 0;
+        loop {
+            let events = ledger.read(SCOPE, &id, legacy_version, 1000)?;
             if events.is_empty() {
                 break;
             }
             for event in events {
                 let batch: Vec<Message> = serde_json::from_value(event.payload)?;
-                messages.extend(batch);
-                version = event.sequence;
+                let record = ledger.append_session(
+                    SCOPE,
+                    &id,
+                    event.sequence,
+                    &format!("legacy-import-{}", event.sequence),
+                    SessionEntry::Messages {
+                        run_id: None,
+                        messages: batch.clone(),
+                    },
+                )?;
+                if record.sequence > version {
+                    messages.extend(batch);
+                    version = record.sequence;
+                }
+                legacy_version = event.sequence;
             }
         }
         Ok(Self {
@@ -93,16 +147,17 @@ impl Session {
     }
 
     pub(crate) fn append(&mut self, messages: &[Message]) -> Result<(), Box<dyn Error>> {
-        let key = format!("{}:{}", self.id, self.version + 1);
-        let event = self.ledger.append(EventDraft {
-            scope: SCOPE.into(),
-            aggregate: self.id.clone(),
-            event_id: key.clone(),
-            idempotency_key: key,
-            event_type: "session.turn".into(),
-            payload: serde_json::to_value(messages)?,
-            expected_version: self.version,
-        })?;
+        let key = format!("turn-{}", self.version + 1);
+        let event = self.ledger.append_session(
+            SCOPE,
+            &self.id,
+            self.version,
+            &key,
+            SessionEntry::Messages {
+                run_id: None,
+                messages: messages.to_vec(),
+            },
+        )?;
         self.version = event.sequence;
         self.messages.extend_from_slice(messages);
         Ok(())
@@ -152,11 +207,26 @@ pub(crate) fn list(config: &Path) -> Result<Vec<(String, String)>, Box<dyn Error
             continue;
         };
         let ledger = SqliteLedger::open_persistent(&path)?;
-        let events = ledger.read(SCOPE, id, 0, 1)?;
-        let Some(event) = events.first() else {
-            continue;
+        let records = ledger.session_history(SCOPE, id, 0, 1000)?;
+        let messages: Vec<Message> = if records.is_empty() {
+            let events = ledger.read(SCOPE, id, 0, 1)?;
+            let Some(event) = events.first() else {
+                continue;
+            };
+            serde_json::from_value(event.payload.clone())?
+        } else {
+            records
+                .into_iter()
+                .filter_map(|record| match record.entry {
+                    SessionEntry::Messages { messages, .. } => Some(messages),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
         };
-        let messages: Vec<Message> = serde_json::from_value(event.payload.clone())?;
+        if messages.is_empty() {
+            continue;
+        }
         let title = messages
             .iter()
             .find_map(|m| {

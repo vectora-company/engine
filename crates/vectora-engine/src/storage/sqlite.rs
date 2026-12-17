@@ -9,6 +9,7 @@ use thiserror::Error;
 
 mod backup;
 mod conversation;
+pub mod sessions;
 pub use backup::{BackupReport, verify_backup};
 pub use conversation::{
     CONVERSATION_STORE_CONTRACT_VERSION, ConversationCursor, ConversationEventDraft,

@@ -707,6 +707,11 @@ fn build_router_inner(
         mock_provider,
     };
     let protected = Router::new()
+        .route("/v1/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/v1/sessions/{session_id}/entries",
+            get(session_entries).post(append_session),
+        )
         .route("/v1/skills", get(list_skills).post(install_skills))
         .route("/v1/skills/{name}", axum::routing::delete(remove_skill))
         .route(
@@ -747,6 +752,99 @@ fn build_router_inner(
         .layer(middleware::from_fn(normalize_http_errors))
         .layer(RequestBodyLimitLayer::new(state.config.max_body_bytes))
         .with_state(state))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateSessionInput {
+    session_id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppendSessionInput {
+    expected_version: u64,
+    idempotency_key: String,
+    entry: vectora_engine::storage::sqlite::sessions::SessionEntry,
+}
+
+fn session_error(error: LedgerError) -> ApiError {
+    match error {
+        LedgerError::VersionConflict | LedgerError::IdempotencyConflict => ApiError::conflict(),
+        LedgerError::InvalidInput => ApiError::bad_request(),
+        _ => ApiError::unavailable(),
+    }
+}
+
+async fn list_sessions(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<vectora_engine::storage::sqlite::sessions::SessionInfo>>, ApiError> {
+    state
+        .database
+        .lock()
+        .await
+        .list_sessions(&state.scope)
+        .map(Json)
+        .map_err(session_error)
+}
+
+async fn create_session(
+    State(state): State<AppState>,
+    Json(input): Json<CreateSessionInput>,
+) -> Result<Json<vectora_engine::storage::sqlite::sessions::SessionRecord>, ApiError> {
+    use vectora_engine::storage::sqlite::sessions::SessionInfo;
+    state
+        .database
+        .lock()
+        .await
+        .create_session(SessionInfo {
+            scope: state.scope.clone(),
+            session_id: input.session_id,
+            title: input.title,
+        })
+        .map(Json)
+        .map_err(session_error)
+}
+
+async fn session_entries(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    axum::extract::Query(after): axum::extract::Query<BTreeMap<String, String>>,
+) -> Result<Json<Vec<vectora_engine::storage::sqlite::sessions::SessionRecord>>, ApiError> {
+    let cursor = after
+        .get("after")
+        .map(|v| v.parse::<u64>())
+        .transpose()
+        .map_err(|_| ApiError::bad_request())?
+        .unwrap_or(0);
+    state
+        .database
+        .lock()
+        .await
+        .session_history(&state.scope, &id, cursor, 1000)
+        .map(Json)
+        .map_err(session_error)
+}
+
+async fn append_session(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AppendSessionInput>,
+) -> Result<Json<vectora_engine::storage::sqlite::sessions::SessionRecord>, ApiError> {
+    state
+        .database
+        .lock()
+        .await
+        .append_session(
+            &state.scope,
+            &id,
+            input.expected_version,
+            &input.idempotency_key,
+            input.entry,
+        )
+        .map(Json)
+        .map_err(session_error)
 }
 
 async fn normalize_http_errors(request: Request<Body>, next: Next) -> Response {
@@ -3096,6 +3194,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn session_routes_reject_stale_versions_and_replay_idempotently() {
+        let app = build_router_with_completions(config("sessions"), vec![]).unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/sessions",
+                json!({"session_id":"s","title":"Session"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let input = json!({"expected_version":1,"idempotency_key":"m",
+            "entry":{"type":"messages","run_id":null,"messages":[{"role":"user","content":"hello"}]}});
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request(
+                    "POST",
+                    "/v1/sessions/s/entries",
+                    input.clone(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let mut conflicting = input;
+        conflicting["idempotency_key"] = json!("other");
+        let response = app
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/sessions/s/entries",
+                conflicting,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     fn test_completion(tool_call: Option<(&str, &str, &str)>) -> ChatCompletion {
