@@ -81,6 +81,9 @@ pub struct ServerConfig {
     pub service_token: Option<String>,
     #[serde(default)]
     pub services: Option<ServicesConfig>,
+    /// Optional private file containing the current bearer token. Replaced atomically for rotation.
+    #[serde(default)]
+    pub service_token_file: Option<PathBuf>,
     pub providers: BTreeMap<String, ProviderConfig>,
     /// Sources authenticated by the host and permitted to install skills.
     #[serde(default)]
@@ -250,9 +253,6 @@ impl ServerConfig {
         {
             return Err(ServerError::InvalidConfiguration);
         }
-        if (!self.bind.ip().is_loopback()) && !valid_token(self.service_token.as_deref()) {
-            return Err(ServerError::InvalidConfiguration);
-        }
         if self
             .service_token
             .as_deref()
@@ -260,7 +260,12 @@ impl ServerConfig {
         {
             return Err(ServerError::InvalidConfiguration);
         }
-        if !valid_token(self.service_token.as_deref()) {
+        if self.service_token_file.is_none() && !valid_token(self.service_token.as_deref()) {
+            return Err(ServerError::InvalidConfiguration);
+        }
+        if let Some(path) = &self.service_token_file
+            && read_service_token(path).is_none()
+        {
             return Err(ServerError::InvalidConfiguration);
         }
         for provider in self.providers.values() {
@@ -356,10 +361,31 @@ struct AppState {
     run_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     run_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
     run_permits: Arc<Mutex<HashMap<String, OwnedSemaphorePermit>>>,
+    metrics: Arc<ServerMetrics>,
     #[cfg(feature = "candle")]
     candle: Arc<HashMap<String, vectora_engine::chat::CandleClient>>,
     #[cfg(test)]
     mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
+}
+
+#[derive(Default)]
+struct ServerMetrics {
+    authentication_failures: AtomicU64,
+    provider_attempts: AtomicU64,
+    provider_failures: AtomicU64,
+    provider_elapsed_ms: AtomicU64,
+}
+
+fn read_service_token(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut data = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take((MAX_TOKEN_BYTES + 2) as u64)
+        .read_to_string(&mut data)
+        .ok()?;
+    let token = data.trim_end_matches(['\r', '\n']).to_owned();
+    valid_token(Some(&token)).then_some(token)
 }
 
 async fn skill_operation<T, F>(state: AppState, operation: F) -> Result<Json<T>, ApiError>
@@ -703,10 +729,12 @@ fn build_router_inner(
         run_locks: Arc::new(Mutex::new(HashMap::new())),
         run_tasks: Arc::new(Mutex::new(HashMap::new())),
         run_permits: Arc::new(Mutex::new(HashMap::new())),
+        metrics: Arc::new(ServerMetrics::default()),
         #[cfg(test)]
         mock_provider,
     };
     let protected = Router::new()
+        .route("/v1/operations/status", get(operational_status))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route(
             "/v1/sessions/{session_id}/entries",
@@ -982,7 +1010,19 @@ async fn authenticate(
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let Some(token) = state.config.service_token.as_deref() else {
+    let token = if let Some(path) = state.config.service_token_file.clone() {
+        tokio::task::spawn_blocking(move || read_service_token(&path))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        state.config.service_token.clone()
+    };
+    let Some(token) = token else {
+        state
+            .metrics
+            .authentication_failures
+            .fetch_add(1, Ordering::Relaxed);
         return (StatusCode::UNAUTHORIZED, Json(json!({"code":"unauthorized","message":"authentication required","request_id":request_id()}))).into_response();
     };
     let authorization = request
@@ -993,9 +1033,25 @@ async fn authenticate(
         .and_then(|value| value.strip_prefix("Bearer "))
         .is_some_and(|provided| constant_time_equal(provided.as_bytes(), token.as_bytes()));
     if !valid {
+        state
+            .metrics
+            .authentication_failures
+            .fetch_add(1, Ordering::Relaxed);
         return (StatusCode::UNAUTHORIZED, Json(json!({"code":"unauthorized","message":"authentication required","request_id":request_id()}))).into_response();
     }
     next.run(request).await
+}
+
+async fn operational_status(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "scope": state.scope,
+        "available_run_slots": state.gate.available_permits(),
+        "authentication_failures": state.metrics.authentication_failures.load(Ordering::Relaxed),
+        "provider_attempts": state.metrics.provider_attempts.load(Ordering::Relaxed),
+        "provider_failures": state.metrics.provider_failures.load(Ordering::Relaxed),
+        "provider_elapsed_ms": state.metrics.provider_elapsed_ms.load(Ordering::Relaxed)
+    }))
 }
 
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
@@ -1514,14 +1570,27 @@ async fn drive_model(
             &format!("provider-start:{}:{}", identity.run_id, now_ms()),
         )
         .map_err(map_run_error)?;
-    let completion = match tokio::time::timeout(
+    state
+        .metrics
+        .provider_attempts
+        .fetch_add(1, Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let response = tokio::time::timeout(
         Duration::from_secs(state.config.provider_timeout_secs),
         provider.complete(request),
     )
-    .await
-    {
+    .await;
+    state.metrics.provider_elapsed_ms.fetch_add(
+        started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+        Ordering::Relaxed,
+    );
+    let completion = match response {
         Ok(Ok(completion)) => completion,
         _ => {
+            state
+                .metrics
+                .provider_failures
+                .fetch_add(1, Ordering::Relaxed);
             let latest = state
                 .runs
                 .lock()
@@ -3112,6 +3181,7 @@ mod tests {
             )),
             service_token: Some("test-service-token".into()),
             services: None,
+            service_token_file: None,
             trusted_skill_sources: BTreeSet::new(),
             context_budgets: BTreeMap::new(),
             providers: BTreeMap::from([(
@@ -3234,6 +3304,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn service_token_file_rotates_without_restart() {
+        let mut config = config("rotation");
+        let token_file = config.sqlite_path.with_extension("token");
+        std::fs::write(&token_file, "test-service-token\n").unwrap();
+        config.service_token = None;
+        config.service_token_file = Some(token_file.clone());
+        let app = build_router_with_completions(config, vec![]).unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "GET",
+                "/v1/operations/status",
+                Value::Null,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        std::fs::write(&token_file, "new-token").unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "GET",
+                "/v1/operations/status",
+                Value::Null,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .oneshot(
+                Request::get("/v1/operations/status")
+                    .header(header::AUTHORIZATION, "Bearer new-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        std::fs::remove_file(token_file).unwrap();
     }
 
     fn test_completion(tool_call: Option<(&str, &str, &str)>) -> ChatCompletion {
