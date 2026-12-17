@@ -19,6 +19,7 @@ mod oauth_broker;
 mod reconciliation;
 mod resource_sync;
 mod sqlite_sync;
+mod sync_mcp;
 mod sync_skills;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
 pub use devices::ServiceDevice;
