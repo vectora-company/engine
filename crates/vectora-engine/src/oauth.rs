@@ -26,11 +26,88 @@ pub struct CredentialScope {
     pub integration: String,
 }
 
+/// Stable isolation dimensions for credentials shared across host devices.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialIdentity {
+    pub account: String,
+    pub organization: Option<String>,
+    pub device: String,
+    pub provider: String,
+    pub client: String,
+}
+
+impl CredentialIdentity {
+    pub fn scope(&self) -> Result<CredentialScope, OAuthError> {
+        if [&self.account, &self.device, &self.provider, &self.client]
+            .iter()
+            .any(|part| {
+                part.trim().is_empty() || part.len() > 256 || part.chars().any(char::is_control)
+            })
+            || self.organization.as_ref().is_some_and(|part| {
+                part.trim().is_empty() || part.len() > 256 || part.chars().any(char::is_control)
+            })
+        {
+            return Err(OAuthError::Store);
+        }
+        let encoded = serde_json::to_vec(self).map_err(|_| OAuthError::Store)?;
+        Ok(CredentialScope {
+            user: self.account.clone(),
+            integration: format!("identity:{}", blake3::hash(&encoded).to_hex()),
+        })
+    }
+}
+
 #[async_trait]
 pub trait TokenStore: Send + Sync {
+    /// Acquire an exclusive lease for this scope across all processes sharing the store.
+    /// Dropping the guard releases the lease. Implementations must keep the lease valid
+    /// until drop, including across awaits, and recover it after process termination.
+    async fn acquire(&self, scope: &CredentialScope) -> Result<Box<dyn TokenLease>, OAuthError>;
     async fn load(&self, scope: &CredentialScope) -> Result<Option<OAuthToken>, OAuthError>;
     async fn save(&self, scope: &CredentialScope, token: &OAuthToken) -> Result<(), OAuthError>;
     async fn delete(&self, scope: &CredentialScope) -> Result<(), OAuthError>;
+}
+
+/// A store-owned exclusive lease. All writers to the same scope must acquire it.
+pub trait TokenLease: Send {}
+
+/// Cross-process lease for stores on a local filesystem supporting OS file locks.
+/// The host must supply a private, trusted directory shared by all writers.
+/// Lock files must never be removed while writers may be active.
+pub async fn file_token_lease(
+    directory: &std::path::Path,
+    scope: &CredentialScope,
+) -> Result<Box<dyn TokenLease>, OAuthError> {
+    struct FileLease(#[allow(dead_code)] std::fs::File);
+    impl TokenLease for FileLease {}
+
+    let mut hash = blake3::Hasher::new();
+    for part in [&scope.user, &scope.integration] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    let path = directory.join(format!("{}.lock", hash.finalize().to_hex()));
+    let file = tokio::task::spawn_blocking(move || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    })
+    .await
+    .map_err(|_| OAuthError::Store)?
+    .map_err(|_| OAuthError::Store)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Box::new(FileLease(file))),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Err(OAuthError::Store),
+        }
+    }
 }
 
 /// Host-owned provider configuration. Endpoints are trusted administrative input.
@@ -58,6 +135,12 @@ pub enum OAuthError {
     NoRefresh,
     #[error("randomness unavailable")]
     Random,
+    #[error("device authorization was denied")]
+    Denied,
+    #[error("device authorization expired")]
+    Expired,
+    #[error("device authorization cancelled")]
+    Cancelled,
 }
 
 /// A consumed authorization transaction. The verifier must never be logged.
@@ -138,14 +221,13 @@ impl OAuthStates {
     }
 }
 
-/// Keep one manager per provider. Share it across requests to serialize refreshes.
+/// Keep one manager per provider. The store coordinates writers across managers and processes.
 /// Pending authorization states are process-local and disappear on restart.
 pub struct OAuthManager<S> {
     config: OAuthConfig,
     store: Arc<S>,
     http: reqwest::Client,
     pending: Mutex<OAuthStates>,
-    refresh: Mutex<()>,
 }
 
 fn now() -> u64 {
@@ -172,9 +254,15 @@ fn endpoint_valid(url: &Url) -> bool {
         && url.fragment().is_none()
 }
 
+// Native clients may receive authorization on loopback; hosted callbacks require TLS.
+fn redirect_valid(url: &Url) -> bool {
+    endpoint_valid(url) && url.query().is_none() && url.host_str().is_some()
+}
+
 impl<S: TokenStore> OAuthManager<S> {
     pub fn new(config: OAuthConfig, store: Arc<S>) -> Result<Self, OAuthError> {
-        if !endpoint_valid(&config.authorization_endpoint)
+        if !redirect_valid(&config.redirect_uri)
+            || !endpoint_valid(&config.authorization_endpoint)
             || !endpoint_valid(&config.token_endpoint)
             || config
                 .revocation_endpoint
@@ -194,7 +282,6 @@ impl<S: TokenStore> OAuthManager<S> {
             store,
             http,
             pending: Mutex::new(OAuthStates::new(600_000, 4096)),
-            refresh: Mutex::new(()),
         })
     }
 
@@ -230,6 +317,7 @@ impl<S: TokenStore> OAuthManager<S> {
             Some(&scope.user),
             now(),
         )?;
+        let _lease = self.store.acquire(scope).await?;
         let token = self
             .exchange(&[
                 ("grant_type", "authorization_code"),
@@ -238,7 +326,6 @@ impl<S: TokenStore> OAuthManager<S> {
                 ("code_verifier", &p.code_verifier),
             ])
             .await?;
-        let _guard = self.refresh.lock().await;
         self.store.save(scope, &token).await
     }
 
@@ -279,7 +366,7 @@ impl<S: TokenStore> OAuthManager<S> {
     }
 
     pub async fn credential(&self, scope: &CredentialScope) -> Result<OAuthToken, OAuthError> {
-        let _guard = self.refresh.lock().await;
+        let _lease = self.store.acquire(scope).await?;
         let old = self.store.load(scope).await?.ok_or(OAuthError::NoRefresh)?;
         if old
             .expires_at_ms
@@ -299,7 +386,7 @@ impl<S: TokenStore> OAuthManager<S> {
     }
 
     pub async fn revoke(&self, scope: &CredentialScope) -> Result<(), OAuthError> {
-        let _guard = self.refresh.lock().await;
+        let _lease = self.store.acquire(scope).await?;
         let token = self.store.load(scope).await?;
         if let (Some(token), Some(endpoint)) = (token, &self.config.revocation_endpoint) {
             let mut form = vec![
@@ -326,9 +413,27 @@ impl<S: TokenStore> OAuthManager<S> {
 mod tests {
     use super::*;
     #[derive(Default)]
-    struct Store(Mutex<HashMap<CredentialScope, OAuthToken>>);
+    struct Store(
+        Mutex<HashMap<CredentialScope, OAuthToken>>,
+        std::sync::Mutex<HashMap<CredentialScope, Arc<Mutex<()>>>>,
+    );
+    struct Lease(#[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>);
+    impl TokenLease for Lease {}
     #[async_trait]
     impl TokenStore for Store {
+        async fn acquire(
+            &self,
+            scope: &CredentialScope,
+        ) -> Result<Box<dyn TokenLease>, OAuthError> {
+            let lock = self
+                .1
+                .lock()
+                .map_err(|_| OAuthError::Store)?
+                .entry(scope.clone())
+                .or_default()
+                .clone();
+            Ok(Box::new(Lease(lock.lock_owned().await)))
+        }
         async fn load(&self, scope: &CredentialScope) -> Result<Option<OAuthToken>, OAuthError> {
             Ok(self.0.lock().await.get(scope).cloned())
         }
@@ -343,6 +448,79 @@ mod tests {
         async fn delete(&self, scope: &CredentialScope) -> Result<(), OAuthError> {
             self.0.lock().await.remove(scope);
             Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn leases_serialize_same_scope_without_blocking_other_scopes() {
+        let store = Store::default();
+        let scope = CredentialScope {
+            user: "a".into(),
+            integration: "one".into(),
+        };
+        let other = CredentialScope {
+            user: "b".into(),
+            integration: "one".into(),
+        };
+        let lease = store.acquire(&scope).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), store.acquire(&scope))
+                .await
+                .is_err()
+        );
+        let other_lease =
+            tokio::time::timeout(std::time::Duration::from_secs(1), store.acquire(&other))
+                .await
+                .unwrap()
+                .unwrap();
+        drop(other_lease);
+        drop(lease);
+        assert!(store.acquire(&scope).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn file_leases_exclude_independent_openers_and_release_on_drop() {
+        let directory = std::env::temp_dir().join(format!("engine-oauth-{}", random().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let scope = CredentialScope {
+            user: "a".into(),
+            integration: "one".into(),
+        };
+        let other = CredentialScope {
+            user: "a".into(),
+            integration: "two".into(),
+        };
+        let lease = file_token_lease(&directory, &scope).await.unwrap();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(80),
+                file_token_lease(&directory, &scope)
+            )
+            .await
+            .is_err()
+        );
+        drop(file_token_lease(&directory, &other).await.unwrap());
+        drop(lease);
+        drop(file_token_lease(&directory, &scope).await.unwrap());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn redirect_rejects_insecure_and_ambiguous_targets() {
+        for uri in [
+            "http://example.org/callback",
+            "https://user@example.org/callback",
+            "https://example.org/callback#fragment",
+            "https://example.org/callback?state=fixed",
+        ] {
+            assert!(!redirect_valid(&uri.parse().unwrap()));
+        }
+        for uri in [
+            "https://example.org/callback",
+            "http://127.0.0.1:1234/callback",
+            "http://localhost/callback",
+        ] {
+            assert!(redirect_valid(&uri.parse().unwrap()));
         }
     }
 
@@ -387,3 +565,11 @@ mod tests {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+mod secret_service;
+#[cfg(target_os = "linux")]
+pub use secret_service::SecretServiceTokenStore;
+
+mod device;
+pub use device::DeviceAuthorization;
