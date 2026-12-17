@@ -40,3 +40,8 @@ Os exemplos usam tarefas textuais simples. Para tarefas de arquivo, informe
 `fixture` em cada tarefa com o diretório de entrada copiado para cada tentativa.
 A expressão `pattern` avalia stdout. Ajuste os comandos e critérios às versões
 instaladas dos agentes antes de publicar resultados.
+
+As tarefas de edição do modo padrão usam fixtures e testes restaurados pelo
+executor antes da verificação. O relatório registra versões disponíveis dos
+binários e o modelo configurado. Os comandos de verificação executam código
+produzido pelos agentes. Use um ambiente isolado para executar a bateria.

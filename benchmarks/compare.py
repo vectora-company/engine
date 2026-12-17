@@ -165,7 +165,7 @@ def cost(usage, prices):
             + output * prices["output"]) / 1_000_000
 
 
-def run_case(command, prompt, pattern, endpoint, timeout, fixture=None):
+def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=None):
     adapter = str(pathlib.Path(__file__).resolve().with_name("adapter.py"))
     args = [part.replace("{prompt}", prompt).replace("{endpoint}", endpoint).replace("{adapter}", adapter)
             for part in command]
@@ -196,9 +196,45 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None):
             stdout, stderr = output[0]
             duration = time.monotonic() - before
             text = stdout.decode(errors="replace")
+            verification = None
+            if verify and process.returncode == 0:
+                # Restore trusted tests after the agent exits.
+                if fixture:
+                    for original in pathlib.Path(fixture).glob("test_*.py"):
+                        target = pathlib.Path(directory) / original.name
+                        if target.is_symlink() or target.exists():
+                            target.unlink()
+                        shutil.copyfile(original, target)
+                with subprocess.Popen(verify, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      start_new_session=True) as check:
+                    try:
+                        out, err = check.communicate(timeout=min(timeout, 60))
+                        verification = {"exit_code": check.returncode, "stdout": out.decode(errors="replace"),
+                                        "stderr": err.decode(errors="replace")}
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(check.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        check.communicate()
+                        verification = {"exit_code": None, "error": "timeout"}
+            approved = process.returncode == 0 and bool(re.search(pattern, text, re.S))
+            if verify:
+                approved = approved and verification is not None and verification["exit_code"] == 0
             return {"exit_code": process.returncode, "duration_seconds": duration,
-                    "approved": process.returncode == 0 and bool(re.search(pattern, text, re.S)),
+                    "approved": approved, "verification": verification,
                     "stdout": text, "stderr": stderr.decode(errors="replace"), "samples": samples}
+
+
+def binary_version(name):
+    executable = shutil.which(name)
+    if not executable:
+        return None
+    try:
+        result = subprocess.run([executable, "--version"], capture_output=True, timeout=10, check=False)
+        return (result.stdout + result.stderr).decode(errors="replace").strip()[:1024]
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def main():
@@ -223,12 +259,16 @@ def main():
             for name, commands in config["agents"].items():
                 command = commands[mode]
                 for task in config["tasks"]:
+                    if mode not in task.get("modes", ["common", "default"]):
+                        continue
                     for iteration in range(repetitions):
                         with proxy.lock:
                             start = len(proxy.events)
                         try:
                             result = run_case(command, task["prompt"], task["pattern"], endpoint,
-                                              config.get("timeout_seconds", 600), task.get("fixture"))
+                                              config.get("timeout_seconds", 600),
+                                              str(args.config.parent / task["fixture"]) if task.get("fixture") else None,
+                                              task.get("verify"))
                         except OSError as error:
                             result = {"approved": False, "error": type(error).__name__}
                         with proxy.lock:
@@ -266,7 +306,10 @@ def main():
     (args.output / "environment.json").write_text(json.dumps(
         {"platform": os.uname().sysname, "kernel": os.uname().release,
          "clock_ticks": os.sysconf("SC_CLK_TCK"), "repetitions": repetitions,
-         "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]]}, indent=2))
+         "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]],
+         "versions": {name: binary_version(binary) for name, binary in
+                      {"engine": "engine-cli", "goose": "goose", "opencode": "opencode"}.items()},
+         "model": os.environ.get("BENCH_MODEL")}, indent=2))
 
 
 if __name__ == "__main__":
