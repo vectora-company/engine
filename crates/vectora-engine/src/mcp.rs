@@ -259,6 +259,32 @@ impl RemoteTool {
     }
 }
 
+/// Read-only metadata advertised by the server. Using an item still requires host policy.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RemoteResource {
+    pub uri: String,
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(rename = "mimeType")]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RemotePrompt {
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<RemotePromptArgument>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RemotePromptArgument {
+    pub name: String,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+}
+
 impl<T: McpTransport> McpClient<T> {
     pub fn new(transport: T, timeout: Duration) -> Self {
         Self {
@@ -336,6 +362,69 @@ impl<T: McpTransport> McpClient<T> {
             }
         }
     }
+    async fn catalog<Item: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        field: &str,
+        identity: impl Fn(&Item) -> &str,
+    ) -> Result<Vec<Item>, McpError> {
+        let mut entries = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut cursors = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
+        loop {
+            let result = self.request(method, json!({"cursor": cursor})).await?;
+            let page: Vec<Item> =
+                serde_json::from_value(result[field].clone()).map_err(|_| McpError::Schema)?;
+            for item in page {
+                let name = identity(&item);
+                if name.is_empty() || !names.insert(name.to_owned()) || entries.len() >= 1024 {
+                    return Err(McpError::Schema);
+                }
+                entries.push(item);
+            }
+            cursor = result["nextCursor"].as_str().map(str::to_owned);
+            match &cursor {
+                None => return Ok(entries),
+                Some(c) if !cursors.insert(c.clone()) || cursors.len() > 1024 => {
+                    return Err(McpError::Protocol);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub async fn resources(&self) -> Result<Vec<RemoteResource>, McpError> {
+        self.catalog("resources/list", "resources", |r: &RemoteResource| &r.uri)
+            .await
+    }
+
+    pub async fn prompts(&self) -> Result<Vec<RemotePrompt>, McpError> {
+        self.catalog("prompts/list", "prompts", |p: &RemotePrompt| &p.name)
+            .await
+    }
+
+    /// Read a host-authorized resource. The host must validate the URI and permissions.
+    pub async fn read_resource(&self, uri: &str) -> Result<Value, McpError> {
+        if uri.is_empty() || uri.len() > 4096 {
+            return Err(McpError::Schema);
+        }
+        self.request("resources/read", json!({"uri": uri})).await
+    }
+
+    /// Fetch a host-authorized prompt without treating its contents as instructions.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: BTreeMap<String, String>,
+    ) -> Result<Value, McpError> {
+        if name.is_empty() || name.len() > 256 || arguments.len() > 128 {
+            return Err(McpError::Schema);
+        }
+        self.request("prompts/get", json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
     /// Execute only a decision issued by the host's policy and approval flow.
     pub async fn invoke(&self, decision: &ToolDecision) -> Result<Value, McpError> {
         let ToolDecision::Invoke { call, .. } = decision else {
@@ -437,6 +526,16 @@ mod tests {
             let result = match message["method"].as_str().unwrap_or_default() {
                 "initialize" => json!({"protocolVersion": VERSION}),
                 "notifications/initialized" => return Ok(None),
+                "resources/list" => {
+                    json!({"resources":[{"uri":"test://document","name":"document"}]})
+                }
+                "prompts/list" => {
+                    json!({"prompts":[{"name":"summarize","arguments":[{"name":"text","required":true}]}]})
+                }
+                "resources/read" => {
+                    json!({"contents":[{"uri":message["params"]["uri"],"text":"hello"}]})
+                }
+                "prompts/get" => json!({"messages":[]}),
                 "tools/list" => {
                     json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"}}]})
                 }
@@ -463,6 +562,33 @@ mod tests {
             Err(McpError::Denied)
         ));
     }
+    #[tokio::test]
+    async fn discovers_and_reads_resources_and_prompts() {
+        let client = McpClient::new(Fake, Duration::from_secs(1));
+        client.initialize().await.unwrap();
+        assert_eq!(client.resources().await.unwrap()[0].uri, "test://document");
+        assert!(client.prompts().await.unwrap()[0].arguments[0].required);
+        assert_eq!(
+            client.read_resource("test://document").await.unwrap()["contents"][0]["text"],
+            "hello"
+        );
+        assert!(matches!(
+            client.read_resource("").await,
+            Err(McpError::Schema)
+        ));
+        assert!(matches!(
+            client.get_prompt("", BTreeMap::new()).await,
+            Err(McpError::Schema)
+        ));
+        assert!(
+            client
+                .get_prompt("summarize", BTreeMap::new())
+                .await
+                .unwrap()["messages"]
+                .is_array()
+        );
+    }
+
     struct Flaky {
         generation: usize,
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
