@@ -32,6 +32,17 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue(result["approved"])
         self.assertEqual(result["exit_code"], 0)
 
+    def test_verification_runs_before_workspace_is_removed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as fixture:
+            pathlib.Path(fixture, "test_result.py").write_text(
+                "import unittest\nclass Test(unittest.TestCase):\n def test_it(self): self.assertTrue(False)\n")
+            result = compare.run_case(["python3", "-c",
+                "open('test_result.py','w').write(''); print('DONE')"], "", "DONE", "unused", 5,
+                fixture, ["python3", "-m", "unittest", "discover"])
+            self.assertFalse(result["approved"])
+            self.assertNotEqual(result["verification"]["exit_code"], 0)
+
     def test_example_configuration(self):
         config = json.loads(pathlib.Path(__file__).with_name("example.json").read_text())
         self.assertEqual(set(config["agents"]), {"engine", "goose", "opencode"})

@@ -4,12 +4,101 @@
   "repetitions": 5,
   "timeout_seconds": 600,
   "agents": {
-    "engine": {"common": ["python3", "{adapter}", "engine", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "engine", "default", "{endpoint}", "{prompt}"]},
-    "goose": {"common": ["python3", "{adapter}", "goose", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "goose", "default", "{endpoint}", "{prompt}"]},
-    "opencode": {"common": ["python3", "{adapter}", "opencode", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "opencode", "default", "{endpoint}", "{prompt}"]}
+    "engine": {
+      "common": [
+        "python3",
+        "{adapter}",
+        "engine",
+        "common",
+        "{endpoint}",
+        "{prompt}"
+      ],
+      "default": [
+        "python3",
+        "{adapter}",
+        "engine",
+        "default",
+        "{endpoint}",
+        "{prompt}"
+      ]
+    },
+    "goose": {
+      "common": [
+        "python3",
+        "{adapter}",
+        "goose",
+        "common",
+        "{endpoint}",
+        "{prompt}"
+      ],
+      "default": [
+        "python3",
+        "{adapter}",
+        "goose",
+        "default",
+        "{endpoint}",
+        "{prompt}"
+      ]
+    },
+    "opencode": {
+      "common": [
+        "python3",
+        "{adapter}",
+        "opencode",
+        "common",
+        "{endpoint}",
+        "{prompt}"
+      ],
+      "default": [
+        "python3",
+        "{adapter}",
+        "opencode",
+        "default",
+        "{endpoint}",
+        "{prompt}"
+      ]
+    }
   },
   "tasks": [
-    {"id": "arithmetic", "prompt": "Return only the integer result of 17 times 23.", "pattern": "\\b391\\b"},
-    {"id": "reasoning", "prompt": "Return only the next number in the sequence 2, 4, 8, 16.", "pattern": "\\b32\\b"}
+    {
+      "id": "arithmetic",
+      "prompt": "Return only the integer result of 17 times 23.",
+      "pattern": "\\b391\\b"
+    },
+    {
+      "id": "reasoning",
+      "prompt": "Return only the next number in the sequence 2, 4, 8, 16.",
+      "pattern": "\\b32\\b"
+    },
+    {
+      "id": "merge-intervals",
+      "modes": [
+        "default"
+      ],
+      "fixture": "fixtures/intervals",
+      "prompt": "Implement merge_intervals in intervals.py. Merge overlapping or touching intervals. Run the tests. Reply DONE.",
+      "pattern": "DONE",
+      "verify": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover"
+      ]
+    },
+    {
+      "id": "normalize-tags",
+      "modes": [
+        "default"
+      ],
+      "fixture": "fixtures/normalize",
+      "prompt": "Implement normalize_tags in normalize.py. Strip whitespace, lowercase, remove empty and duplicate tags, return sorted tags. Run tests. Reply DONE.",
+      "pattern": "DONE",
+      "verify": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover"
+      ]
+    }
   ]
 }
