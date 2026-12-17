@@ -17,6 +17,7 @@ mod mcp_registry;
 mod memory_bucket;
 mod reconciliation;
 mod resource_sync;
+mod sqlite_sync;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
 pub use devices::ServiceDevice;
 pub use library_store::{InstalledArtifact, LibraryStore};
@@ -26,6 +27,7 @@ pub use reconciliation::{
     LocalSyncStore, ResourceKey, SyncAction, SyncBase, SyncReport, reconcile_resources,
 };
 pub use resource_sync::{ResourceKind, ResourceRevision};
+pub use sqlite_sync::SqliteSyncStore;
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
 

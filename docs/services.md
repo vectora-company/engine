@@ -102,3 +102,12 @@ Envios exigem a revisão esperada. Um conflito HTTP 409 deve ser resolvido pelo
 host antes de repetir. Downloads verificam SHA-256 e criam um arquivo novo.
 Para credenciais, o host deve cifrar o conteúdo antes do envio e proteger a
 chave de recuperação. As operações exigem `--credential-consent` explícito.
+
+## Sincronização local
+
+O armazenamento SQLite mantém recursos e revisões por conta e escopo. Configure
+`ENGINE_SERVICES_SYNC_DB` em um diretório privado e use
+`engine-cli services sync put skills <id> <arquivo>` para importar um recurso.
+`sync run` sincroniza com o Services e relata conflitos sem sobrescrevê-los.
+`sync get` exporta um arquivo novo. Credenciais ficam excluídas deste armazenamento.
+Os recursos devem ser validados e ativados nos registros locais antes do uso.
