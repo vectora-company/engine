@@ -499,7 +499,8 @@ async fn decide(
 
 fn usage() {
     eprintln!(
-        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  program run <ledger.sqlite> <scope> <program.json> [config.json]  execute a durable read-only tool program
+        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
+  program run <ledger.sqlite> <scope> <program.json> [config.json]  execute a durable read-only tool program
   services <command>          access optional Vectora Services
   candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
     );
@@ -978,6 +979,9 @@ async fn main() {
         }
         if command == "program" {
             return runtime::program_command(&args[1..]).await;
+        }
+        if command == "automation" {
+            return runtime::automation_command(&args[1..]).await;
         }
         if command == "candle" {
             #[cfg(feature = "candle")]
