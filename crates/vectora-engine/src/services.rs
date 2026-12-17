@@ -13,6 +13,7 @@ use url::Url;
 mod backup;
 mod credential_sync;
 mod devices;
+mod gateway_supervisor;
 mod library_store;
 mod mcp_registry;
 mod memory_bucket;
@@ -25,6 +26,7 @@ mod sync_mcp;
 mod sync_skills;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
 pub use devices::ServiceDevice;
+pub use gateway_supervisor::{GatewayHandler, GatewayReply, GatewayRunPolicy};
 pub use library_store::{InstalledArtifact, LibraryStore};
 pub use mcp_registry::{McpConnection, McpRegistration, McpRegistry, RegisteredTransport};
 pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
@@ -198,19 +200,30 @@ pub struct GatewayConnection {
 
 impl GatewayConnection {
     pub async fn receive(&mut self) -> Result<Option<GatewayMessage>, ServicesError> {
-        let message = self
-            .socket
-            .next()
-            .await
-            .ok_or(ServicesError::Transport)?
-            .map_err(|_| ServicesError::Transport)?;
-        if message.is_close() {
-            return Ok(None);
+        loop {
+            let message = self
+                .socket
+                .next()
+                .await
+                .ok_or(ServicesError::Transport)?
+                .map_err(|_| ServicesError::Transport)?;
+            if message.is_close() {
+                return Ok(None);
+            } else if message.is_ping() {
+                self.socket
+                    .send(Message::pong(message.into_payload()))
+                    .await
+                    .map_err(|_| ServicesError::Transport)?;
+            } else if message.is_pong() {
+                continue;
+            } else if let Some(text) = message.as_text() {
+                return serde_json::from_str(text)
+                    .map(Some)
+                    .map_err(|_| ServicesError::Response);
+            } else {
+                return Err(ServicesError::Response);
+            }
         }
-        let text = message.as_text().ok_or(ServicesError::Response)?;
-        serde_json::from_str(text)
-            .map(Some)
-            .map_err(|_| ServicesError::Response)
     }
 
     pub async fn respond(
