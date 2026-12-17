@@ -1115,11 +1115,11 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].metadata, json!({"text":"alpha"}));
-        let exported = store.export_scope("memories", "one", 10).await.unwrap();
+        let exported = store.export_scope(&collection, "one", 10).await.unwrap();
         assert_eq!(exported.len(), 1);
         assert_eq!(exported[0].scope, "one");
         assert_eq!(exported[0].vector, vec![1.0, 0.0, 0.0]);
-        assert!(store.export_scope("memories", "one", 0).await.is_err());
+        assert!(store.export_scope(&collection, "one", 0).await.is_err());
         let filtered = store
             .search_filtered(
                 &collection,
