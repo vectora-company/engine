@@ -411,25 +411,7 @@ pub(crate) async fn program_command(args: &[String]) -> Result<(), Box<dyn Error
         .unwrap_or_else(super::config_path);
     let config = super::read_config(&path)?;
     let registry = ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
-    let run = RunLifecycle::new(RunIdentity {
-        contract_version: RUN_CONTRACT_VERSION,
-        run_id: "cli-program".into(),
-        idempotency_key: "cli-program".into(),
-        thread_id: scope.clone(),
-        turn_id: "program".into(),
-        actor_id: None,
-        scope_id: Some(scope.clone()),
-        provider: None,
-        model: None,
-        capabilities: registry
-            .contracts()
-            .iter()
-            .filter(|c| c.effect == ToolEffect::ReadOnly)
-            .map(|c| c.required_capability.clone())
-            .collect(),
-    })?;
-    let mut run = run;
-    run.transition(RunStatus::Running)?;
+    let run = tool_host_run(&registry, scope)?;
     let effects = CliProgramEffects {
         registry: &registry,
         run: &run,
@@ -461,6 +443,28 @@ pub(crate) async fn program_command(args: &[String]) -> Result<(), Box<dyn Error
         serde_json::to_string_pretty(&result.map_err(|e| e.to_string())?)?
     );
     Ok(())
+}
+
+fn tool_host_run(registry: &ToolRegistry, scope: &str) -> Result<RunLifecycle, Box<dyn Error>> {
+    let mut run = RunLifecycle::new(RunIdentity {
+        contract_version: RUN_CONTRACT_VERSION,
+        run_id: "cli-program".into(),
+        idempotency_key: "cli-program".into(),
+        thread_id: scope.into(),
+        turn_id: "program".into(),
+        actor_id: None,
+        scope_id: Some(scope.into()),
+        provider: None,
+        model: None,
+        capabilities: registry
+            .contracts()
+            .iter()
+            .filter(|c| c.effect == ToolEffect::ReadOnly)
+            .map(|c| c.required_capability.clone())
+            .collect(),
+    })?;
+    run.transition(RunStatus::Running)?;
+    Ok(run)
 }
 
 struct CliProgramEffects<'a> {
@@ -543,6 +547,112 @@ impl vectora_engine::storage::sqlite::tool_programs::ProgramEffects for CliProgr
     }
 }
 
+#[async_trait::async_trait]
+impl vectora_engine::storage::sqlite::automations::AutomationExecutor for CliProgramEffects<'_> {
+    async fn before_action(&self, _: &str, _: usize) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        job: &str,
+        claim: &str,
+        index: usize,
+        action: &vectora_engine::storage::sqlite::automations::RecipeAction,
+    ) -> vectora_engine::storage::sqlite::automations::ActionOutcome {
+        use vectora_engine::storage::sqlite::automations::ActionOutcome;
+        let key = format!("{job}:{claim}:{index}");
+        let Some(decision) = self.decision(&action.tool, &action.arguments, &key) else {
+            return ActionOutcome::Failed(serde_json::json!({"code":"tool_denied"}));
+        };
+        match self.registry.execute(&decision).await {
+            Ok((ToolResultStatus::Succeeded, text)) => {
+                ActionOutcome::Completed(serde_json::json!({"text":text}))
+            }
+            _ => ActionOutcome::Uncertain,
+        }
+    }
+}
+
+/// Manage durable automation jobs and run a local worker using trusted read-only tools.
+pub(crate) async fn automation_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use vectora_engine::storage::sqlite::{
+        SqliteLedger,
+        automations::{AutomationJob, dispatch_due_automations},
+    };
+    let usage = "use automation schedule <ledger> <scope> <job.json> | status <ledger> <scope> <id> | serve <ledger> <scope> [config.json] | cancel <ledger> <scope> <id> <version>";
+    let Some(operation) = args.first().map(String::as_str) else {
+        return Err(usage.into());
+    };
+    let (Some(path), Some(scope)) = (args.get(1), args.get(2)) else {
+        return Err(usage.into());
+    };
+    let mut ledger = SqliteLedger::open_persistent(path)?;
+    match operation {
+        "schedule" if args.len() == 4 => {
+            if std::fs::metadata(&args[3])?.len() > 1024 * 1024 {
+                return Err("job file too large".into());
+            }
+            let job: AutomationJob = serde_json::from_slice(&std::fs::read(&args[3])?)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&ledger.schedule_automation(scope, job)?)?
+            );
+        }
+        "status" if args.len() == 4 => {
+            let job = ledger.automation(scope, &args[3])?.ok_or("job not found")?;
+            println!("{}", serde_json::to_string_pretty(&job)?);
+        }
+        "cancel" if args.len() == 5 => {
+            let job = ledger.cancel_automation(scope, &args[3], args[4].parse()?)?;
+            println!("{}", serde_json::to_string_pretty(&job)?);
+        }
+        "serve" if (3..=4).contains(&args.len()) => {
+            let config_path = args
+                .get(3)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(super::config_path);
+            let config = super::read_config(&config_path)?;
+            let registry = ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+            let run = tool_host_run(&registry, scope)?;
+            let effects = CliProgramEffects {
+                registry: &registry,
+                run: &run,
+            };
+            let ledger = tokio::sync::Mutex::new(ledger);
+            let worker = async {
+                loop {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)?
+                        .as_millis()
+                        .try_into()?;
+                    let results = dispatch_due_automations(
+                        &ledger, scope, now_ms, 3_600_000, 32, 4, &effects,
+                    )
+                    .await?;
+                    for result in results {
+                        match result.result {
+                            Ok(job) => println!("{}", serde_json::to_string(&job)?),
+                            Err(error) => eprintln!("{}: {error}", result.id),
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                #[allow(unreachable_code)]
+                Ok::<(), Box<dyn Error>>(())
+            };
+            let result = tokio::select! {
+                result = worker => result,
+                signal = tokio::signal::ctrl_c() => signal.map_err(Into::into),
+            };
+            registry.close().await;
+            result?;
+        }
+        _ => return Err(usage.into()),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -555,6 +665,70 @@ mod tests {
     use vectora_engine::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
 
     use super::*;
+
+    #[tokio::test]
+    async fn automation_worker_executes_only_registered_read_only_tools() {
+        use vectora_engine::storage::sqlite::{SqliteLedger, automations::*};
+        let registry = ToolRegistry::open(&[], None).await.unwrap();
+        let run = tool_host_run(&registry, "scope").unwrap();
+        let effects = CliProgramEffects {
+            registry: &registry,
+            run: &run,
+        };
+        let mut ledger = SqliteLedger::open(":memory:").unwrap();
+        for (id, tool) in [("good", "calculator"), ("bad", "unknown")] {
+            ledger
+                .schedule_automation(
+                    "scope",
+                    AutomationJob {
+                        id: id.into(),
+                        recipe: AutomationRecipe {
+                            revision: "v1".into(),
+                            actions: vec![RecipeAction {
+                                tool: tool.into(),
+                                arguments: json!({"expression":"2+2"}),
+                                budget: 1,
+                            }],
+                        },
+                        dependencies: Default::default(),
+                        due_ms: 0,
+                        max_attempts: 1,
+                        attempts: 0,
+                        budget: 1,
+                        status: JobStatus::Scheduled,
+                        claim: None,
+                        lease_until_ms: None,
+                        result: None,
+                        checkpoints: Default::default(),
+                    },
+                )
+                .unwrap();
+        }
+        let ledger = tokio::sync::Mutex::new(ledger);
+        let results = dispatch_due_automations(&ledger, "scope", 1, 1000, 10, 2, &effects)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        let ledger = ledger.lock().await;
+        assert_eq!(
+            ledger
+                .automation("scope", "good")
+                .unwrap()
+                .unwrap()
+                .job
+                .status,
+            JobStatus::Completed
+        );
+        assert_eq!(
+            ledger
+                .automation("scope", "bad")
+                .unwrap()
+                .unwrap()
+                .job
+                .status,
+            JobStatus::Failed
+        );
+    }
 
     #[tokio::test]
     async fn program_effects_validate_registered_read_only_tools() {
