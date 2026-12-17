@@ -10,6 +10,7 @@ mod context;
 mod events;
 mod model_tool_loop;
 mod policy;
+mod program;
 mod tool_dispatch;
 mod verification;
 
@@ -37,6 +38,10 @@ pub use policy::{
 };
 pub use policy::{
     ResourcePolicy, ResourceRule, ResourceToolRule, authorize_tool_dispatch_with_resources,
+};
+pub use program::{
+    ProgramError, ProgramHost, ProgramInput, ProgramLimits, ProgramRecord, ProgramStep,
+    TOOL_PROGRAM_VERSION, ToolProgram, execute_tool_program,
 };
 pub use tool_dispatch::{
     TOOL_CONTRACT_VERSION, TOOL_DISPATCH_CONTRACT_VERSION, ToolContract, ToolDecision,
