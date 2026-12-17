@@ -1,0 +1,794 @@
+{
+  "common/engine/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 0.38279531100124586,
+    "median_peak_rss_bytes": 26574848,
+    "median_first_token_seconds": 0.008229682993260212,
+    "distributions": {
+      "seconds": {
+        "min": 0.1373433160042623,
+        "p50": 0.38279531100124586,
+        "p95": 0.4673243519937387,
+        "max": 0.4673243519937387
+      },
+      "peak_rss_bytes": {
+        "min": 11399168,
+        "p50": 26574848,
+        "p95": 26832896,
+        "max": 26832896
+      },
+      "first_token_seconds": {
+        "min": 0.007688905010581948,
+        "p50": 0.008229682993260212,
+        "p95": 0.08855293699889444,
+        "max": 0.08855293699889444
+      },
+      "pss_bytes": {
+        "min": 5292032,
+        "p50": 23826432,
+        "p95": 24118272,
+        "max": 24118272
+      },
+      "cgroup_memory_bytes": {
+        "min": 3243057152,
+        "p50": 3245752320,
+        "p95": 3248787456,
+        "max": 3248787456
+      },
+      "cpu_ticks": {
+        "min": 0,
+        "p50": 4,
+        "p95": 7,
+        "max": 7
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 5,
+      "input_tokens": 230,
+      "output_tokens": 167,
+      "cached_input_tokens": 180
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/engine/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 0.39642309899500106,
+    "median_peak_rss_bytes": 26402816,
+    "median_first_token_seconds": 0.007863797000027262,
+    "distributions": {
+      "seconds": {
+        "min": 0.17652701499173418,
+        "p50": 0.39642309899500106,
+        "p95": 0.4920271080045495,
+        "max": 0.4920271080045495
+      },
+      "peak_rss_bytes": {
+        "min": 11321344,
+        "p50": 26402816,
+        "p95": 26537984,
+        "max": 26537984
+      },
+      "first_token_seconds": {
+        "min": 0.0075143199937883765,
+        "p50": 0.007863797000027262,
+        "p95": 0.05220227700192481,
+        "max": 0.05220227700192481
+      },
+      "pss_bytes": {
+        "min": 5292032,
+        "p50": 23685120,
+        "p95": 23835648,
+        "max": 23835648
+      },
+      "cgroup_memory_bytes": {
+        "min": 3207602176,
+        "p50": 3210510336,
+        "p95": 3245944832,
+        "max": 3245944832
+      },
+      "cpu_ticks": {
+        "min": 0,
+        "p50": 4,
+        "p95": 7,
+        "max": 7
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 5,
+      "input_tokens": 265,
+      "output_tokens": 183,
+      "cached_input_tokens": 237
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/goose/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 4.6840056410001125,
+    "median_peak_rss_bytes": 168267776,
+    "median_first_token_seconds": 2.3850274955038913,
+    "distributions": {
+      "seconds": {
+        "min": 4.319413516990608,
+        "p50": 4.6840056410001125,
+        "p95": 5.315126622997923,
+        "max": 5.315126622997923
+      },
+      "peak_rss_bytes": {
+        "min": 167321600,
+        "p50": 168267776,
+        "p95": 239362048,
+        "max": 239362048
+      },
+      "first_token_seconds": {
+        "min": 0.9788745500118239,
+        "p50": 2.3850274955038913,
+        "p95": 4.349656821999815,
+        "max": 4.349656821999815
+      },
+      "pss_bytes": {
+        "min": 162710528,
+        "p50": 163726336,
+        "p95": 234805248,
+        "max": 234805248
+      },
+      "cgroup_memory_bytes": {
+        "min": 3338399744,
+        "p50": 3355201536,
+        "p95": 3908534272,
+        "max": 3908534272
+      },
+      "cpu_ticks": {
+        "min": 38,
+        "p50": 41,
+        "p95": 58,
+        "max": 58
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 74207232,
+        "max": 74207232
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 7151,
+      "output_tokens": 431,
+      "cached_input_tokens": 30
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/goose/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 4.450472456999705,
+    "median_peak_rss_bytes": 167546880,
+    "median_first_token_seconds": 2.2436908855015645,
+    "distributions": {
+      "seconds": {
+        "min": 4.016505534993485,
+        "p50": 4.450472456999705,
+        "p95": 4.6714154350047465,
+        "max": 4.6714154350047465
+      },
+      "peak_rss_bytes": {
+        "min": 166055936,
+        "p50": 167546880,
+        "p95": 167981056,
+        "max": 167981056
+      },
+      "first_token_seconds": {
+        "min": 0.9857030459970701,
+        "p50": 2.2436908855015645,
+        "p95": 4.25763338599063,
+        "max": 4.25763338599063
+      },
+      "pss_bytes": {
+        "min": 161534976,
+        "p50": 162984960,
+        "p95": 163388416,
+        "max": 163388416
+      },
+      "cgroup_memory_bytes": {
+        "min": 3324428288,
+        "p50": 3334299648,
+        "p95": 3350237184,
+        "max": 3350237184
+      },
+      "cpu_ticks": {
+        "min": 39,
+        "p50": 41,
+        "p95": 42,
+        "max": 42
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 1458176,
+        "max": 1458176
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 7217,
+      "output_tokens": 298,
+      "cached_input_tokens": 30
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/opencode/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 8.625996428003418,
+    "median_peak_rss_bytes": 409686016,
+    "median_first_token_seconds": 3.935927578495466,
+    "distributions": {
+      "seconds": {
+        "min": 7.696396816987544,
+        "p50": 8.625996428003418,
+        "p95": 13.363544801992248,
+        "max": 13.363544801992248
+      },
+      "peak_rss_bytes": {
+        "min": 384012288,
+        "p50": 409686016,
+        "p95": 603979776,
+        "max": 603979776
+      },
+      "first_token_seconds": {
+        "min": 1.1133244930097135,
+        "p50": 3.935927578495466,
+        "p95": 7.084493030008161,
+        "max": 7.084493030008161
+      },
+      "pss_bytes": {
+        "min": 333771776,
+        "p50": 357955584,
+        "p95": 534036480,
+        "max": 534036480
+      },
+      "cgroup_memory_bytes": {
+        "min": 2949148672,
+        "p50": 3383992320,
+        "p95": 3714600960,
+        "max": 3714600960
+      },
+      "cpu_ticks": {
+        "min": 224,
+        "p50": 303,
+        "p95": 443,
+        "max": 443
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 5177344,
+        "p95": 152227840,
+        "max": 152227840
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 10969,
+      "output_tokens": 766,
+      "cached_input_tokens": 40
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/opencode/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 11.594601827004226,
+    "median_peak_rss_bytes": 394203136,
+    "median_first_token_seconds": 4.01260150399321,
+    "distributions": {
+      "seconds": {
+        "min": 10.76914429399767,
+        "p50": 11.594601827004226,
+        "p95": 13.583842636988265,
+        "max": 13.583842636988265
+      },
+      "peak_rss_bytes": {
+        "min": 390905856,
+        "p50": 394203136,
+        "p95": 408735744,
+        "max": 408735744
+      },
+      "first_token_seconds": {
+        "min": 1.2577369509963319,
+        "p50": 4.01260150399321,
+        "p95": 7.6589023289998295,
+        "max": 7.6589023289998295
+      },
+      "pss_bytes": {
+        "min": 338255872,
+        "p50": 342250496,
+        "p95": 355170304,
+        "max": 355170304
+      },
+      "cgroup_memory_bytes": {
+        "min": 2917314560,
+        "p50": 3071295488,
+        "p95": 3327389696,
+        "max": 3327389696
+      },
+      "cpu_ticks": {
+        "min": 243,
+        "p50": 289,
+        "p95": 336,
+        "max": 336
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 6467584,
+        "max": 6467584
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 11045,
+      "output_tokens": 1258,
+      "cached_input_tokens": 40
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/engine/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 0.3025943740067305,
+    "median_peak_rss_bytes": 26193920,
+    "median_first_token_seconds": 0.010227659993688576,
+    "distributions": {
+      "seconds": {
+        "min": 0.1691411719948519,
+        "p50": 0.3025943740067305,
+        "p95": 0.6274412950006081,
+        "max": 0.6274412950006081
+      },
+      "peak_rss_bytes": {
+        "min": 10616832,
+        "p50": 26193920,
+        "p95": 26566656,
+        "max": 26566656
+      },
+      "first_token_seconds": {
+        "min": 0.009700019989395514,
+        "p50": 0.010227659993688576,
+        "p95": 0.12514331200509332,
+        "max": 0.12514331200509332
+      },
+      "pss_bytes": {
+        "min": 4762624,
+        "p50": 23455744,
+        "p95": 23845888,
+        "max": 23845888
+      },
+      "cgroup_memory_bytes": {
+        "min": 2769502208,
+        "p50": 2818220032,
+        "p95": 2852368384,
+        "max": 2852368384
+      },
+      "cpu_ticks": {
+        "min": 1,
+        "p50": 7,
+        "p95": 9,
+        "max": 9
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 7008256,
+        "max": 7008256
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 5,
+      "input_tokens": 230,
+      "output_tokens": 149,
+      "cached_input_tokens": 185
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/engine/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 0.3335438750073081,
+    "median_peak_rss_bytes": 26456064,
+    "median_first_token_seconds": 0.009871244998066686,
+    "distributions": {
+      "seconds": {
+        "min": 0.23886337599833496,
+        "p50": 0.3335438750073081,
+        "p95": 0.5071118740015663,
+        "max": 0.5071118740015663
+      },
+      "peak_rss_bytes": {
+        "min": 11722752,
+        "p50": 26456064,
+        "p95": 26591232,
+        "max": 26591232
+      },
+      "first_token_seconds": {
+        "min": 0.009660380004788749,
+        "p50": 0.009871244998066686,
+        "p95": 0.05491634200734552,
+        "max": 0.05491634200734552
+      },
+      "pss_bytes": {
+        "min": 5587968,
+        "p50": 23740416,
+        "p95": 23872512,
+        "max": 23872512
+      },
+      "cgroup_memory_bytes": {
+        "min": 2834706432,
+        "p50": 2873421824,
+        "p95": 2892656640,
+        "max": 2892656640
+      },
+      "cpu_ticks": {
+        "min": 1,
+        "p50": 6,
+        "p95": 8,
+        "max": 8
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 5,
+      "input_tokens": 265,
+      "output_tokens": 158,
+      "cached_input_tokens": 237
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/goose/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 5.6392821409972385,
+    "median_peak_rss_bytes": 167137280,
+    "median_first_token_seconds": 2.635191585497523,
+    "distributions": {
+      "seconds": {
+        "min": 4.742590502995881,
+        "p50": 5.6392821409972385,
+        "p95": 5.91080517800583,
+        "max": 5.91080517800583
+      },
+      "peak_rss_bytes": {
+        "min": 166604800,
+        "p50": 167137280,
+        "p95": 167849984,
+        "max": 167849984
+      },
+      "first_token_seconds": {
+        "min": 1.1304059389949543,
+        "p50": 2.635191585497523,
+        "p95": 4.6247754210053245,
+        "max": 4.6247754210053245
+      },
+      "pss_bytes": {
+        "min": 161459200,
+        "p50": 161964032,
+        "p95": 162668544,
+        "max": 162668544
+      },
+      "cgroup_memory_bytes": {
+        "min": 2996293632,
+        "p50": 3483709440,
+        "p95": 3733839872,
+        "max": 3733839872
+      },
+      "cpu_ticks": {
+        "min": 53,
+        "p50": 56,
+        "p95": 60,
+        "max": 60
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 876544,
+        "p95": 56623104,
+        "max": 56623104
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 7152,
+      "output_tokens": 387,
+      "cached_input_tokens": 30
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/goose/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 4.849015584011795,
+    "median_peak_rss_bytes": 166395904,
+    "median_first_token_seconds": 2.4723435530031566,
+    "distributions": {
+      "seconds": {
+        "min": 4.762617241998669,
+        "p50": 4.849015584011795,
+        "p95": 5.245958798011998,
+        "max": 5.245958798011998
+      },
+      "peak_rss_bytes": {
+        "min": 165429248,
+        "p50": 166395904,
+        "p95": 166838272,
+        "max": 166838272
+      },
+      "first_token_seconds": {
+        "min": 1.1662758409947855,
+        "p50": 2.4723435530031566,
+        "p95": 4.196518464013934,
+        "max": 4.196518464013934
+      },
+      "pss_bytes": {
+        "min": 160293888,
+        "p50": 161218560,
+        "p95": 161650688,
+        "max": 161650688
+      },
+      "cgroup_memory_bytes": {
+        "min": 3453956096,
+        "p50": 3679956992,
+        "p95": 3691573248,
+        "max": 3691573248
+      },
+      "cpu_ticks": {
+        "min": 49,
+        "p50": 51,
+        "p95": 57,
+        "max": 57
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 7219,
+      "output_tokens": 330,
+      "cached_input_tokens": 30
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/opencode/arithmetic": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 1,
+    "median_seconds": 16.396373936004238,
+    "median_peak_rss_bytes": 402460672,
+    "median_first_token_seconds": 4.660954609498731,
+    "distributions": {
+      "seconds": {
+        "min": 8.551686104998225,
+        "p50": 16.396373936004238,
+        "p95": 90.03699828700337,
+        "max": 90.03699828700337
+      },
+      "peak_rss_bytes": {
+        "min": 397320192,
+        "p50": 402460672,
+        "p95": 409214976,
+        "max": 409214976
+      },
+      "first_token_seconds": {
+        "min": 1.2555072840041248,
+        "p50": 4.660954609498731,
+        "p95": 11.01628835700103,
+        "max": 11.01628835700103
+      },
+      "pss_bytes": {
+        "min": 343400448,
+        "p50": 350128128,
+        "p95": 355778560,
+        "max": 355778560
+      },
+      "cgroup_memory_bytes": {
+        "min": 3414044672,
+        "p50": 3848015872,
+        "p95": 4083478528,
+        "max": 4083478528
+      },
+      "cpu_ticks": {
+        "min": 284,
+        "p50": 467,
+        "p95": 647,
+        "max": 647
+      },
+      "read_bytes": {
+        "min": 1200128,
+        "p50": 26316800,
+        "p95": 167366656,
+        "max": 167366656
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 9,
+      "input_tokens": 9275,
+      "output_tokens": 589,
+      "cached_input_tokens": 36
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/opencode/reasoning": {
+    "attempts": 5,
+    "approved": 0,
+    "failed_processes": 0,
+    "median_seconds": 9.042087495996384,
+    "median_peak_rss_bytes": 395005952,
+    "median_first_token_seconds": 4.027565723998123,
+    "distributions": {
+      "seconds": {
+        "min": 7.885622854999383,
+        "p50": 9.042087495996384,
+        "p95": 17.268724177993136,
+        "max": 17.268724177993136
+      },
+      "peak_rss_bytes": {
+        "min": 387989504,
+        "p50": 395005952,
+        "p95": 591261696,
+        "max": 591261696
+      },
+      "first_token_seconds": {
+        "min": 1.179143296991242,
+        "p50": 4.027565723998123,
+        "p95": 7.641702344990335,
+        "max": 7.641702344990335
+      },
+      "pss_bytes": {
+        "min": 336565248,
+        "p50": 343689216,
+        "p95": 539609088,
+        "max": 539609088
+      },
+      "cgroup_memory_bytes": {
+        "min": 2874101760,
+        "p50": 3034370048,
+        "p95": 3092467712,
+        "max": 3092467712
+      },
+      "cpu_ticks": {
+        "min": 225,
+        "p50": 290,
+        "p95": 465,
+        "max": 465
+      },
+      "read_bytes": {
+        "min": 0,
+        "p50": 331776,
+        "p95": 14950400,
+        "max": 14950400
+      },
+      "written_bytes": {
+        "min": 0,
+        "p50": 0,
+        "p95": 0,
+        "max": 0
+      }
+    },
+    "reported_usage": {
+      "requests": 10,
+      "input_tokens": 11037,
+      "output_tokens": 1097,
+      "cached_input_tokens": 40
+    },
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  }
+}
