@@ -203,3 +203,23 @@ python3 utils/test_services_worker.py --services-path /caminho/para/services
 O utilitário cria uma conta sintética e um dispositivo local, aplica as
 migrações em um diretório temporário e encerra o Worker ao terminar. Nenhuma
 autorização é enviada ao GitHub.
+
+## Sessão da conta
+
+A API de autenticação do Services emite uma sessão opaca com prazo de 30 dias.
+Após expirar, o usuário autentica novamente. O logout revoga a sessão no
+servidor e remove o arquivo local após confirmação. A opção `--local-only`
+remove apenas a credencial local durante uma indisponibilidade.
+
+Configure `ENGINE_SERVICES_URL` e `ENGINE_SERVICES_TOKEN_FILE` para um caminho
+privado ainda inexistente. A senha é lida de stdin. Em zsh, por exemplo
+
+```zsh
+read -rs password
+print -r -- "$password" | engine-cli services login pessoa@example.com
+unset password
+engine-cli services logout
+```
+
+Em Unix o arquivo é criado com permissão 0600. O host deve proteger também
+o diretório pai. O token nunca é impresso pela CLI.

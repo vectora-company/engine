@@ -1,6 +1,7 @@
 """Run the opt-in Engine/Services contract tests with an isolated local Worker."""
 
 import argparse
+import base64
 import hashlib
 import os
 import secrets
@@ -17,8 +18,12 @@ import uuid
 from pathlib import Path
 
 
-def seed_account(directory: Path) -> tuple[str, str, str]:
+def seed_account(directory: Path) -> tuple[str, str, str, str]:
     account, device, token = str(uuid.uuid4()), str(uuid.uuid4()), secrets.token_hex(32)
+    password = secrets.token_urlsafe(32)
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100_000)
+    password_hash = "pbkdf2$100000$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
     for path in (directory / "v3/d1").glob("*/*.sqlite"):
         connection = sqlite3.connect(path)
         try:
@@ -28,8 +33,8 @@ def seed_account(directory: Path) -> tuple[str, str, str]:
                 continue
             with connection:
                 connection.execute(
-                    "INSERT INTO users(id,email,password_hash) VALUES(?,?,?)",
-                    (account, "test@example.test", "unused"),
+                    "INSERT INTO users(id,email,password_hash,email_verified) VALUES(?,?,?,1)",
+                    (account, "test@example.test", password_hash),
                 )
                 connection.execute(
                     "INSERT INTO sessions(id,user_id,token_hash,expires_at) "
@@ -49,7 +54,7 @@ def seed_account(directory: Path) -> tuple[str, str, str]:
                     "VALUES(?,?,?,?,?)",
                     (account, device, "test", "{}", int(time.time() * 1000)),
                 )
-            return account, device, token
+            return account, device, token, password
         finally:
             connection.close()
     raise RuntimeError("Local D1 database not found")
@@ -96,7 +101,7 @@ def main() -> None:
                 stderr=subprocess.STDOUT,
                 check=True,
             )
-        account, device, token = seed_account(directory)
+        account, device, token, password = seed_account(directory)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -141,10 +146,12 @@ def main() -> None:
                     VECTORA_TEST_SERVICES_ACCOUNT=account,
                     VECTORA_TEST_SERVICES_DEVICE=device,
                     VECTORA_TEST_SERVICES_ALLOW_WRITE="1",
+                    VECTORA_TEST_SERVICES_PASSWORD=password,
                 )
                 env.setdefault("CARGO_BUILD_JOBS", "1")
                 env.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
                 for test in (
+                    "services::session::live_tests::login_and_revoke",
                     "services::resource_sync::tests::live_services_resource_roundtrip",
                     "services::oauth_broker::live_tests::broker_start_and_pending_against_services",
                 ):

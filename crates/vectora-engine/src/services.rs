@@ -21,6 +21,7 @@ mod memory_bucket;
 mod oauth_broker;
 mod reconciliation;
 mod resource_sync;
+mod session;
 mod sqlite_sync;
 mod sync_buckets;
 mod sync_mcp;
@@ -37,6 +38,7 @@ pub use reconciliation::{
     LocalSyncStore, ResourceKey, SyncAction, SyncBase, SyncReport, reconcile_resources,
 };
 pub use resource_sync::{ResourceKind, ResourceRevision};
+pub use session::ServicesSession;
 pub use sqlite_sync::SqliteSyncStore;
 pub use sync_buckets::BucketTarget;
 
@@ -282,24 +284,30 @@ pub struct ServicesClient {
     http: Client,
 }
 
+fn validate_base(base: &str, timeout: Duration) -> Result<Url, ServicesError> {
+    let mut base = Url::parse(base).map_err(|_| ServicesError::Invalid)?;
+    let loopback = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if (base.scheme() != "https" && !(base.scheme() == "http" && loopback))
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+        || timeout.is_zero()
+    {
+        return Err(ServicesError::Invalid);
+    }
+    if !base.path().ends_with('/') {
+        base.set_path(&format!("{}/", base.path()));
+    }
+    Ok(base)
+}
+
 impl ServicesClient {
     /// HTTPS is required except for loopback development servers.
     pub fn new(base: &str, token: String, timeout: Duration) -> Result<Self, ServicesError> {
-        let mut base = Url::parse(base).map_err(|_| ServicesError::Invalid)?;
-        let loopback = matches!(base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if (base.scheme() != "https" && !(base.scheme() == "http" && loopback))
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-            || token.trim().is_empty()
-            || token.chars().any(char::is_control)
-            || timeout.is_zero()
-        {
+        let base = validate_base(base, timeout)?;
+        if token.trim().is_empty() || token.chars().any(char::is_control) {
             return Err(ServicesError::Invalid);
-        }
-        if !base.path().ends_with('/') {
-            base.set_path(&format!("{}/", base.path()));
         }
         let mut headers = reqwest::header::HeaderMap::new();
         let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
