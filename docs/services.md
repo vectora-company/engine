@@ -179,3 +179,16 @@ concorrentes retornam 409. Os tipos aceitos são `skills`, `mcp` e
 `POST /v1/services/sync` executa uma passagem de sincronização para a conta
 configurada e retorna as chaves aplicadas e em conflito. Credenciais exigem o
 fluxo protegido específico. A ativação de recursos permanece explícita.
+
+Para validar o início e a consulta pendente do broker OAuth contra um
+Services de teste, configure também `VECTORA_TEST_SERVICES_DEVICE` com um
+dispositivo UUID cadastrado na conta Pro de teste e habilite GitHub no
+Worker. Com as variáveis de conta e escrita descritas acima, execute
+
+```bash
+cargo test -p vectora-engine --lib --locked services::oauth_broker::live_tests::broker_start_and_pending_against_services -- --ignored --exact --test-threads=1
+```
+
+O teste cria uma transação pendente e verifica o isolamento por dispositivo.
+A conclusão e a renovação exigem autorização no provedor e são cobertas
+separadamente pelos testes do Worker.

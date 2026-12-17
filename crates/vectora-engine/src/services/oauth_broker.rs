@@ -308,3 +308,51 @@ mod tests {
         assert!(token.into_token().is_err());
     }
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an authorized Services test account and enrolled device"]
+    async fn broker_start_and_pending_against_services() {
+        assert_eq!(
+            std::env::var("VECTORA_TEST_SERVICES_ALLOW_WRITE").as_deref(),
+            Ok("1")
+        );
+        let url = std::env::var("VECTORA_TEST_SERVICES_URL").unwrap();
+        let token = std::env::var("VECTORA_TEST_SERVICES_TOKEN").unwrap();
+        let account = std::env::var("VECTORA_TEST_SERVICES_ACCOUNT").unwrap();
+        let device = std::env::var("VECTORA_TEST_SERVICES_DEVICE").unwrap();
+        let client = ServicesClient::new(&url, token, std::time::Duration::from_secs(15)).unwrap();
+        assert_eq!(client.account().await.unwrap().id, account);
+        assert!(matches!(
+            client
+                .begin_broker_oauth("github", &device, BrokerConsent::Deny)
+                .await,
+            Err(ServicesError::Forbidden)
+        ));
+        let mut transaction = client
+            .begin_broker_oauth("github", &device, BrokerConsent::Allow)
+            .await
+            .unwrap();
+        assert!(
+            client
+                .poll_broker_oauth(&transaction)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let original = transaction.device.clone();
+        transaction.device = "00000000-0000-0000-0000-000000000000".into();
+        assert!(client.poll_broker_oauth(&transaction).await.is_err());
+        transaction.device = original;
+        assert!(
+            client
+                .poll_broker_oauth(&transaction)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}
