@@ -53,3 +53,19 @@ SHA-256 dos arquivos usados
 
 - GGUF `2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d`
 - Tokenizer `9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c`
+
+### Validação pelo crate completo
+
+Em 17 de dezembro de 2026, o teste `local_model_streams_and_completes`
+passou com os pesos e o tokenizer acima usando a feature `candle` no crate
+completo. O exemplo `candle_reference` registrou 853 ms de carga,
+9.671 ms de geração e 285.364 KiB de pico residente. A execução usou CPU
+Intel i5-1135G7, Linux, perfil dev sem debuginfo, contexto de 512 tokens e
+até 16 tokens de saída com temperatura zero. Os números correspondem a uma
+execução local.
+
+As revisões dos arquivos foram
+[`09816acd5d99df7be770d85ea30822623dab342c`](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/tree/09816acd5d99df7be770d85ea30822623dab342c)
+para os pesos e
+[`12fd25f77366fa6b3b4b768ec3050bf629380bac`](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac)
+para o tokenizer.
