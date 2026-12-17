@@ -1008,6 +1008,20 @@ pub async fn sqlite_ledger_restore(
 }
 
 #[napi]
+pub async fn services_catalog(config_json: String, operation_json: String) -> Result<String> {
+    let config: vectora_engine::services::CatalogConfig = serde_json::from_str(&config_json)
+        .map_err(|_| Error::from_reason("invalid Services configuration"))?;
+    let operation = serde_json::from_str(&operation_json)
+        .map_err(|_| Error::from_reason("invalid Services catalog operation"))?;
+    encode_json(
+        &config
+            .execute(operation)
+            .await
+            .map_err(|e| Error::from_reason(e.to_string()))?,
+    )
+}
+
+#[napi]
 pub async fn graph_store_operation(config_json: String, operation_json: String) -> Result<String> {
     let config: vectora_engine::storage::graph::GraphStoreSettings =
         serde_json::from_str(&config_json)

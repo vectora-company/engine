@@ -866,6 +866,7 @@ export interface FallbackRerankSettings {
 interface NativeBinding {
   storageValidateSelection(selectionJson: string): string;
   storageCapabilities(selectionJson: string): string;
+  servicesCatalog(configJson: string, operationJson: string): Promise<string>;
   graphStoreOperation(
     configJson: string,
     operationJson: string,
@@ -1786,6 +1787,31 @@ export function storageCapabilities(
   return JSON.parse(
     native.storageCapabilities(JSON.stringify(selection)),
   ) as StorageCapabilities;
+}
+
+export type ServicesLibraryKind = "skills" | "mcp" | "memory-buckets";
+
+export interface ServicesCatalogConfig {
+  base_url: string;
+  token: string;
+  account_id: string;
+  scope: string;
+  directory: string;
+}
+
+export type ServicesCatalogOperation =
+  | { operation: "account" | "organizations" | "installed" }
+  | { operation: "list"; kind: ServicesLibraryKind; query?: string | null }
+  | { operation: "install"; kind: ServicesLibraryKind; slug: string; version: string };
+
+/** Access the Services catalog with an explicitly identified account and cache. */
+export async function servicesCatalog(
+  config: ServicesCatalogConfig,
+  operation: ServicesCatalogOperation,
+): Promise<JsonValue> {
+  return JSON.parse(await native.servicesCatalog(
+    JSON.stringify(config), JSON.stringify(operation),
+  )) as JsonValue;
 }
 
 /** Execute one portable graph operation or a parameterized FalkorDB Cypher query. */

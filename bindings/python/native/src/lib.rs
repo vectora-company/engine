@@ -1085,6 +1085,21 @@ fn sqlite_ledger_restore<'py>(
 }
 
 #[pyfunction]
+fn services_catalog<'py>(
+    py: Python<'py>,
+    config_json: String,
+    operation_json: String,
+) -> PyResult<Bound<'py, PyAny>> {
+    future_into_py(py, async move {
+        let config: vectora_engine::services::CatalogConfig = serde_json::from_str(&config_json)
+            .map_err(|_| py_error("invalid Services configuration"))?;
+        let operation = serde_json::from_str(&operation_json)
+            .map_err(|_| py_error("invalid Services catalog operation"))?;
+        encode_json(&config.execute(operation).await.map_err(py_error)?)
+    })
+}
+
+#[pyfunction]
 fn graph_store_operation<'py>(
     py: Python<'py>,
     config_json: String,
@@ -3367,6 +3382,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate_verification_json, module)?)?;
     module.add_function(wrap_pyfunction!(storage_validate_selection, module)?)?;
     module.add_function(wrap_pyfunction!(storage_capabilities, module)?)?;
+    module.add_function(wrap_pyfunction!(services_catalog, module)?)?;
     module.add_function(wrap_pyfunction!(graph_store_operation, module)?)?;
     module.add_function(wrap_pyfunction!(sqlite_ledger_append, module)?)?;
     module.add_function(wrap_pyfunction!(sqlite_ledger_append_checkpointed, module)?)?;

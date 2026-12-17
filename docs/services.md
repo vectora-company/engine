@@ -155,3 +155,13 @@ confere a identidade antes de gravar. Mantenha o token fora do Git.
 ```bash
 cargo test -p vectora-engine --lib --locked services::resource_sync::tests::live_services_resource_roundtrip -- --ignored --exact --test-threads=1
 ```
+
+### Catálogo nos hosts
+
+Python expõe `services_catalog(config, operation)` e TypeScript expõe
+`servicesCatalog(config, operation)`. A configuração inclui `base_url`,
+`token`, `account_id`, `scope` e `directory`. As operações disponíveis são
+`account`, `organizations`, `list`, `install` e `installed`. A instalação
+verifica a conta e o checksum antes de gravar no cache local. A ativação
+continua explícita. A listagem `installed` lê o cache local sem rede.
+O cliente Go oferece operações equivalentes por HTTP no engine-server.
