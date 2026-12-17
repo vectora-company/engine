@@ -6,15 +6,18 @@ O cliente limita respostas a 25 MiB, rejeita redirecionamentos e verifica SHA-25
 
 O token da conta é passado em `X-Vectora-Token`. O host deve proteger e renovar essa credencial. A abertura de relay retorna uma credencial sensível e a verificação de concessão deve ser repetida pelo host durante o uso.
 
-O cliente não altera os fluxos locais de OAuth, skills, MCP ou armazenamento. O endpoint de resultado OAuth do Services exige um segredo exclusivo do servidor e não pode ser chamado diretamente pelo desktop. A integração de entrega segura de resultados e os endpoints de backup e sincronização dependem de contratos adicionais no Services.
+Os fluxos locais de OAuth, skills, MCP e armazenamento funcionam sem conta Services. A integração opcional usa consentimento explícito para encaminhar credenciais. O broker recebe o callback no servidor e entrega o resultado uma única vez ao dispositivo associado à transação.
 
 ## Conta, catálogo e instalação
 
 O cliente consulta organizações e provedores OAuth. `start_oauth` gera um
 state aleatório e devolve a URL de autorização. O host deve associar o state à
 conta e ao dispositivo antes de abrir a URL. A recuperação de resultados exige
-um broker confidencial autorizado pelo Services. O segredo desse broker não
-deve ser distribuído com a Engine.
+um broker confidencial autorizado pelo Services. Para o fluxo de dispositivo,
+use `begin_broker_oauth` com `BrokerConsent::Allow`, mantenha a transação
+privada e consulte `store_broker_result` até concluir ou expirar.
+`refresh_broker_credential` coordena a renovação no armazenamento local.
+O segredo do broker permanece no servidor.
 
 `LibraryStore` guarda artefatos por escopo, valida tamanho e SHA-256 e publica
 o diretório somente após a gravação dos arquivos. Os arquivos são mantidos como
@@ -62,7 +65,9 @@ automaticamente para a rede local.
 e vincula o conteúdo ao escopo. A inclusão de credenciais exige consentimento
 explícito na exportação e na importação. A guarda da chave, a resolução de
 conflitos e o transporte remoto dependem do host. Os contratos atuais do
-Services não oferecem armazenamento remoto de backups.
+Services armazena revisões cifradas de credenciais mediante consentimento.
+A exclusão usa a revisão esperada. O host deve guardar a chave de recuperação
+fora do Services e disponibilizá-la ao dispositivo de destino por um canal seguro.
 
 ## Conexões MCP e buckets locais
 
