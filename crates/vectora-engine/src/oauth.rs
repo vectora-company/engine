@@ -656,6 +656,121 @@ mod tests {
         }
     }
 
+    struct ProcessStore(std::path::PathBuf);
+
+    #[async_trait]
+    impl TokenStore for ProcessStore {
+        async fn acquire(
+            &self,
+            scope: &CredentialScope,
+        ) -> Result<Box<dyn TokenLease>, OAuthError> {
+            file_token_lease(&self.0, scope).await
+        }
+        async fn load(&self, _: &CredentialScope) -> Result<Option<OAuthToken>, OAuthError> {
+            let bytes = std::fs::read(self.0.join("token.json")).map_err(|_| OAuthError::Store)?;
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| OAuthError::Store)
+        }
+        async fn save(&self, _: &CredentialScope, token: &OAuthToken) -> Result<(), OAuthError> {
+            let bytes = serde_json::to_vec(token).map_err(|_| OAuthError::Store)?;
+            std::fs::write(self.0.join("token.json"), bytes).map_err(|_| OAuthError::Store)
+        }
+        async fn delete(&self, _: &CredentialScope) -> Result<(), OAuthError> {
+            Err(OAuthError::Store)
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "subprocess helper for cross-process refresh regression"]
+    async fn refresh_child() {
+        let directory = std::env::var_os("ENGINE_TEST_REFRESH_DIR").unwrap().into();
+        let endpoint = std::env::var("ENGINE_TEST_REFRESH_ENDPOINT").unwrap();
+        let manager = OAuthManager::new(
+            OAuthConfig {
+                authorization_endpoint: "https://example.org/auth".parse().unwrap(),
+                token_endpoint: endpoint.parse().unwrap(),
+                revocation_endpoint: None,
+                client_id: "client".into(),
+                client_secret: None,
+                redirect_uri: "http://localhost/callback".parse().unwrap(),
+                scopes: vec![],
+            },
+            Arc::new(ProcessStore(directory)),
+        )
+        .unwrap();
+        let scope = CredentialScope {
+            user: "account".into(),
+            integration: "provider".into(),
+        };
+        let token = manager.credential(&scope).await.unwrap();
+        assert_eq!(token.access_token, "rotated");
+    }
+
+    #[tokio::test]
+    async fn independent_processes_refresh_a_rotating_token_once() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            process::Command,
+        };
+        let directory =
+            std::env::temp_dir().join(format!("engine-refresh-test-{}", random().unwrap()));
+        std::fs::create_dir(&directory).unwrap();
+        let initial = OAuthToken {
+            access_token: "expired".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_at_ms: Some(0),
+        };
+        std::fs::write(
+            directory.join("token.json"),
+            serde_json::to_vec(&initial).unwrap(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let count = socket.read(&mut request).await.unwrap();
+            assert!(count > 0);
+            let body =
+                r#"{"access_token":"rotated","refresh_token":"new-refresh","expires_in":3600}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+            tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept())
+                .await
+                .is_err()
+        });
+        let executable = std::env::current_exe().unwrap();
+        let mut children = Vec::new();
+        for _ in 0..2 {
+            children.push(
+                Command::new(&executable)
+                    .args(["--ignored", "--exact", "oauth::tests::refresh_child"])
+                    .env("ENGINE_TEST_REFRESH_DIR", &directory)
+                    .env("ENGINE_TEST_REFRESH_ENDPOINT", &endpoint)
+                    .kill_on_drop(true)
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        for child in children {
+            let output = child.wait_with_output().await.unwrap();
+            assert!(output.status.success(), "refresh subprocess failed");
+        }
+        assert!(
+            server.await.unwrap(),
+            "refresh token was exchanged more than once"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[tokio::test]
     async fn uncertain_exchange_cannot_replay_the_callback() {
         use tokio::{io::AsyncReadExt, net::TcpListener};
