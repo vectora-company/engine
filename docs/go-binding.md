@@ -34,6 +34,13 @@ return err
 ```
 
 O consumidor fornece `request` com IDs únicos e configuração válida no servidor.
+Para uma resposta textual sem ferramentas, `Complete(ctx, request)` cria a run
+e agrega os deltas até o terminal `completed`. O método rejeita ferramentas,
+eventos de outra run, sequências repetidas, intervenção do host e respostas
+incompletas. O limite de texto agregado é 4 MiB. O resultado contém o ID da run.
+Se o contexto expirar, a run remota pode continuar. Use `Cancel` com o ID
+conhecido e um novo contexto para solicitar cancelamento. Preserve o ID e a
+chave de idempotência antes de iniciar para recuperar uma admissão incerta.
 O módulo usa Go Modules diretamente a partir do repositório. Nenhuma publicação
 de produção foi realizada. O servidor Rust deve ser instalado separadamente.
 O CI verifica Linux, macOS e Windows. Outras plataformas ainda não têm validação

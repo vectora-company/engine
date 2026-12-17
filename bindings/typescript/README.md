@@ -50,7 +50,10 @@ dos contratos é verificada pelos testes da binding. Node.js 22.13 ou superior
 
 O workflow `npm package verification` constrói e testa cada addon na plataforma
 correspondente, monta o tarball e verifica a instalação em um projeto isolado.
-A publicação é simulada com `npm publish --dry-run`. A publicação real exige um
+A etapa `node utils/verify_npm_registry.mjs bindings/typescript`, executada na
+raiz após montar os addons, publica e instala o pacote em um registro descartável
+de loopback, verifica a importação e chama contratos nativos. O workflow também
+executa `npm publish --dry-run`. A publicação de produção exige um
 release autorizado e credenciais da organização npm. Em plataformas sem addon
 compatível, compile a binding a partir do código-fonte com Rust e as dependências
 de desenvolvimento do repositório.
