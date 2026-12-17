@@ -303,6 +303,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Start JetStream
         run: docker run -d --name engine-test-nats -p 127.0.0.1:4222:4222 nats:2.15.4 -js
+      - name: Enable Redis keyspace notifications
+        run: docker exec "${{ job.services.redis.id }}" redis-cli CONFIG SET notify-keyspace-events KEA
       - name: Wait for live services
         run: |
           for attempt in $(seq 1 60); do
