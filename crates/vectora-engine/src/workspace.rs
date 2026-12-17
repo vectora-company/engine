@@ -1,0 +1,399 @@
+//! Rooted workspace access using platform-enforced path resolution.
+#[cfg(any(target_os = "linux", test))]
+use std::path::Component;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{fs, io::Read};
+
+use crate::{
+    chat::{ToolArguments, ToolCall},
+    harness::{TOOL_CONTRACT_VERSION, ToolContract, ToolEffect, ToolIdempotency},
+};
+#[cfg(target_os = "linux")]
+use serde_json::Value;
+use serde_json::json;
+
+const MAX_FILE_BYTES: u64 = 64 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_ENTRIES: usize = 200;
+
+pub struct Workspace {
+    #[cfg(target_os = "linux")]
+    root: rustix::fd::OwnedFd,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn permitted(path: &Path) -> bool {
+    path.components().all(|component| match component {
+        Component::CurDir => true,
+        Component::Normal(name) => {
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            !matches!(name.as_str(), ".git" | ".ssh" | ".aws" | ".gnupg")
+                && !name.starts_with(".env")
+                && ![".pem", ".key", ".p12", ".pfx"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        _ => false,
+    })
+}
+
+impl Workspace {
+    /// Produce a unified diff and the digest required for a subsequent edit.
+    pub fn preview(
+        &self,
+        relative: &Path,
+        content: &str,
+    ) -> Result<(String, String), &'static str> {
+        use sha2::{Digest, Sha256};
+        if content.len() as u64 > MAX_FILE_BYTES {
+            return Err("content exceeds limit");
+        }
+        let path = relative.to_str().ok_or("invalid path")?;
+        let original = self.execute(&ToolCall {
+            id: "preview".into(),
+            name: "workspace_read".into(),
+            arguments: ToolArguments::from_json(&json!({"path":path}).to_string()),
+        })?;
+        let digest: String = Sha256::digest(original.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let old: Vec<_> = original.split_inclusive('\n').collect();
+        let new: Vec<_> = content.split_inclusive('\n').collect();
+        let mut diff = format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
+            usize::from(!old.is_empty()),
+            old.len(),
+            usize::from(!new.is_empty()),
+            new.len()
+        );
+        for (prefix, lines) in [('-', old), ('+', new)] {
+            for line in lines {
+                diff.push(prefix);
+                diff.push_str(line);
+                if !line.ends_with('\n') {
+                    diff.push_str("\n\\ No newline at end of file\n");
+                }
+            }
+        }
+        Ok((digest, diff))
+    }
+    /// Replace a UTF-8 file atomically. An absent digest requests creation only.
+    /// Writers using this API serialize on the parent directory. External
+    /// writers must cooperate with that lock to guarantee compare-and-swap.
+    #[cfg(target_os = "linux")]
+    pub fn replace(
+        &self,
+        relative: &Path,
+        expected_sha256: Option<&str>,
+        content: &str,
+    ) -> Result<String, &'static str> {
+        use rustix::fs::{
+            AtFlags, Mode, OFlags, RenameFlags, openat, renameat, renameat_with, unlinkat,
+        };
+        use sha2::{Digest, Sha256};
+        use std::{
+            io::Write,
+            os::unix::fs::{MetadataExt, PermissionsExt},
+        };
+        fn digest(bytes: &[u8]) -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        }
+        if content.len() as u64 > MAX_FILE_BYTES || !permitted(relative) {
+            return Err("path or content denied");
+        }
+        let name = relative
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid file name")?;
+        let parent = relative
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let directory = fs::File::from(self.resolve(parent, true)?);
+        directory.lock().map_err(|_| "directory lock failed")?;
+        let mut mode = None;
+        if let Some(expected) = expected_sha256 {
+            let fd = openat(
+                &directory,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| "file unavailable")?;
+            let file = fs::File::from(fd);
+            let metadata = file.metadata().map_err(|_| "file unavailable")?;
+            if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_FILE_BYTES {
+                return Err("expected a regular file");
+            }
+            mode = Some(metadata.permissions().mode() & 0o777);
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "file unavailable")?;
+            if bytes.len() as u64 > MAX_FILE_BYTES || digest(&bytes) != expected {
+                return Err("file changed");
+            }
+        }
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| "random source unavailable")?;
+        let temporary = format!(".engine-write-{}", digest(&random));
+        let fd = openat(
+            &directory,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|_| "temporary file unavailable")?;
+        let result = (|| {
+            let mut file = fs::File::from(fd);
+            file.write_all(content.as_bytes())
+                .map_err(|_| "write failed")?;
+            if let Some(mode) = mode {
+                file.set_permissions(fs::Permissions::from_mode(mode))
+                    .map_err(|_| "permission update failed")?;
+            }
+            file.sync_all().map_err(|_| "sync failed")?;
+            if expected_sha256.is_some() {
+                renameat(&directory, temporary.as_str(), &directory, name)
+                    .map_err(|_| "replace failed")?;
+            } else {
+                renameat_with(
+                    &directory,
+                    temporary.as_str(),
+                    &directory,
+                    name,
+                    RenameFlags::NOREPLACE,
+                )
+                .map_err(|_| "file already exists or creation failed")?;
+            }
+            directory.sync_all().map_err(|_| "directory sync failed")?;
+            Ok(digest(content.as_bytes()))
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
+        }
+        result
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn replace(&self, _: &Path, _: Option<&str>, _: &str) -> Result<String, &'static str> {
+        Err("secure workspace writes are unavailable on this platform")
+    }
+    #[cfg(target_os = "linux")]
+    pub fn open(path: &Path) -> Result<Self, &'static str> {
+        use rustix::fs::{Mode, OFlags, open};
+        let root = open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| "workspace unavailable")?;
+        Ok(Self { root })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn open(_: &Path) -> Result<Self, &'static str> {
+        Err("secure workspace access is unavailable on this platform")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resolve(
+        &self,
+        relative: &Path,
+        directory: bool,
+    ) -> Result<rustix::fd::OwnedFd, &'static str> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+        if !permitted(relative) {
+            return Err("path denied");
+        }
+        let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        if directory {
+            flags |= OFlags::DIRECTORY;
+        }
+        openat2(
+            &self.root,
+            relative,
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )
+        .map_err(|_| "path unavailable or denied")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn execute(&self, call: &ToolCall) -> Result<String, &'static str> {
+        use rustix::fs::{Dir, FileType};
+        let ToolArguments::Object { value } = &call.arguments else {
+            return Err("invalid arguments");
+        };
+        let relative = value.get("path").and_then(Value::as_str).unwrap_or(".");
+        match call.name.as_str() {
+            "workspace_read" => {
+                let fd = self.resolve(Path::new(relative), false)?;
+                let file = fs::File::from(fd);
+                use std::os::unix::fs::MetadataExt;
+                let metadata = file.metadata().map_err(|_| "file unavailable")?;
+                if !metadata.is_file() || metadata.nlink() != 1 {
+                    return Err("expected a regular file");
+                }
+                let mut bytes = Vec::new();
+                file.take(MAX_FILE_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| "file unavailable")?;
+                if bytes.len() as u64 > MAX_FILE_BYTES {
+                    return Err("file exceeds read limit");
+                }
+                String::from_utf8(bytes).map_err(|_| "file is not UTF-8")
+            }
+            "workspace_list" => {
+                let fd = self.resolve(Path::new(relative), true)?;
+                let mut dir = Dir::read_from(&fd).map_err(|_| "directory unavailable")?;
+                let mut entries = Vec::new();
+                while let Some(entry) = dir.read() {
+                    let entry = entry.map_err(|_| "entry unavailable")?;
+                    let name = entry.file_name().to_string_lossy();
+                    if name == "."
+                        || name == ".."
+                        || !permitted(Path::new(name.as_ref()))
+                        || entry.file_type() == FileType::Symlink
+                    {
+                        continue;
+                    }
+                    entries.push(
+                        json!({"name":name, "directory":entry.file_type() == FileType::Directory}),
+                    );
+                    if entries.len() > MAX_ENTRIES {
+                        return Err("directory exceeds entry limit");
+                    }
+                }
+                entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                serde_json::to_string(&entries).map_err(|_| "encoding failed")
+            }
+            _ => Err("unknown workspace tool"),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn execute(&self, _: &ToolCall) -> Result<String, &'static str> {
+        Err("secure workspace access is unavailable on this platform")
+    }
+}
+
+pub fn is_tool(name: &str) -> bool {
+    matches!(name, "workspace_read" | "workspace_list")
+}
+
+pub fn contracts() -> Vec<ToolContract> {
+    [
+        (
+            "workspace_read",
+            "Read a UTF-8 file within the workspace.",
+            true,
+        ),
+        (
+            "workspace_list",
+            "List entries in a workspace directory.",
+            false,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, description, required)| ToolContract {
+        contract_version: TOOL_CONTRACT_VERSION,
+        schema_version: "1".into(),
+        name: name.into(),
+        description: Some(description.into()),
+        input_schema: json!({
+            "type":"object", "properties":{"path":{"type":"string"}},
+            "required": if required { vec!["path"] } else { vec![] },
+            "additionalProperties":false
+        }),
+        output_schema: None,
+        required_capability: "workspace.read".into(),
+        timeout_ms: 1000,
+        effect: ToolEffect::ReadOnly,
+        idempotency: ToolIdempotency::Idempotent,
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn atomic_writes_require_the_current_digest() {
+        let root =
+            std::env::temp_dir().join(format!("engine-workspace-write-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        let path = Path::new("file.txt");
+        let digest = workspace.replace(path, None, "first").unwrap();
+        assert!(workspace.replace(path, None, "overwrite").is_err());
+        assert!(workspace.replace(path, Some("wrong"), "overwrite").is_err());
+        workspace.replace(path, Some(&digest), "second").unwrap();
+        assert!(workspace.replace(path, Some(&digest), "stale").is_err());
+        assert!(
+            workspace
+                .replace(Path::new("../escape"), None, "bad")
+                .is_err()
+        );
+        std::os::unix::fs::symlink(root.join("file.txt"), root.join("link")).unwrap();
+        assert!(
+            workspace
+                .replace(Path::new("link"), Some(&digest), "bad")
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(root.join("file.txt")).unwrap(), "second");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reads_only_regular_files_inside_the_workspace() {
+        let root = std::env::temp_dir().join(format!(
+            "engine-workspace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("hello.txt"), "hello").unwrap();
+        fs::write(root.join(".env"), "secret").unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        let call = |path: &str| ToolCall {
+            id: "call".into(),
+            name: "workspace_read".into(),
+            arguments: ToolArguments::from_json(&json!({"path":path}).to_string()),
+        };
+        assert_eq!(workspace.execute(&call("hello.txt")).unwrap(), "hello");
+        assert!(workspace.execute(&call("../hello.txt")).is_err());
+        assert!(workspace.execute(&call(".env")).is_err());
+        #[cfg(target_os = "linux")]
+        {
+            std::os::unix::fs::symlink(root.join("hello.txt"), root.join("link")).unwrap();
+            assert!(workspace.execute(&call("link")).is_err());
+            fs::hard_link(root.join(".env"), root.join("disguised.txt")).unwrap();
+            assert!(workspace.execute(&call("disguised.txt")).is_err());
+            std::os::unix::fs::symlink(std::env::temp_dir(), root.join("outside")).unwrap();
+            assert!(workspace.execute(&call("outside/anything")).is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_rejects_escape_and_sensitive_paths() {
+        assert!(!permitted(Path::new("../outside")));
+        assert!(!permitted(Path::new(".git/config")));
+        assert!(!permitted(Path::new("sub/.env.local")));
+        assert!(!permitted(Path::new("key.pem")));
+        assert!(permitted(Path::new("src/main.rs")));
+    }
+}
