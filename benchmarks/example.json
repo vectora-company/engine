@@ -1,0 +1,15 @@
+{
+  "endpoint_env": "BENCH_UPSTREAM",
+  "key_env": "BENCH_API_KEY",
+  "repetitions": 5,
+  "timeout_seconds": 600,
+  "agents": {
+    "engine": {"common": ["python3", "{adapter}", "engine", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "engine", "default", "{endpoint}", "{prompt}"]},
+    "goose": {"common": ["python3", "{adapter}", "goose", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "goose", "default", "{endpoint}", "{prompt}"]},
+    "opencode": {"common": ["python3", "{adapter}", "opencode", "common", "{endpoint}", "{prompt}"], "default": ["python3", "{adapter}", "opencode", "default", "{endpoint}", "{prompt}"]}
+  },
+  "tasks": [
+    {"id": "arithmetic", "prompt": "Return only the integer result of 17 times 23.", "pattern": "\\b391\\b"},
+    {"id": "reasoning", "prompt": "Return only the next number in the sequence 2, 4, 8, 16.", "pattern": "\\b32\\b"}
+  ]
+}
