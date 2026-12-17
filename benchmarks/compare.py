@@ -73,26 +73,33 @@ def cgroup_memory(root):
 class UsageProxy(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, upstream, key):
+    def __init__(self, upstream, key, stream_usage=True):
         super().__init__(("127.0.0.1", 0), ProxyHandler)
         self.upstream = upstream.rstrip("/")
         self.key = key
+        self.stream_usage = stream_usage
         self.events = []
         self.lock = threading.Lock()
 
 
-def prepare_proxy_request(path, body):
-    """Strip tool declarations in the common, text-only benchmark mode."""
+def prepare_proxy_request(path, body, stream_usage=False):
+    """Normalize common-mode tools and request usage from compatible servers."""
     common = path.startswith("/common/")
     if common:
         path = path.removeprefix("/common")
-        if body and path.split("?")[0].endswith("/chat/completions"):
-            data = json.loads(body)
-            if not isinstance(data, dict):
-                raise ValueError("invalid completion request")
+    if body and path.split("?")[0].endswith("/chat/completions"):
+        data = json.loads(body)
+        if not isinstance(data, dict):
+            raise ValueError("invalid completion request")
+        if common:
             for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
                 data.pop(field, None)
-            body = json.dumps(data).encode()
+        if stream_usage and data.get("stream"):
+            options = data.get("stream_options") or {}
+            if not isinstance(options, dict):
+                raise ValueError("invalid stream options")
+            data["stream_options"] = {**options, "include_usage": True}
+        body = json.dumps(data).encode()
     return path, body, common
 
 
@@ -114,7 +121,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         body = self.rfile.read(length) if length else None
         try:
-            path, body, common = prepare_proxy_request(self.path, body)
+            path, body, common = prepare_proxy_request(self.path, body, self.server.stream_usage)
         except (ValueError, UnicodeError):
             self.send_error(400)
             return
@@ -271,7 +278,7 @@ def main():
     upstream = os.environ[config["endpoint_env"]]
     key = os.environ.get(config.get("key_env", ""), "")
     args.output.mkdir(parents=True, exist_ok=False)
-    proxy = UsageProxy(upstream, key)
+    proxy = UsageProxy(upstream, key, config.get("stream_usage", True))
     thread = threading.Thread(target=proxy.serve_forever, daemon=True)
     thread.start()
     endpoint = f"http://127.0.0.1:{proxy.server_port}/v1"
