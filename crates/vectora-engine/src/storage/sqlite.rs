@@ -11,6 +11,7 @@ pub mod automations;
 mod backup;
 mod conversation;
 pub mod sessions;
+pub mod tool_programs;
 pub use backup::{BackupReport, verify_backup};
 pub use conversation::{
     CONVERSATION_STORE_CONTRACT_VERSION, ConversationCursor, ConversationEventDraft,
