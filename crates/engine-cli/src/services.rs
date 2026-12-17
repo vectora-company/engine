@@ -1,7 +1,8 @@
 //! Explicit, optional Services commands. Credentials are read from a host-owned file.
 use std::{env, error::Error, path::PathBuf, time::Duration};
 use vectora_engine::services::{
-    CredentialConsent, LibraryKind, LibraryStore, McpRegistry, ResourceKind, ServicesClient,
+    CredentialConsent, LibraryKind, LibraryStore, LocalSyncStore, McpRegistry, ResourceKey,
+    ResourceKind, ServicesClient, SqliteSyncStore,
 };
 
 fn required(name: &str) -> Result<String, Box<dyn Error>> {
@@ -95,7 +96,79 @@ async fn resources(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let account = required("ENGINE_SERVICES_ACCOUNT_ID")?;
+    let remote_scope =
+        env::var("ENGINE_SERVICES_REMOTE_SCOPE").unwrap_or_else(|_| "account".into());
+    let scope = serde_json::to_string(&(&account, &remote_scope))?;
+    let mut store =
+        SqliteSyncStore::open(&PathBuf::from(required("ENGINE_SERVICES_SYNC_DB")?), &scope)?;
+    let operation = args
+        .first()
+        .map(String::as_str)
+        .ok_or("sync requires an operation")?;
+    if operation == "run" && args.len() == 1 {
+        let client = client()?;
+        if client.account().await?.id != account {
+            return Err("Services account mismatch".into());
+        }
+        let report = client
+            .sync_resources(&remote_scope, &mut store, CredentialConsent::Exclude)
+            .await?;
+        println!(
+            "applied: {:?}\nconflicts: {:?}",
+            report.applied, report.conflicts
+        );
+        return Ok(());
+    }
+    if operation == "list" && args.len() == 1 {
+        println!("{:?}", store.snapshot()?);
+        return Ok(());
+    }
+    let kind = match args.get(1).map(String::as_str) {
+        Some("skills") => ResourceKind::Skills,
+        Some("mcp") => ResourceKind::Mcp,
+        Some("memory-buckets") => ResourceKind::MemoryBuckets,
+        _ => return Err("sync supports skills, mcp and memory-buckets".into()),
+    };
+    let key = ResourceKey {
+        kind,
+        id: args.get(2).ok_or("resource id required")?.clone(),
+    };
+    match operation {
+        "put" if args.len() == 4 => {
+            let path = PathBuf::from(&args[3]);
+            if std::fs::metadata(&path)?.len() > 8 * 1024 * 1024 { return Err("resource too large".into()); }
+            let bytes = std::fs::read(path)?;
+            let snapshot = store.snapshot()?;
+            if snapshot.contains_key(&key) { return Err("resource exists; remove explicitly before replacing".into()); }
+            if !store.compare_and_set(&key, None, Some(&bytes))? { return Err("resource changed".into()); }
+        }
+        "get" if args.len() == 4 => {
+            let bytes = store.read(&key)?.ok_or("resource not found")?;
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+            let mut file = options.open(&args[3])?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        "remove" if args.len() == 3 => {
+            let snapshot = store.snapshot()?;
+            let digest = snapshot.get(&key).ok_or("resource not found")?;
+            if !store.compare_and_set(&key, Some(digest), None)? { return Err("resource changed".into()); }
+        }
+        _ => return Err("use sync run|list|put <kind> <id> <file>|get <kind> <id> <new-file>|remove <kind> <id>".into()),
+    }
+    Ok(())
+}
+
 pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if args.first().map(String::as_str) == Some("sync") {
+        return sync(&args[1..]).await;
+    }
     if args.first().map(String::as_str) == Some("devices") {
         let client = client()?;
         let account = required("ENGINE_SERVICES_ACCOUNT_ID")?;
