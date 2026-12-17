@@ -60,3 +60,7 @@ O modo comum remove declarações de ferramentas no proxy. O modo padrão
 preserva as configurações de cada agente. Os tempos sintéticos verificam o
 executor e a integração dos clientes. A qualidade e a latência de inferência
 exigem uma execução com um modelo real.
+
+O proxy solicita `stream_options.include_usage` em respostas streaming para
+coletar tokens. Defina `"stream_usage": false` na configuração quando o
+servidor não aceitar essa opção. Nesse caso a contagem pode ficar indisponível.

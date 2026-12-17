@@ -20,6 +20,13 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(common)
         self.assertEqual(unchanged, body)
 
+    def test_stream_usage_is_requested_only_when_enabled(self):
+        body = json.dumps({"stream": True, "stream_options": {"other": 1}}).encode()
+        _, updated, _ = compare.prepare_proxy_request("/v1/chat/completions", body, True)
+        self.assertEqual(json.loads(updated)["stream_options"], {"other": 1, "include_usage": True})
+        _, unchanged, _ = compare.prepare_proxy_request("/v1/chat/completions", body, False)
+        self.assertNotIn("include_usage", json.loads(unchanged)["stream_options"])
+
     def test_cache_is_not_billed_twice(self):
         usage = {"prompt_tokens": 100, "completion_tokens": 10,
                  "prompt_tokens_details": {"cached_tokens": 40}}
