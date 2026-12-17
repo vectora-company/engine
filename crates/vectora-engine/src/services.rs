@@ -19,6 +19,7 @@ mod oauth_broker;
 mod reconciliation;
 mod resource_sync;
 mod sqlite_sync;
+mod sync_buckets;
 mod sync_mcp;
 mod sync_skills;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
@@ -32,6 +33,7 @@ pub use reconciliation::{
 };
 pub use resource_sync::{ResourceKind, ResourceRevision};
 pub use sqlite_sync::SqliteSyncStore;
+pub use sync_buckets::BucketTarget;
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
 

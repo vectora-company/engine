@@ -293,6 +293,17 @@ pub trait VectorStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<VectorHit>, VectorError>;
 
+    /// Export all records in a scope. Implementations must reject an incomplete
+    /// export when the limit is exceeded.
+    async fn export_scope(
+        &self,
+        _collection: &str,
+        _scope: &str,
+        _limit: usize,
+    ) -> Result<Vec<VectorRecord>, VectorError> {
+        Err(VectorError::InvalidInput)
+    }
+
     async fn search_filtered(
         &self,
         collection: &str,
@@ -351,6 +362,18 @@ impl VectorStore for VectorStoreAdapter {
             Self::Qdrant(store) => store.delete(collection, scope, id).await,
         }
     }
+    async fn export_scope(
+        &self,
+        collection: &str,
+        scope: &str,
+        limit: usize,
+    ) -> Result<Vec<VectorRecord>, VectorError> {
+        match self {
+            Self::LanceDb(store) => store.export_scope(collection, scope, limit).await,
+            Self::Qdrant(store) => store.export_scope(collection, scope, limit).await,
+        }
+    }
+
     async fn search(
         &self,
         collection: &str,
@@ -524,6 +547,86 @@ impl VectorStore for LanceDbStore {
             .map_err(|_| VectorError::Storage)?;
         Ok(())
     }
+    async fn export_scope(
+        &self,
+        collection: &str,
+        scope: &str,
+        limit: usize,
+    ) -> Result<Vec<VectorRecord>, VectorError> {
+        use arrow_array::{Array, FixedSizeListArray, Float32Array, StringArray, UInt64Array};
+        use futures_util::TryStreamExt;
+        use lancedb::query::{ExecutableQuery, QueryBase};
+        QdrantStore::collection_name(collection)?;
+        if scope.trim().is_empty() || !(1..=100_000).contains(&limit) {
+            return Err(VectorError::InvalidInput);
+        }
+        let table = self
+            .db
+            .open_table(collection)
+            .execute()
+            .await
+            .map_err(|_| VectorError::Storage)?;
+        let escaped = scope.replace(char::from(39), "''");
+        let mut stream = table
+            .query()
+            .only_if(format!("scope = '{escaped}'"))
+            .limit(limit + 1)
+            .execute()
+            .await
+            .map_err(|_| VectorError::Storage)?;
+        let mut records = Vec::new();
+        let mut bytes = 0usize;
+        while let Some(batch) = stream.try_next().await.map_err(|_| VectorError::Storage)? {
+            let ids = batch
+                .column_by_name("id")
+                .and_then(|a| a.as_any().downcast_ref::<UInt64Array>())
+                .ok_or(VectorError::Storage)?;
+            let metadata = batch
+                .column_by_name("metadata")
+                .and_then(|a| a.as_any().downcast_ref::<StringArray>())
+                .ok_or(VectorError::Storage)?;
+            let vectors = batch
+                .column_by_name("vector")
+                .and_then(|a| a.as_any().downcast_ref::<FixedSizeListArray>())
+                .ok_or(VectorError::Storage)?;
+            for i in 0..batch.num_rows() {
+                if records.len() >= limit
+                    || ids.is_null(i)
+                    || metadata.is_null(i)
+                    || vectors.is_null(i)
+                {
+                    return Err(VectorError::InvalidInput);
+                }
+                let value = vectors.value(i);
+                let floats = value
+                    .as_any()
+                    .downcast_ref::<Float32Array>()
+                    .ok_or(VectorError::Storage)?;
+                if floats.null_count() != 0 {
+                    return Err(VectorError::Storage);
+                }
+                let vector = floats.values().to_vec();
+                if !valid_vector(&vector) {
+                    return Err(VectorError::Storage);
+                }
+                bytes = bytes
+                    .saturating_add(vector.len().saturating_mul(4))
+                    .saturating_add(metadata.value(i).len());
+                if bytes > 64 * 1024 * 1024 {
+                    return Err(VectorError::InvalidInput);
+                }
+                records.push(VectorRecord {
+                    id: ids.value(i),
+                    scope: scope.into(),
+                    vector,
+                    metadata: serde_json::from_str(metadata.value(i))
+                        .map_err(|_| VectorError::Storage)?,
+                });
+            }
+        }
+        Ok(records)
+    }
+
     async fn search(
         &self,
         collection: &str,
@@ -711,6 +814,81 @@ impl VectorStore for QdrantStore {
             Err(VectorError::Storage)
         }
     }
+    async fn export_scope(
+        &self,
+        collection: &str,
+        scope: &str,
+        limit: usize,
+    ) -> Result<Vec<VectorRecord>, VectorError> {
+        Self::collection_name(collection)?;
+        if scope.trim().is_empty() || !(1..=100_000).contains(&limit) {
+            return Err(VectorError::InvalidInput);
+        }
+        let mut offset = Value::Null;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut records = Vec::new();
+        let mut bytes = 0usize;
+        loop {
+            let response = self.request(reqwest::Method::POST, &format!("/collections/{collection}/points/scroll"))
+                .json(&serde_json::json!({"filter":{"must":[{"key":"_vectora_scope","match":{"value":scope}}]},
+                    "limit": (limit + 1 - records.len()).min(256), "offset":offset, "with_payload":true, "with_vector":true}))
+                .send().await.map_err(|_| VectorError::Storage)?;
+            if !response.status().is_success() {
+                return Err(VectorError::Storage);
+            }
+            let body: Value = response.json().await.map_err(|_| VectorError::Storage)?;
+            let result = body.get("result").ok_or(VectorError::Storage)?;
+            for point in result
+                .get("points")
+                .and_then(Value::as_array)
+                .ok_or(VectorError::Storage)?
+            {
+                let payload = point.get("payload").ok_or(VectorError::Storage)?;
+                if payload.get("_vectora_scope").and_then(Value::as_str) != Some(scope)
+                    || records.len() >= limit
+                {
+                    return Err(VectorError::InvalidInput);
+                }
+                let vector: Vec<f32> = serde_json::from_value(
+                    point.get("vector").cloned().ok_or(VectorError::Storage)?,
+                )
+                .map_err(|_| VectorError::Storage)?;
+                if !valid_vector(&vector) {
+                    return Err(VectorError::Storage);
+                }
+                bytes = bytes
+                    .saturating_add(vector.len().saturating_mul(4))
+                    .saturating_add(point.to_string().len());
+                if bytes > 64 * 1024 * 1024 {
+                    return Err(VectorError::InvalidInput);
+                }
+                records.push(VectorRecord {
+                    id: payload
+                        .get("_vectora_original_id")
+                        .and_then(Value::as_u64)
+                        .ok_or(VectorError::Storage)?,
+                    scope: scope.into(),
+                    vector,
+                    metadata: payload
+                        .get("_vectora_metadata")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                });
+            }
+            offset = result
+                .get("next_page_offset")
+                .cloned()
+                .ok_or(VectorError::Storage)?;
+            if offset.is_null() {
+                break;
+            }
+            if !seen.insert(offset.to_string()) || seen.len() > limit {
+                return Err(VectorError::Storage);
+            }
+        }
+        Ok(records)
+    }
+
     async fn search(
         &self,
         collection: &str,
@@ -937,6 +1115,11 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].metadata, json!({"text":"alpha"}));
+        let exported = store.export_scope("memories", "one", 10).await.unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].scope, "one");
+        assert_eq!(exported[0].vector, vec![1.0, 0.0, 0.0]);
+        assert!(store.export_scope("memories", "one", 0).await.is_err());
         let filtered = store
             .search_filtered(
                 &collection,
