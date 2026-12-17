@@ -18,3 +18,5 @@ pub mod oauth;
 pub mod services;
 pub mod skills;
 pub mod storage;
+
+pub mod skill_store;

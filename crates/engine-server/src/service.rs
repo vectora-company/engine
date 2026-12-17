@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -82,6 +82,9 @@ pub struct ServerConfig {
     #[serde(default)]
     pub services: Option<ServicesConfig>,
     pub providers: BTreeMap<String, ProviderConfig>,
+    /// Sources authenticated by the host and permitted to install skills.
+    #[serde(default)]
+    pub trusted_skill_sources: BTreeSet<String>,
     #[serde(default = "default_body_limit")]
     pub max_body_bytes: usize,
     #[serde(default = "default_concurrency")]
@@ -356,6 +359,100 @@ struct AppState {
     mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
 }
 
+async fn skill_operation<T, F>(state: AppState, operation: F) -> Result<Json<T>, ApiError>
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(
+            &mut vectora_engine::skill_store::SqliteSkillStore,
+            &str,
+        ) -> Result<T, vectora_engine::skill_store::SkillStoreError>
+        + Send
+        + 'static,
+{
+    use vectora_engine::skill_store::{SkillStoreError, SqliteSkillStore};
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = SqliteSkillStore::open(
+            &state.config.sqlite_path,
+            state.config.trusted_skill_sources.clone(),
+        )?;
+        operation(&mut store, &state.scope)
+    })
+    .await
+    .map_err(|_| ApiError::unavailable())?;
+    result.map(Json).map_err(|error| match error {
+        SkillStoreError::Conflict => ApiError::conflict(),
+        SkillStoreError::Database(rusqlite_error) => {
+            let _ = rusqlite_error;
+            ApiError::unavailable()
+        }
+        _ => ApiError::bad_request(),
+    })
+}
+
+async fn list_skills(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+    skill_operation(state, |store, scope| store.list(scope)).await
+}
+
+async fn install_skills(
+    State(state): State<AppState>,
+    Json(entries): Json<Vec<vectora_engine::skill_store::InstalledSkill>>,
+) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+    skill_operation(state, move |store, scope| {
+        store.install(scope, entries)?;
+        store.list(scope)
+    })
+    .await
+}
+
+async fn remove_skill(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+    skill_operation(state, move |store, scope| {
+        store.remove(scope, &name)?;
+        store.list(scope)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillSelection {
+    selected: Vec<String>,
+}
+
+async fn snapshot_skills(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+    Json(selection): Json<SkillSelection>,
+) -> Result<Json<vectora_engine::skill_store::SkillSnapshot>, ApiError> {
+    let lock = run_lock(&state, &run_id).await;
+    let _guard = lock.lock().await;
+    if state
+        .runs
+        .lock()
+        .await
+        .load_latest(&run_id)
+        .map_err(|_| ApiError::unavailable())?
+        .is_some()
+    {
+        return Err(ApiError::conflict());
+    }
+    skill_operation(state, move |store, scope| {
+        store.snapshot(scope, &run_id, &selection.selected)
+    })
+    .await
+}
+
+async fn replay_skills(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<vectora_engine::skill_store::SkillSnapshot>, ApiError> {
+    skill_operation(state, move |store, scope| store.replay(scope, &run_id)).await
+}
+
 impl AppState {
     fn provider_client(
         &self,
@@ -607,6 +704,12 @@ fn build_router_inner(
         mock_provider,
     };
     let protected = Router::new()
+        .route("/v1/skills", get(list_skills).post(install_skills))
+        .route("/v1/skills/{name}", axum::routing::delete(remove_skill))
+        .route(
+            "/v1/skill-snapshots/{run_id}",
+            get(replay_skills).post(snapshot_skills),
+        )
         .route("/v1/runs", post(create_run))
         .route("/v1/runs/{run_id}", get(get_run))
         .route("/v1/runs/{run_id}/events", get(run_events))
@@ -872,6 +975,17 @@ async fn create_run(
     validate_create_input(&state.config, &mut input)?;
     let create_lock = run_lock(&state, &input.identity.run_id).await;
     let _create_guard = create_lock.lock().await;
+    let path = state.config.sqlite_path.clone();
+    let sources = state.config.trusted_skill_sources.clone();
+    let scope = state.scope.clone();
+    let run_id = input.identity.run_id.clone();
+    let skill_snapshot = tokio::task::spawn_blocking(move || {
+        vectora_engine::skill_store::SqliteSkillStore::open(&path, sources)?
+            .find_snapshot(&scope, &run_id)
+    })
+    .await
+    .map_err(|_| ApiError::unavailable())?
+    .map_err(|_| ApiError::unavailable())?;
     let definitions = tool_chat_definitions(&input.tools).map_err(|_| ApiError::bad_request())?;
     if !input.request.tools.is_empty() && input.request.tools != definitions {
         return Err(ApiError::bad_request());
@@ -885,6 +999,9 @@ async fn create_run(
         .map_err(|_| ApiError::bad_request())?;
     if let Some(context) = &context {
         input.request.messages.splice(0..0, context.messages());
+    }
+    if let Some(snapshot) = &skill_snapshot {
+        input.request.messages.splice(0..0, snapshot.messages());
     }
     let chat = PersistableChatRequest::new(input.request.clone())
         .map_err(|_| ApiError::bad_request())?
@@ -958,6 +1075,10 @@ async fn create_run(
     if let Some(context) = context {
         persisted_request["context"] =
             serde_json::to_value(context).map_err(|_| ApiError::bad_request())?;
+    }
+    if let Some(snapshot) = skill_snapshot {
+        persisted_request["skill_snapshot"] =
+            serde_json::to_value(snapshot).map_err(|_| ApiError::bad_request())?;
     }
     let prior_reservation = state
         .database
@@ -2864,6 +2985,7 @@ mod tests {
             )),
             service_token: Some("test-service-token".into()),
             services: None,
+            trusted_skill_sources: BTreeSet::new(),
             providers: BTreeMap::from([(
                 "local".into(),
                 ProviderConfig {
@@ -2878,6 +3000,72 @@ mod tests {
             max_tool_calls_per_turn: 4,
             provider_timeout_secs: 2,
         }
+    }
+
+    #[tokio::test]
+    async fn skill_routes_validate_origin_and_capture_before_run() {
+        use vectora_engine::skill_store::{InstalledSkill, SkillOrigin};
+        use vectora_engine::skills::{PackageKind, SKILL_CONTRACT_VERSION, SkillPackage};
+        let mut config = config("skills");
+        config.trusted_skill_sources.insert("local".into());
+        let app = build_router_with_completions(config, vec![]).unwrap();
+        let mut package = SkillPackage {
+            contract_version: SKILL_CONTRACT_VERSION,
+            name: "review".into(),
+            version: "1.0.0".into(),
+            kind: PackageKind::Skill,
+            instructions: "Review changes".into(),
+            dependencies: BTreeMap::new(),
+            integrity: String::new(),
+        };
+        package.integrity = package.content_digest();
+        let mut entry = InstalledSkill {
+            package,
+            origin: SkillOrigin {
+                source: "unknown".into(),
+                revision: "r1".into(),
+            },
+        };
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/skills",
+                json!([entry]),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        entry.origin.source = "local".into();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/skills",
+                json!([entry]),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/skill-snapshots/run-skill",
+                json!({"selected":["review"]}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body("run-skill", "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 
     fn test_completion(tool_call: Option<(&str, &str, &str)>) -> ChatCompletion {

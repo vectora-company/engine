@@ -180,8 +180,21 @@ pub(crate) async fn turn(
         },
     )?;
 
+    let skill_messages = match std::env::var_os("ENGINE_SKILL_DB") {
+        Some(path) => {
+            let scope = std::env::var("ENGINE_SKILL_SCOPE")?;
+            let selected: Vec<String> = serde_json::from_str(&std::env::var("ENGINE_SKILLS")?)?;
+            let mut store = vectora_engine::skill_store::SqliteSkillStore::open(
+                std::path::Path::new(&path),
+                Default::default(),
+            )?;
+            store.snapshot(&scope, &run_id, &selected)?.messages()
+        }
+        None => Vec::new(),
+    };
     loop {
         let mut request = ChatRequest::new(&config.model, history.clone());
+        request.messages.splice(0..0, skill_messages.clone());
         request.tools = definitions.clone();
         let mut stream = client.stream(request).await?;
         let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;

@@ -68,6 +68,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/v1/services/installed", get(installed))
         .route("/v1/services/library/mcp/register", post(register_mcp))
         .route("/v1/services/registered/mcp", get(registered_mcp))
+        .route("/v1/services/library/skills/activate", post(activate_skill))
 }
 async fn account(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let account = client(&state)?.account().await.map_err(status)?;
@@ -168,6 +169,63 @@ async fn installed(State(state): State<AppState>) -> Result<Json<Value>, StatusC
         .map_err(status)?;
     Ok(Json(
         serde_json::to_value(artifacts).map_err(|_| StatusCode::BAD_GATEWAY)?,
+    ))
+}
+
+/// Explicit activation keeps downloaded content inert until the host trusts its source.
+async fn activate_skill(
+    State(state): State<AppState>,
+    Json(input): Json<Install>,
+) -> Result<Json<Value>, StatusCode> {
+    let config = state
+        .config
+        .services
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if config.account_id.is_empty() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let artifact_scope = serde_json::to_string(&(&state.scope, &config.account_id))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let source = format!("services:{}", config.account_id);
+    let directory = config.library_directory.clone();
+    let database = state.config.sqlite_path.clone();
+    let trusted = state.config.trusted_skill_sources.clone();
+    let scope = state.scope.clone();
+    let installed = tokio::task::spawn_blocking(move || {
+        let library = LibraryStore::new(directory).map_err(status)?;
+        let artifact = library
+            .list(&artifact_scope)
+            .map_err(status)?
+            .into_iter()
+            .find(|a| {
+                a.entry.kind == LibraryKind::Skills
+                    && a.entry.slug == input.slug
+                    && a.version.version == input.version
+            })
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let mut store = vectora_engine::skill_store::SqliteSkillStore::open(&database, trusted)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        store
+            .activate_library_skill(
+                &scope,
+                &source,
+                &library,
+                &artifact_scope,
+                &artifact.entry,
+                &artifact.version,
+            )
+            .map_err(|error| match error {
+                vectora_engine::skill_store::SkillStoreError::Untrusted => StatusCode::FORBIDDEN,
+                vectora_engine::skill_store::SkillStoreError::Invalid
+                | vectora_engine::skill_store::SkillStoreError::Skill(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            })
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    Ok(Json(
+        serde_json::to_value(installed).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     ))
 }
 
