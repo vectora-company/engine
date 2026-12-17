@@ -315,7 +315,8 @@ jobs:
           docker logs engine-test-nats
           exit 1
       - name: Run storage conformance against live services
-        run: cargo test -p vectora-engine --lib --locked storage:: -- --test-threads=1
+        run: |
+          cargo test -p vectora-engine --lib --locked storage:: -- --test-threads=1
       - name: Stop JetStream
         if: always()
         run: docker rm -f engine-test-nats || true
