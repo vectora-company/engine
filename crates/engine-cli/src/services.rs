@@ -121,6 +121,23 @@ async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
+    if operation == "stage-mcp" && args.len() == 1 {
+        let registry = McpRegistry::open(&PathBuf::from(required("ENGINE_SERVICES_REGISTRY_DB")?))?;
+        println!("staged: {}", store.stage_mcp(&registry, &scope)?);
+        return Ok(());
+    }
+    if operation == "activate-mcp"
+        && args.get(1).is_some_and(|a| a == "--consent")
+        && (args.len() == 2 || (args.len() == 3 && args[2] == "--allow-process"))
+    {
+        let mut registry =
+            McpRegistry::open(&PathBuf::from(required("ENGINE_SERVICES_REGISTRY_DB")?))?;
+        println!(
+            "activated: {}",
+            store.activate_mcp(&mut registry, &scope, true, args.len() == 3)?
+        );
+        return Ok(());
+    }
     if operation == "stage-skills" && args.len() == 1 {
         let skills = vectora_engine::skill_store::SqliteSkillStore::open(
             &PathBuf::from(required("ENGINE_SERVICES_SKILL_DB")?),

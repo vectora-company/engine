@@ -114,6 +114,49 @@ impl McpRegistry {
         Ok(registration)
     }
 
+    /// Import a portable registration without starting its process or contacting
+    /// its endpoint. The host must explicitly authorize executable transports.
+    pub fn import(
+        &mut self,
+        scope: &str,
+        registrations: &[McpRegistration],
+        allow_process: bool,
+    ) -> Result<(), ServicesError> {
+        if scope.trim().is_empty() || scope.len() > 256 || scope.chars().any(char::is_control) {
+            return Err(ServicesError::Invalid);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut payloads = Vec::new();
+        for registration in registrations {
+            if registration.entry_id.is_empty()
+                || registration.entry_id.len() > 256
+                || registration.entry_id.chars().any(char::is_control)
+                || !seen.insert(&registration.entry_id)
+            {
+                return Err(ServicesError::Invalid);
+            }
+            registration.validate(allow_process)?;
+            payloads.push((
+                &registration.entry_id,
+                serde_json::to_string(registration).map_err(|_| ServicesError::Invalid)?,
+            ));
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| ServicesError::Transport)?;
+        for (id, payload) in payloads {
+            tx.execute(
+                "INSERT INTO engine_mcp_catalog(scope,id,payload) VALUES(?1,?2,?3)
+                ON CONFLICT(scope,id) DO UPDATE SET payload=excluded.payload",
+                params![scope, id, payload],
+            )
+            .map_err(|_| ServicesError::Transport)?;
+        }
+        tx.commit().map_err(|_| ServicesError::Transport)?;
+        Ok(())
+    }
+
     pub fn list(&self, scope: &str) -> Result<Vec<McpRegistration>, ServicesError> {
         let mut query = self
             .0
@@ -151,11 +194,52 @@ pub enum RegisteredTransport {
 }
 
 impl McpRegistration {
+    pub(super) fn validate(&self, allow_process: bool) -> Result<(), ServicesError> {
+        match &self.connection {
+            McpConnection::Http { url } => {
+                let parsed = url::Url::parse(url).map_err(|_| ServicesError::Invalid)?;
+                if !(parsed.scheme() == "https"
+                    || (parsed.scheme() == "http"
+                        && matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                    || parsed.fragment().is_some()
+                {
+                    return Err(ServicesError::Invalid);
+                }
+            }
+            McpConnection::Stdio { program, args } => {
+                if !allow_process {
+                    return Err(ServicesError::Forbidden);
+                }
+                let valid_id = |id: &str| {
+                    !id.is_empty()
+                        && id.len() <= 256
+                        && !id.starts_with('-')
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"@/._-".contains(&b))
+                };
+                let valid = match (program.as_str(), args.as_slice()) {
+                    ("npx", [flag, id]) => flag == "-y" && valid_id(id),
+                    ("uvx", [id]) => valid_id(id),
+                    ("docker", [run, rm, id]) => run == "run" && rm == "--rm" && valid_id(id),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(ServicesError::Invalid);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn connect(
         &self,
         bearer: Option<String>,
         allow_process: bool,
     ) -> Result<RegisteredTransport, ServicesError> {
+        self.validate(allow_process)?;
         match &self.connection {
             McpConnection::Http { url } => {
                 // Revalidate persisted data before opening a connection.

@@ -118,3 +118,8 @@ prepara skills instaladas e recusa substituir uma cópia preparada diferente.
 Após sincronizar, `sync activate-skills --consent` valida os pacotes e os
 instala em uma transação com origem local `services-sync`. A ativação pode
 atualizar skills existentes e exige consentimento explícito.
+
+Para MCP, `sync stage-mcp` prepara as configurações do registro em
+`ENGINE_SERVICES_REGISTRY_DB`. `sync activate-mcp --consent` valida e importa
+as configurações sem iniciar processos. Transportes stdio exigem também
+`--allow-process`.
