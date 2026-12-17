@@ -48,7 +48,7 @@ struct Process {
 }
 
 /// Runs a host-selected executable. Arguments are passed directly without a shell.
-pub struct StdioTransport(Mutex<Process>);
+pub struct StdioTransport(Mutex<Option<Process>>);
 
 impl StdioTransport {
     pub fn spawn(program: &str, args: &[String]) -> Result<Self, McpError> {
@@ -62,18 +62,21 @@ impl StdioTransport {
             .map_err(|_| McpError::Transport)?;
         let input = child.stdin.take().ok_or(McpError::Transport)?;
         let output = BufReader::new(child.stdout.take().ok_or(McpError::Transport)?);
-        Ok(Self(Mutex::new(Process {
+        Ok(Self(Mutex::new(Some(Process {
             child,
             input,
             output,
-        })))
+        }))))
     }
 }
 
 #[async_trait]
 impl McpTransport for StdioTransport {
     async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
-        let mut process = self.0.lock().await;
+        // An interrupted exchange can leave a partial frame or an unread response.
+        // Taking ownership makes cancellation close the child and poison the transport.
+        let mut slot = self.0.lock().await;
+        let mut process = slot.take().ok_or(McpError::Transport)?;
         let id = message.get("id").cloned();
         let mut bytes = serde_json::to_vec(&message).map_err(|_| McpError::Protocol)?;
         bytes.push(b'\n');
@@ -87,7 +90,10 @@ impl McpTransport for StdioTransport {
             .flush()
             .await
             .map_err(|_| McpError::Transport)?;
-        let Some(id) = id else { return Ok(None) };
+        let Some(id) = id else {
+            *slot = Some(process);
+            return Ok(None);
+        };
         loop {
             let mut line = Vec::new();
             let n = tokio::io::AsyncReadExt::take(&mut process.output, (MAX_FRAME + 1) as u64)
@@ -99,6 +105,7 @@ impl McpTransport for StdioTransport {
             }
             let response: Value = serde_json::from_slice(&line).map_err(|_| McpError::Protocol)?;
             if response.get("id") == Some(&id) {
+                *slot = Some(process);
                 return Ok(Some(response));
             }
             if response.get("id").is_some() {
@@ -107,13 +114,14 @@ impl McpTransport for StdioTransport {
         }
     }
     async fn close(&self) -> Result<(), McpError> {
-        self.0
-            .lock()
-            .await
-            .child
-            .kill()
-            .await
-            .map_err(|_| McpError::Transport)
+        if let Some(mut process) = self.0.lock().await.take() {
+            process
+                .child
+                .kill()
+                .await
+                .map_err(|_| McpError::Transport)?;
+        }
+        Ok(())
     }
 }
 
@@ -371,5 +379,30 @@ mod tests {
             client.invoke(&denied).await,
             Err(McpError::Denied)
         ));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_stdio_exchange_cannot_consume_a_late_response() {
+        let transport = StdioTransport::spawn(
+            "python3",
+            &[
+                "-c".into(),
+                "import sys,time; sys.stdin.readline(); time.sleep(10)".into(),
+            ],
+        )
+        .unwrap();
+        let first = tokio::time::timeout(
+            Duration::from_millis(100),
+            transport.exchange(json!({"jsonrpc":"2.0", "id":1, "method":"test"})),
+        )
+        .await;
+        assert!(first.is_err());
+        assert!(matches!(
+            transport
+                .exchange(json!({"jsonrpc":"2.0", "id":2, "method":"test"}))
+                .await,
+            Err(McpError::Transport)
+        ));
+        transport.close().await.unwrap();
     }
 }
