@@ -192,3 +192,14 @@ cargo test -p vectora-engine --lib --locked services::oauth_broker::live_tests::
 O teste cria uma transação pendente e verifica o isolamento por dispositivo.
 A conclusão e a renovação exigem autorização no provedor e são cobertas
 separadamente pelos testes do Worker.
+
+Para reproduzir os dois testes com um Worker e D1 efêmeros, instale as
+dependências do checkout Services e execute
+
+```bash
+python3 utils/test_services_worker.py --services-path /caminho/para/services
+```
+
+O utilitário cria uma conta sintética e um dispositivo local, aplica as
+migrações em um diretório temporário e encerra o Worker ao terminar. Nenhuma
+autorização é enviada ao GitHub.
