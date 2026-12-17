@@ -2,7 +2,7 @@
 
 A feature opcional `candle` habilita o cliente CPU para pesos GGUF da arquitetura Llama. São necessários os pesos e um arquivo `tokenizer.json` correspondente. O ID de término vem dos metadados GGUF.
 
-A API aceita uma mensagem de texto do usuário. O consumidor deve aplicar o template esperado pelo modelo ao texto. Ferramentas, mídia e mensagens de múltiplos papéis são rejeitadas explicitamente. Os limites de contexto e saída são configurados por cliente. O stream interrompe a geração quando é descartado, após a operação de inferência em andamento.
+O template padrão `raw` aceita uma mensagem de texto. `llama3` formata conversas com cabeçalhos Llama 3 e transmite texto incrementalmente. `llama3_json_tools` solicita um objeto JSON de conteúdo ou chamadas, valida nomes e argumentos contra os schemas e emite chamadas após a geração completa. Use esse modo somente com modelos treinados ou verificados para esse protocolo. Respostas inválidas encerram a geração com erro. Mídia e GPU não são suportadas. Consulte `CandleClient::capabilities` para as operações habilitadas. Os limites de contexto e saída são configurados por cliente. O stream interrompe a geração quando é descartado, após a operação de inferência em andamento.
 
 Para compilar o servidor com suporte local
 
@@ -28,6 +28,7 @@ weights = "/models/llama.gguf"
 tokenizer = "/models/tokenizer.json"
 context_tokens = 2048
 max_output_tokens = 256
+chat_template = "llama3"
 ```
 
 O servidor carrega os pesos na inicialização e compartilha os pesos entre requisições. Cada geração mantém seu próprio cache de atenção.

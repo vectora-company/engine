@@ -17,7 +17,7 @@ mod turn;
 mod types;
 
 #[cfg(feature = "candle")]
-pub use candle::{CandleClient, CandleSettings};
+pub use candle::{CandleCapabilities, CandleChatTemplate, CandleClient, CandleSettings};
 pub use decision_model::{
     DecisionQuestion, DecisionQuestionKind, DecisionRequest, DecisionResponse, DecisionUsage,
     EphemeralDecisionRequest,

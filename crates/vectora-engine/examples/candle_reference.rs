@@ -17,6 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokenizer: tokenizer.into(),
         context_tokens: 512,
         max_output_tokens: 16,
+        chat_template: Default::default(),
     })?;
     println!("load_ms={}", start.elapsed().as_millis());
     let request = ChatRequest {

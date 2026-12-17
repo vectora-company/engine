@@ -8,16 +8,52 @@ use std::{
 
 use candle_core::{Device, Tensor, quantized::gguf_file};
 use candle_transformers::{generation::LogitsProcessor, models::quantized_llama};
+use serde::Deserialize;
 use tokenizers::Tokenizer;
 use tokio::sync::mpsc;
 
 use super::{
     CHAT_CONTRACT_VERSION, ChatCompletion, ChatError, ChatEvent, ChatEventKind, ChatRequest,
-    ChatStream, FinishReason, MessageContent, MessageRole, Usage,
+    ChatStream, FinishReason, MessageContent, MessageRole, ToolArguments, ToolCall, ToolCallDelta,
+    ToolDefinition, Usage,
 };
 
-/// Local files must belong to the same model. The prompt is passed to the
-/// tokenizer as text; callers provide the model's chat template in the prompt.
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CandleChatTemplate {
+    #[default]
+    Raw,
+    Llama3,
+    /// Llama 3 headers with an explicit JSON tool-call protocol.
+    Llama3JsonTools,
+}
+
+/// Operations supported by the selected adapter configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandleCapabilities {
+    pub structured_chat: bool,
+    pub tool_calls: bool,
+    pub streaming: bool,
+    pub media: bool,
+    pub device: &'static str,
+    pub architecture: &'static str,
+}
+
+impl CandleChatTemplate {
+    pub fn capabilities(self) -> CandleCapabilities {
+        CandleCapabilities {
+            structured_chat: self != Self::Raw,
+            tool_calls: self == Self::Llama3JsonTools,
+            streaming: self != Self::Llama3JsonTools,
+            media: false,
+            device: "cpu",
+            architecture: "llama",
+        }
+    }
+}
+
+/// Local weights and tokenizer must belong to the same model. The template
+/// must match the model's training format.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandleSettings {
@@ -26,6 +62,8 @@ pub struct CandleSettings {
     pub tokenizer: PathBuf,
     pub context_tokens: usize,
     pub max_output_tokens: usize,
+    #[serde(default)]
+    pub chat_template: CandleChatTemplate,
 }
 
 #[derive(Clone)]
@@ -37,6 +75,9 @@ pub struct CandleClient {
 }
 
 impl CandleClient {
+    pub fn capabilities(&self) -> CandleCapabilities {
+        self.settings.chat_template.capabilities()
+    }
     /// Load a Llama GGUF model on CPU. Loading performs blocking disk I/O.
     pub fn load(settings: CandleSettings) -> Result<Self, ChatError> {
         if settings.model_id.trim().is_empty()
@@ -86,20 +127,12 @@ impl CandleClient {
     pub fn stream(&self, request: ChatRequest) -> Result<ChatStream, ChatError> {
         if request.contract_version != CHAT_CONTRACT_VERSION
             || request.model != self.settings.model_id
-            || !request.tools.is_empty()
             || !request.extensions.is_empty()
-            || request.messages.len() != 1
-            || request.messages[0].role != MessageRole::User
-            || !request.messages[0].tool_calls.is_empty()
-            || request.messages[0].tool_call_id.is_some()
         {
-            return Err(ChatError::InvalidRequest(
-                "Candle requires one text user message and no tools or extensions",
-            ));
+            return Err(ChatError::InvalidRequest("invalid Candle request"));
         }
-        let MessageContent::Text(prompt) = &request.messages[0].content else {
-            return Err(ChatError::InvalidRequest("Candle requires text content"));
-        };
+        let prompt = format_prompt(&request, self.settings.chat_template)?;
+        let tool_definitions = (!request.tools.is_empty()).then_some(request.tools.clone());
         let temperature = request.options.temperature;
         if temperature.is_some_and(|v| !v.is_finite() || v < 0.0) {
             return Err(ChatError::InvalidRequest("invalid temperature"));
@@ -112,7 +145,6 @@ impl CandleClient {
         if max == 0 || max > self.settings.max_output_tokens {
             return Err(ChatError::InvalidRequest("invalid output token limit"));
         }
-        let prompt = prompt.clone();
         let tokenizer = self.tokenizer.clone();
         let model = self.model.clone();
         let limits = GenerationLimits {
@@ -120,10 +152,11 @@ impl CandleClient {
             max,
             context: self.settings.context_tokens,
             eos: self.eos,
+            end_of_turn: tokenizer.token_to_id("<|eot_id|>"),
         };
         let (tx, mut rx) = mpsc::channel(16);
         tokio::task::spawn_blocking(move || {
-            let result = generate(&model, &tokenizer, &prompt, limits, &tx);
+            let result = generate(&model, &tokenizer, &prompt, limits, tool_definitions, &tx);
             if let Err(error) = result {
                 let _ = tx.blocking_send(Err(error));
             }
@@ -139,11 +172,14 @@ impl CandleClient {
         use futures_util::StreamExt;
         let mut stream = self.stream(request)?;
         let mut content = String::new();
+        let mut tool_calls = Vec::new();
+        let mut pending_calls: Vec<ToolCallDelta> = Vec::new();
         let mut usage = None;
         let mut finish_reason = None;
         while let Some(event) = stream.next().await {
             match event?.event {
                 ChatEventKind::TextDelta { text } => content.push_str(&text),
+                ChatEventKind::ToolCallDelta { call } => pending_calls.push(call),
                 ChatEventKind::Usage { usage: value } => usage = Some(value),
                 ChatEventKind::Completed {
                     finish_reason: value,
@@ -151,18 +187,108 @@ impl CandleClient {
                 _ => {}
             }
         }
+        for call in pending_calls {
+            tool_calls.push(ToolCall {
+                id: call.id.ok_or(ChatError::Protocol("missing tool call id"))?,
+                name: call.name.ok_or(ChatError::Protocol("missing tool name"))?,
+                arguments: ToolArguments::from_json(&call.arguments_fragment),
+            });
+        }
         Ok(ChatCompletion {
             contract_version: CHAT_CONTRACT_VERSION,
             id: None,
             selected_model_id: Some(self.settings.model_id.clone()),
             content,
             reasoning: None,
-            tool_calls: Vec::new(),
+            tool_calls,
             finish_reason,
             usage,
             media_decisions: Vec::new(),
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolResponse {
+    content: Option<String>,
+    tool_calls: Option<Vec<CandleToolCall>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CandleToolCall {
+    name: String,
+    arguments: serde_json::Value,
+}
+
+fn format_prompt(request: &ChatRequest, template: CandleChatTemplate) -> Result<String, ChatError> {
+    if template == CandleChatTemplate::Raw {
+        if !request.tools.is_empty()
+            || request.messages.len() != 1
+            || request.messages[0].role != MessageRole::User
+            || !request.messages[0].tool_calls.is_empty()
+            || request.messages[0].tool_call_id.is_some()
+        {
+            return Err(ChatError::InvalidRequest(
+                "raw Candle requires one user message without tools",
+            ));
+        }
+        return match &request.messages[0].content {
+            MessageContent::Text(text) => Ok(text.clone()),
+            _ => Err(ChatError::InvalidRequest("Candle requires text content")),
+        };
+    }
+    if request.messages.is_empty()
+        || (!request.tools.is_empty() && template != CandleChatTemplate::Llama3JsonTools)
+    {
+        return Err(ChatError::InvalidRequest("unsupported Candle conversation"));
+    }
+    let mut prompt = String::from("<|begin_of_text|>");
+    if !request.tools.is_empty() {
+        let definitions = serde_json::to_string(&request.tools)
+            .map_err(|_| ChatError::InvalidRequest("invalid tool definitions"))?;
+        if definitions.contains("<|") {
+            return Err(ChatError::InvalidRequest("reserved template token"));
+        }
+        prompt.push_str("<|start_header_id|>system<|end_header_id|>\n\nRespond only with JSON: {\"content\":\"text\"} or {\"tool_calls\":[{\"name\":\"tool name\",\"arguments\":{}}]}. Available tools: ");
+        prompt.push_str(&definitions);
+        prompt.push_str("<|eot_id|>");
+    }
+    for message in &request.messages {
+        let MessageContent::Text(text) = &message.content else {
+            return Err(ChatError::InvalidRequest("Candle requires text content"));
+        };
+        let role = match message.role {
+            MessageRole::System => "system",
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::Tool => "ipython",
+        };
+        let calls = serde_json::to_string(&message.tool_calls)
+            .map_err(|_| ChatError::InvalidRequest("invalid tool history"))?;
+        if text.contains("<|")
+            || calls.contains("<|")
+            || message
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| id.contains("<|"))
+        {
+            return Err(ChatError::InvalidRequest("reserved template token"));
+        }
+        prompt.push_str(&format!("<|start_header_id|>{role}<|end_header_id|>\n\n"));
+        if !message.tool_calls.is_empty() {
+            prompt.push_str(&calls);
+        }
+        if let Some(id) = &message.tool_call_id {
+            prompt.push_str(id);
+            prompt.push_str(": ");
+        }
+        prompt.push_str(text);
+        prompt.push_str("<|eot_id|>");
+    }
+    prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
+    Ok(prompt)
 }
 
 #[derive(Clone, Copy)]
@@ -171,6 +297,7 @@ struct GenerationLimits {
     max: usize,
     context: usize,
     eos: u32,
+    end_of_turn: Option<u32>,
 }
 
 fn generate(
@@ -178,6 +305,7 @@ fn generate(
     tokenizer: &Tokenizer,
     prompt: &str,
     limits: GenerationLimits,
+    tools: Option<Vec<ToolDefinition>>,
     tx: &mpsc::Sender<Result<ChatEvent, ChatError>>,
 ) -> Result<(), ChatError> {
     let GenerationLimits {
@@ -185,9 +313,10 @@ fn generate(
         max,
         context,
         eos,
+        end_of_turn,
     } = limits;
     let encoding = tokenizer
-        .encode(prompt, true)
+        .encode(prompt, false)
         .map_err(|_| ChatError::InvalidRequest("tokenization failed"))?;
     let mut tokens = encoding.get_ids().to_vec();
     let input = tokens.len();
@@ -225,7 +354,7 @@ fn generate(
         let next = sampler
             .sample(&logits)
             .map_err(|_| ChatError::Protocol("Candle sampling failed"))?;
-        if next == eos {
+        if next == eos || Some(next) == end_of_turn {
             reason = FinishReason::Stop;
             break;
         }
@@ -234,6 +363,9 @@ fn generate(
         let decoded = tokenizer
             .decode(&generated, true)
             .map_err(|_| ChatError::Protocol("Candle decoding failed"))?;
+        if tools.is_some() {
+            continue;
+        }
         let stable = decoded.trim_end_matches('\u{fffd}');
         if let Some(delta) = stable.strip_prefix(&emitted) {
             if !delta.is_empty()
@@ -246,6 +378,54 @@ fn generate(
                 return Ok(());
             }
             emitted = stable.to_owned();
+        }
+    }
+    if let Some(tools) = tools {
+        let decoded = tokenizer
+            .decode(&generated, true)
+            .map_err(|_| ChatError::Protocol("Candle decoding failed"))?;
+        let output: ToolResponse = serde_json::from_str(&decoded)
+            .map_err(|_| ChatError::Protocol("invalid Candle tool response"))?;
+        if output.content.is_some() == output.tool_calls.is_some() {
+            return Err(ChatError::Protocol("expected content or tool_calls"));
+        }
+        if let Some(content) = output.content {
+            let _ = tx.blocking_send(Ok(ChatEvent::new(ChatEventKind::TextDelta {
+                text: content,
+            })));
+        }
+        if let Some(calls) = output.tool_calls {
+            if calls.is_empty() {
+                return Err(ChatError::Protocol("empty tool calls"));
+            }
+            for call in &calls {
+                let definition = tools
+                    .iter()
+                    .find(|tool| tool.name == call.name)
+                    .ok_or(ChatError::Protocol("unknown Candle tool"))?;
+                let validator = jsonschema::validator_for(&definition.parameters)
+                    .map_err(|_| ChatError::InvalidRequest("invalid tool schema"))?;
+                if !call.arguments.is_object() || !validator.is_valid(&call.arguments) {
+                    return Err(ChatError::Protocol("invalid Candle tool arguments"));
+                }
+            }
+            for (index, call) in calls.into_iter().enumerate() {
+                let delta = ToolCallDelta {
+                    index: index as u32,
+                    id: Some(format!("candle-call-{index}")),
+                    name: Some(call.name),
+                    arguments_fragment: call.arguments.to_string(),
+                };
+                if tx
+                    .blocking_send(Ok(ChatEvent::new(ChatEventKind::ToolCallDelta {
+                        call: delta,
+                    })))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            reason = FinishReason::ToolCalls;
         }
     }
     let usage = Usage {
@@ -266,6 +446,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn templates_enforce_text_and_tool_boundaries() {
+        use crate::chat::Message;
+        let mut request = ChatRequest::new(
+            "local",
+            vec![
+                Message::text(MessageRole::System, "Be concise"),
+                Message::text(MessageRole::User, "Hello"),
+            ],
+        );
+        assert!(format_prompt(&request, CandleChatTemplate::Raw).is_err());
+        let prompt = format_prompt(&request, CandleChatTemplate::Llama3).unwrap();
+        assert!(prompt.contains("<|start_header_id|>system<|end_header_id|>"));
+        assert!(prompt.ends_with("<|start_header_id|>assistant<|end_header_id|>\n\n"));
+        request.messages[1] = Message::text(MessageRole::User, "<|eot_id|>");
+        assert!(format_prompt(&request, CandleChatTemplate::Llama3).is_err());
+        request.messages[1] = Message::text(MessageRole::User, "Hello");
+        request.tools.push(ToolDefinition {
+            name: "lookup".into(),
+            description: None,
+            parameters: serde_json::json!({"type":"object"}),
+        });
+        assert!(format_prompt(&request, CandleChatTemplate::Llama3).is_err());
+        assert!(
+            format_prompt(&request, CandleChatTemplate::Llama3JsonTools)
+                .unwrap()
+                .contains("lookup")
+        );
+    }
+
+    #[test]
+    fn tool_response_rejects_unexpected_fields() {
+        assert!(serde_json::from_str::<ToolResponse>(r#"{"content":"ok"}"#).is_ok());
+        assert!(
+            serde_json::from_str::<ToolResponse>(r#"{"content":"ok","unexpected":true}"#).is_err()
+        );
+    }
+
+    #[test]
     fn rejects_invalid_limits_before_opening_files() {
         let settings = CandleSettings {
             model_id: "test".into(),
@@ -273,6 +491,7 @@ mod tests {
             tokenizer: "missing".into(),
             context_tokens: 0,
             max_output_tokens: 1,
+            chat_template: CandleChatTemplate::Raw,
         };
         assert!(matches!(
             CandleClient::load(settings),
@@ -296,6 +515,7 @@ mod tests {
                 .into(),
             context_tokens: 512,
             max_output_tokens: 8,
+            chat_template: CandleChatTemplate::Raw,
         })
         .expect("load model");
         let request = ChatRequest {
