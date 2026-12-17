@@ -21,7 +21,7 @@ use vectora_engine::{
         accept_model_turn, authorize_tool_dispatch_with_resources, submit_tool_result,
         tool_chat_definitions, validate_tool_result_output,
     },
-    mcp::{McpClient, StdioTransport},
+    mcp::{McpError, ReconnectingMcpClient, StdioTransport},
 };
 
 use super::{ChatClient, ChatConfig, McpServerConfig, execute_tool, tool_definition, workspace};
@@ -45,7 +45,12 @@ fn calculator_contract() -> ToolContract {
 /// Only explicitly registered read-only tools are exposed to the model.
 pub(crate) struct ToolRegistry {
     contracts: Vec<ToolContract>,
-    clients: Vec<McpClient<StdioTransport>>,
+    clients: Vec<
+        ReconnectingMcpClient<
+            StdioTransport,
+            Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync>,
+        >,
+    >,
     owners: BTreeMap<String, usize>,
     workspace: Option<workspace::Workspace>,
 }
@@ -65,12 +70,12 @@ impl ToolRegistry {
             registry.contracts.extend(workspace::contracts());
         }
         for config in configs {
-            let client = McpClient::new(
-                StdioTransport::spawn(&config.program, &config.args)?,
-                Duration::from_secs(30),
-            );
-            client.initialize().await?;
-            let tools = client.tools().await?;
+            let program = config.program.clone();
+            let args = config.args.clone();
+            let connect: Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync> =
+                Box::new(move || StdioTransport::spawn(&program, &args));
+            let client = ReconnectingMcpClient::open(connect, Duration::from_secs(30)).await?;
+            let tools = client.catalog();
             for name in &config.read_only_tools {
                 if registry
                     .contracts
@@ -136,7 +141,11 @@ impl ToolRegistry {
                 };
                 Ok((status, response.to_string()))
             }
-            Err(_) => Ok((ToolResultStatus::Failed, "MCP request failed".into())),
+            Err(McpError::Uncertain) => Ok((
+                ToolResultStatus::Failed,
+                "MCP invocation outcome unknown; verify before retrying".into(),
+            )),
+            Err(error) => Ok((ToolResultStatus::Failed, error.to_string())),
         }
     }
 }
