@@ -81,6 +81,21 @@ class UsageProxy(http.server.ThreadingHTTPServer):
         self.lock = threading.Lock()
 
 
+def prepare_proxy_request(path, body):
+    """Strip tool declarations in the common, text-only benchmark mode."""
+    common = path.startswith("/common/")
+    if common:
+        path = path.removeprefix("/common")
+        if body and path.split("?")[0].endswith("/chat/completions"):
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError("invalid completion request")
+            for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
+                data.pop(field, None)
+            body = json.dumps(data).encode()
+    return path, body, common
+
+
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -98,12 +113,17 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.send_error(413)
             return
         body = self.rfile.read(length) if length else None
+        try:
+            path, body, common = prepare_proxy_request(self.path, body)
+        except (ValueError, UnicodeError):
+            self.send_error(400)
+            return
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
         if self.server.key:
             headers["Authorization"] = "Bearer " + self.server.key
-        request = urllib.request.Request(self.server.upstream + self.path,
+        request = urllib.request.Request(self.server.upstream + path,
                                          data=body, headers=headers, method=self.command)
-        event = {"method": self.command, "path": self.path.split("?")[0], "usage": None,
+        event = {"method": self.command, "path": path.split("?")[0], "common": common, "usage": None,
                  "first_token_seconds": None}
         try:
             try:
@@ -232,6 +252,8 @@ def binary_version(name):
         return None
     try:
         result = subprocess.run([executable, "--version"], capture_output=True, timeout=10, check=False)
+        if result.returncode != 0:
+            return None
         return (result.stdout + result.stderr).decode(errors="replace").strip()[:1024]
     except (OSError, subprocess.TimeoutExpired):
         return None

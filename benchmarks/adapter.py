@@ -6,6 +6,8 @@ import pathlib
 import sys
 
 agent, mode, endpoint, prompt = sys.argv[1:]
+if mode == "common":
+    endpoint = endpoint.removesuffix("/v1") + "/common/v1"
 env = os.environ.copy()
 model = env["BENCH_MODEL"]
 env["ENGINE_API_KEY"] = "benchmark-proxy"
