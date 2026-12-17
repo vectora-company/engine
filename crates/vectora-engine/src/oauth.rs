@@ -168,6 +168,12 @@ pub enum OAuthError {
     State,
     #[error("OAuth provider request failed")]
     Provider,
+    #[error("OAuth connection failed before the request was sent")]
+    Connection,
+    #[error(
+        "OAuth exchange outcome is uncertain; start a new authorization or reconcile credentials"
+    )]
+    ExchangeUncertain,
     #[error("credential storage failed")]
     Store,
     #[error("issued credential could not be persisted; recover it before retrying")]
@@ -256,6 +262,15 @@ impl OAuthStates {
             return Err(OAuthError::State);
         }
         self.pending.remove(state).ok_or(OAuthError::State)
+    }
+    fn restore_unsent(&mut self, state: &str, transaction: OAuthTransaction, time_ms: u64) {
+        self.pending.retain(|_, p| p.expires_at_ms > time_ms);
+        if transaction.expires_at_ms > time_ms
+            && self.pending.len() < self.capacity
+            && !self.pending.contains_key(state)
+        {
+            self.pending.insert(state.to_owned(), transaction);
+        }
     }
     pub fn clear(&mut self) {
         self.pending.clear();
@@ -352,21 +367,31 @@ impl<S: TokenStore> OAuthManager<S> {
         if code.is_empty() {
             return Err(OAuthError::State);
         }
+        let _lease = self.store.acquire(scope).await?;
         let p = self.pending.lock().await.consume(
             state,
             &scope.integration,
             Some(&scope.user),
             now(),
         )?;
-        let _lease = self.store.acquire(scope).await?;
-        let token = self
+        let token = match self
             .exchange(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
                 ("redirect_uri", self.config.redirect_uri.as_str()),
                 ("code_verifier", &p.code_verifier),
             ])
-            .await?;
+            .await
+        {
+            Ok(token) => token,
+            Err(OAuthError::Connection) => {
+                // A connection failure occurs before the request is sent.
+                // Keep the original verifier and expiry for an explicit retry.
+                self.pending.lock().await.restore_unsent(state, p, now());
+                return Err(OAuthError::Connection);
+            }
+            Err(error) => return Err(error),
+        };
         persist_credential(self.store.as_ref(), scope, &token).await
     }
 
@@ -382,18 +407,45 @@ impl<S: TokenStore> OAuthManager<S> {
         if let Some(secret) = &self.config.client_secret {
             form.push(("client_secret", secret));
         }
-        let response: Response = self
+        let response = self
             .http
             .post(self.config.token_endpoint.clone())
             .form(&form)
             .send()
             .await
-            .map_err(|_| OAuthError::Provider)?
-            .error_for_status()
-            .map_err(|_| OAuthError::Provider)?
-            .json()
-            .await
-            .map_err(|_| OAuthError::Provider)?;
+            .map_err(|error| {
+                if error.is_connect() {
+                    OAuthError::Connection
+                } else {
+                    OAuthError::ExchangeUncertain
+                }
+            })?;
+        if !response.status().is_success() {
+            return Err(if response.status().is_server_error() {
+                OAuthError::ExchangeUncertain
+            } else {
+                OAuthError::Provider
+            });
+        }
+        const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_TOKEN_RESPONSE as u64)
+        {
+            return Err(OAuthError::ExchangeUncertain);
+        }
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| OAuthError::ExchangeUncertain)?;
+            if chunk.len() > MAX_TOKEN_RESPONSE.saturating_sub(bytes.len()) {
+                return Err(OAuthError::ExchangeUncertain);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let response: Response =
+            serde_json::from_slice(&bytes).map_err(|_| OAuthError::ExchangeUncertain)?;
         if response.access_token.is_empty() {
             return Err(OAuthError::Provider);
         }
@@ -605,6 +657,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uncertain_exchange_cannot_replay_the_callback() {
+        use tokio::{io::AsyncReadExt, net::TcpListener};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            assert!(socket.read(&mut bytes).await.unwrap() > 0);
+            // The provider received the request and closed without a response.
+        });
+        let manager = OAuthManager::new(
+            OAuthConfig {
+                authorization_endpoint: "https://example.org/auth".parse().unwrap(),
+                token_endpoint: endpoint.parse().unwrap(),
+                revocation_endpoint: None,
+                client_id: "client".into(),
+                client_secret: None,
+                redirect_uri: "http://localhost/callback".parse().unwrap(),
+                scopes: vec![],
+            },
+            Arc::new(Store::default()),
+        )
+        .unwrap();
+        let scope = CredentialScope {
+            user: "a".into(),
+            integration: "one".into(),
+        };
+        let url = manager.authorize(scope.clone()).await.unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        assert_eq!(
+            manager.callback(&scope, &state, "code").await,
+            Err(OAuthError::ExchangeUncertain)
+        );
+        server.await.unwrap();
+        assert_eq!(
+            manager.callback(&scope, &state, "code").await,
+            Err(OAuthError::State)
+        );
+    }
+
+    #[tokio::test]
     async fn state_is_scoped_and_consumed_before_exchange() {
         let config = OAuthConfig {
             authorization_endpoint: "https://example.org/auth".parse().unwrap(),
@@ -637,11 +735,12 @@ mod tests {
         );
         assert_eq!(
             manager.callback(&scope, &state, "code").await,
-            Err(OAuthError::Provider)
+            Err(OAuthError::Connection)
         );
+        // A connection failure leaves the scoped transaction available for retry.
         assert_eq!(
             manager.callback(&scope, &state, "code").await,
-            Err(OAuthError::State)
+            Err(OAuthError::Connection)
         );
     }
 }
