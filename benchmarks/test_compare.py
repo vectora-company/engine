@@ -9,6 +9,17 @@ spec.loader.exec_module(compare)
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_common_mode_removes_tool_definitions(self):
+        body = json.dumps({"model": "test", "tools": [{"type": "function"}],
+                           "tool_choice": "auto", "parallel_tool_calls": True}).encode()
+        path, cleaned, common = compare.prepare_proxy_request("/common/v1/chat/completions", body)
+        self.assertTrue(common)
+        self.assertEqual(path, "/v1/chat/completions")
+        self.assertEqual(json.loads(cleaned), {"model": "test"})
+        path, unchanged, common = compare.prepare_proxy_request("/v1/chat/completions", body)
+        self.assertFalse(common)
+        self.assertEqual(unchanged, body)
+
     def test_cache_is_not_billed_twice(self):
         usage = {"prompt_tokens": 100, "completion_tokens": 10,
                  "prompt_tokens_details": {"cached_tokens": 40}}

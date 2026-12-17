@@ -45,3 +45,18 @@ As tarefas de edição do modo padrão usam fixtures e testes restaurados pelo
 executor antes da verificação. O relatório registra versões disponíveis dos
 binários e o modelo configurado. Os comandos de verificação executam código
 produzido pelos agentes. Use um ambiente isolado para executar a bateria.
+
+## Verificação dos adaptadores
+
+Com os três executáveis no PATH, a verificação sintética executa cinco
+repetições de duas tarefas textuais em ambos os modos, usando um servidor
+determinístico em loopback.
+
+```bash
+python3 benchmarks/smoke.py --output /tmp/engine-bench-smoke
+```
+
+O modo comum remove declarações de ferramentas no proxy. O modo padrão
+preserva as configurações de cada agente. Os tempos sintéticos verificam o
+executor e a integração dos clientes. A qualidade e a latência de inferência
+exigem uma execução com um modelo real.

@@ -1,0 +1,110 @@
+{
+  "common/engine/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.07677544400212355,
+    "median_peak_rss_bytes": 11931648,
+    "median_first_token_seconds": 0.0012596949964063242,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/engine/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.09323308200691827,
+    "median_peak_rss_bytes": 12423168,
+    "median_first_token_seconds": 0.001192625000840053,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/goose/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.32257645099889487,
+    "median_peak_rss_bytes": 119316480,
+    "median_first_token_seconds": 0.0014067470037844032,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/goose/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.2945362059981562,
+    "median_peak_rss_bytes": 127614976,
+    "median_first_token_seconds": 0.0012058965003234334,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/opencode/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 1.409626530992682,
+    "median_peak_rss_bytes": 405491712,
+    "median_first_token_seconds": 0.001418729494616855,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "common/opencode/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 1.5408845769998152,
+    "median_peak_rss_bytes": 408281088,
+    "median_first_token_seconds": 0.0017639194993535057,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/engine/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.07406709399947431,
+    "median_peak_rss_bytes": 12001280,
+    "median_first_token_seconds": 0.0009951039974112064,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/engine/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.08726511300483253,
+    "median_peak_rss_bytes": 11767808,
+    "median_first_token_seconds": 0.0010634100035531446,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/goose/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.2939793899859069,
+    "median_peak_rss_bytes": 127864832,
+    "median_first_token_seconds": 0.0012020884969388135,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/goose/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 0.3253770729934331,
+    "median_peak_rss_bytes": 117182464,
+    "median_first_token_seconds": 0.0012513969995779917,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/opencode/arithmetic": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 1.3928803589951713,
+    "median_peak_rss_bytes": 404832256,
+    "median_first_token_seconds": 0.0014772685026400723,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  },
+  "default/opencode/reasoning": {
+    "attempts": 5,
+    "approved": 5,
+    "median_seconds": 1.3293987380020553,
+    "median_peak_rss_bytes": 401534976,
+    "median_first_token_seconds": 0.001225279993377626,
+    "cost_per_attempt": null,
+    "cost_per_approved": null
+  }
+}
