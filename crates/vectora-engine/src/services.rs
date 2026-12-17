@@ -11,11 +11,13 @@ use tokio_websockets::{ClientBuilder, Limits, Message, WebSocketStream, tls::May
 use url::Url;
 
 mod backup;
+mod devices;
 mod library_store;
 mod mcp_registry;
 mod memory_bucket;
 mod resource_sync;
 pub use backup::{BackupContents, BackupResource, CredentialConsent, EncryptedBackup};
+pub use devices::ServiceDevice;
 pub use library_store::{InstalledArtifact, LibraryStore};
 pub use mcp_registry::{McpConnection, McpRegistration, McpRegistry, RegisteredTransport};
 pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
