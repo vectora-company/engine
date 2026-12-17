@@ -2,7 +2,7 @@
 use super::{EventDraft, LedgerError, SqliteLedger};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RecipeAction {
@@ -26,6 +26,15 @@ pub enum JobStatus {
     Cancelled,
 }
 
+/// Durable evidence for each action. A started action requires reconciliation
+/// after a crash because its external effect may already have occurred.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ActionCheckpoint {
+    Started { claim: String },
+    Completed { result: Value },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AutomationJob {
     pub id: String,
@@ -39,6 +48,8 @@ pub struct AutomationJob {
     pub claim: Option<String>,
     pub lease_until_ms: Option<u64>,
     pub result: Option<Value>,
+    #[serde(default)]
+    pub checkpoints: BTreeMap<usize, ActionCheckpoint>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct JobRevision {
@@ -156,6 +167,7 @@ impl SqliteLedger {
             || job.claim.is_some()
             || job.lease_until_ms.is_some()
             || job.result.is_some()
+            || !job.checkpoints.is_empty()
         {
             return Err(LedgerError::InvalidInput);
         }
@@ -211,6 +223,131 @@ impl SqliteLedger {
         state.job.claim = Some(claim.into());
         state.job.lease_until_ms = Some(now_ms.saturating_add(lease_ms));
         self.save_automation(scope, expected, &format!("claim-{claim}"), state.job)
+    }
+
+    fn checkpoint_action(
+        &mut self,
+        scope: &str,
+        id: &str,
+        expected: u64,
+        claim: &str,
+        index: usize,
+        checkpoint: ActionCheckpoint,
+    ) -> Result<JobRevision, LedgerError> {
+        let mut state = self
+            .automation(scope, id)?
+            .ok_or(LedgerError::InvalidInput)?;
+        if state.version != expected
+            || state.job.status != JobStatus::Running
+            || state.job.claim.as_deref() != Some(claim)
+            || index >= state.job.recipe.actions.len()
+        {
+            return Err(LedgerError::VersionConflict);
+        }
+        let valid_transition = match (state.job.checkpoints.get(&index), &checkpoint) {
+            (None, ActionCheckpoint::Started { .. }) => (0..index).all(|i| {
+                matches!(
+                    state.job.checkpoints.get(&i),
+                    Some(ActionCheckpoint::Completed { .. })
+                )
+            }),
+            (
+                Some(ActionCheckpoint::Started { claim: owner }),
+                ActionCheckpoint::Completed { .. },
+            ) => owner == claim,
+            _ => false,
+        };
+        if !valid_transition {
+            return Err(LedgerError::VersionConflict);
+        }
+        let phase = match &checkpoint {
+            ActionCheckpoint::Started { .. } => "start",
+            ActionCheckpoint::Completed { .. } => "done",
+        };
+        state.job.checkpoints.insert(index, checkpoint);
+        self.save_automation(
+            scope,
+            expected,
+            &format!("action-{claim}-{index}-{phase}"),
+            state.job,
+        )
+    }
+
+    /// Resolve a single uncertain action after the host has verified its
+    /// external outcome. None explicitly authorizes a safe retry.
+    pub fn reconcile_automation_action(
+        &mut self,
+        scope: &str,
+        id: &str,
+        expected: u64,
+        index: usize,
+        completed: Option<Value>,
+        retry_at_ms: u64,
+    ) -> Result<JobRevision, LedgerError> {
+        let mut state = self
+            .automation(scope, id)?
+            .ok_or(LedgerError::InvalidInput)?;
+        if state.version != expected
+            || state.job.status != JobStatus::RecoveryRequired
+            || !matches!(
+                state.job.checkpoints.get(&index),
+                Some(ActionCheckpoint::Started { .. })
+            )
+            || state.job.attempts >= state.job.max_attempts
+        {
+            return Err(LedgerError::VersionConflict);
+        }
+        match completed {
+            Some(result) => {
+                state
+                    .job
+                    .checkpoints
+                    .insert(index, ActionCheckpoint::Completed { result });
+            }
+            None => {
+                state.job.checkpoints.remove(&index);
+            }
+        }
+        state.job.status = JobStatus::Scheduled;
+        state.job.claim = None;
+        state.job.lease_until_ms = None;
+        state.job.due_ms = retry_at_ms;
+        self.save_automation(
+            scope,
+            expected,
+            &format!("reconcile-{expected}-{index}"),
+            state.job,
+        )
+    }
+
+    /// Resume after the host has confirmed a stopped job has no in-flight
+    /// external action. A started action must be reconciled first.
+    pub fn resume_automation(
+        &mut self,
+        scope: &str,
+        id: &str,
+        expected: u64,
+        due_ms: u64,
+    ) -> Result<JobRevision, LedgerError> {
+        let mut state = self
+            .automation(scope, id)?
+            .ok_or(LedgerError::InvalidInput)?;
+        if state.version != expected
+            || state.job.status != JobStatus::RecoveryRequired
+            || state
+                .job
+                .checkpoints
+                .values()
+                .any(|c| matches!(c, ActionCheckpoint::Started { .. }))
+            || state.job.attempts >= state.job.max_attempts
+        {
+            return Err(LedgerError::VersionConflict);
+        }
+        state.job.status = JobStatus::Scheduled;
+        state.job.claim = None;
+        state.job.lease_until_ms = None;
+        state.job.due_ms = due_ms;
+        self.save_automation(scope, expected, &format!("resume-{expected}"), state.job)
     }
 
     /// Retry is explicit and permitted only after the host confirms effects are safe.
@@ -286,9 +423,7 @@ impl SqliteLedger {
 /// The claim and action index form the stable idempotency key.
 #[async_trait::async_trait]
 pub trait AutomationExecutor: Send + Sync {
-    async fn before_action(&self, _job: &str, _index: usize) -> bool {
-        true
-    }
+    async fn before_action(&self, job: &str, index: usize) -> bool;
     async fn execute(
         &self,
         job: &str,
@@ -333,7 +468,15 @@ pub async fn execute_automation<E: AutomationExecutor>(
         return Ok(state);
     }
     let mut results = Vec::new();
-    for (index, action) in state.job.recipe.actions.iter().enumerate() {
+    for index in 0..state.job.recipe.actions.len() {
+        let action = state.job.recipe.actions[index].clone();
+        if let Some(ActionCheckpoint::Completed { result }) = state.job.checkpoints.get(&index) {
+            results.push(result.clone());
+            continue;
+        }
+        if state.job.checkpoints.contains_key(&index) {
+            return Err(LedgerError::VersionConflict);
+        }
         let latest = ledger
             .lock()
             .await
@@ -351,8 +494,28 @@ pub async fn execute_automation<E: AutomationExecutor>(
                 AutomationFinish::Failed(serde_json::json!({"code":"hook_denied"})),
             );
         }
-        match executor.execute(id, claim, index, action).await {
+        state = ledger.lock().await.checkpoint_action(
+            scope,
+            id,
+            state.version,
+            claim,
+            index,
+            ActionCheckpoint::Started {
+                claim: claim.into(),
+            },
+        )?;
+        match executor.execute(id, claim, index, &action).await {
             ActionOutcome::Completed(result) => {
+                state = ledger.lock().await.checkpoint_action(
+                    scope,
+                    id,
+                    state.version,
+                    claim,
+                    index,
+                    ActionCheckpoint::Completed {
+                        result: result.clone(),
+                    },
+                )?;
                 executor.after_action(id, index, &result).await;
                 results.push(result);
             }
@@ -360,15 +523,22 @@ pub async fn execute_automation<E: AutomationExecutor>(
                 result,
                 retry_at_ms,
             } => {
-                return ledger.lock().await.finish_automation(
+                // The executor explicitly confirmed that this action is safe to repeat.
+                let mut retry = state.job.clone();
+                retry.checkpoints.remove(&index);
+                retry.result = Some(result);
+                retry.status = JobStatus::Scheduled;
+                retry.claim = None;
+                retry.lease_until_ms = None;
+                retry.due_ms = retry_at_ms;
+                if retry.attempts >= retry.max_attempts {
+                    retry.status = JobStatus::Failed;
+                }
+                return ledger.lock().await.save_automation(
                     scope,
-                    id,
                     state.version,
-                    claim,
-                    AutomationFinish::RetrySafe {
-                        result,
-                        retry_at_ms,
-                    },
+                    &format!("retry-{claim}"),
+                    retry,
                 );
             }
             ActionOutcome::Failed(result) => {
@@ -421,8 +591,55 @@ mod tests {
             claim: None,
             lease_until_ms: None,
             result: None,
+            checkpoints: BTreeMap::new(),
         }
     }
+    #[test]
+    fn uncertain_actions_require_explicit_reconciliation() {
+        let mut ledger = SqliteLedger::open(":memory:").unwrap();
+        let scheduled = ledger
+            .schedule_automation("scope", job("checkpoint"))
+            .unwrap();
+        let running = ledger
+            .claim_automation("scope", "checkpoint", scheduled.version, "claim", 10, 10)
+            .unwrap();
+        let started = ledger
+            .checkpoint_action(
+                "scope",
+                "checkpoint",
+                running.version,
+                "claim",
+                0,
+                ActionCheckpoint::Started {
+                    claim: "claim".into(),
+                },
+            )
+            .unwrap();
+        let stopped = ledger
+            .cancel_automation("scope", "checkpoint", started.version)
+            .unwrap();
+        assert!(
+            ledger
+                .resume_automation("scope", "checkpoint", stopped.version, 20)
+                .is_err()
+        );
+        let reconciled = ledger
+            .reconcile_automation_action(
+                "scope",
+                "checkpoint",
+                stopped.version,
+                0,
+                Some(serde_json::json!({"ok":true})),
+                20,
+            )
+            .unwrap();
+        assert!(matches!(
+            reconciled.job.checkpoints.get(&0),
+            Some(ActionCheckpoint::Completed { .. })
+        ));
+        assert_eq!(reconciled.job.status, JobStatus::Scheduled);
+    }
+
     #[test]
     fn dependency_and_expired_claim_require_reconciliation() {
         let path = std::env::temp_dir().join(format!(
