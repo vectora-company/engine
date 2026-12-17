@@ -12,7 +12,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 const MAX_RESOURCE: usize = 8 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResourceKind {
     Skills,
@@ -55,7 +55,7 @@ struct WriteResult {
     deleted: bool,
 }
 
-fn valid_id(value: &str) -> bool {
+pub(super) fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
