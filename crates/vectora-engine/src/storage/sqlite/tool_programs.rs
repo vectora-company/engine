@@ -210,7 +210,14 @@ impl<E: ProgramEffects> ProgramHost for JournalHost<'_, E> {
         {
             return Ok(result.clone());
         }
-        self.effects.invoke(tool, arguments, key).await
+        // The host may share an idempotency store across consumer scopes.
+        let scoped_key = blake3::hash(
+            &serde_json::to_vec(&(self.scope, &self.hash, key))
+                .map_err(|_| ProgramError::Invalid)?,
+        )
+        .to_hex()
+        .to_string();
+        self.effects.invoke(tool, arguments, &scoped_key).await
     }
 }
 
