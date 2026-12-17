@@ -57,8 +57,46 @@ type Identity struct {
 }
 
 type Message struct {
-	Role    string `json:"role"`
-	Content any    `json:"content"`
+	Role       string     `json:"role"`
+	Content    any        `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Name       string     `json:"name,omitempty"`
+	IsError    bool       `json:"is_error,omitempty"`
+}
+
+// ToolArguments uses the Engine's tagged representation.
+type ToolCall struct {
+	ID        string        `json:"id"`
+	Name      string        `json:"name"`
+	Arguments ToolArguments `json:"arguments"`
+}
+
+type ToolArguments struct {
+	State string         `json:"state"`
+	Value map[string]any `json:"value,omitempty"`
+	Raw   string         `json:"raw,omitempty"`
+}
+
+func (a ToolArguments) MarshalJSON() ([]byte, error) {
+	switch a.State {
+	case "object":
+		value := a.Value
+		if value == nil {
+			value = map[string]any{}
+		}
+		return json.Marshal(struct {
+			State string         `json:"state"`
+			Value map[string]any `json:"value"`
+		}{a.State, value})
+	case "invalid_json":
+		return json.Marshal(struct {
+			State string `json:"state"`
+			Raw   string `json:"raw"`
+		}{a.State, a.Raw})
+	default:
+		return nil, errors.New("invalid tool arguments state")
+	}
 }
 
 type ChatRequest struct {
@@ -180,12 +218,54 @@ type Event struct {
 	ContractVersion uint16 `json:"contract_version"`
 	EventID         string `json:"event_id"`
 	ConversationID  string `json:"conversation_id"`
+	TurnID          string `json:"turn_id"`
+	StepID          string `json:"step_id"`
+	TimestampMS     uint64 `json:"timestamp_ms"`
+	Source          string `json:"source"`
 	RunID           string `json:"run_id"`
 	Sequence        uint64 `json:"sequence"`
 	Kind            struct {
 		Type string          `json:"type"`
 		Data json.RawMessage `json:"data"`
 	} `json:"kind"`
+}
+
+// Validate checks the event envelope and required correlation identifiers.
+func (e Event) Validate() error {
+	if e.ContractVersion != ContractVersion || strings.TrimSpace(e.EventID) == "" ||
+		strings.TrimSpace(e.ConversationID) == "" || strings.TrimSpace(e.Source) == "" ||
+		e.Sequence == 0 || e.Sequence > 9007199254740991 || e.TimestampMS > 9007199254740991 {
+		return errors.New("invalid event envelope")
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(e.Kind.Data, &data); err != nil || data == nil {
+		return errors.New("invalid event data")
+	}
+	correlate := func(field, envelope string) bool {
+		var value string
+		return strings.TrimSpace(envelope) != "" && json.Unmarshal(data[field], &value) == nil && value == envelope
+	}
+	switch e.Kind.Type {
+	case "turn_queued", "turn_accepted":
+		if !correlate("turn_id", e.TurnID) {
+			return errors.New("invalid turn correlation")
+		}
+	case "run_started":
+		if !correlate("run_id", e.RunID) {
+			return errors.New("invalid run correlation")
+		}
+	case "step_started", "tool_call_started", "tool_call_requested", "tool_call_finished":
+		if !correlate("step_id", e.StepID) {
+			return errors.New("invalid step correlation")
+		}
+	case "progress", "approval_requested", "approval_resolved", "message_delta", "usage_updated", "terminal":
+		if strings.TrimSpace(e.RunID) == "" {
+			return errors.New("missing run correlation")
+		}
+	default:
+		return errors.New("unknown event kind")
+	}
+	return nil
 }
 
 // Stream owns the HTTP response. Next blocks until an event, error, or cancellation.
@@ -220,8 +300,8 @@ func (s *Stream) Next() (Event, error) {
 			if err != nil {
 				return event, err
 			}
-			if event.ContractVersion != ContractVersion {
-				return event, errors.New("unsupported event contract")
+			if err := event.Validate(); err != nil {
+				return event, err
 			}
 			return event, nil
 		}
