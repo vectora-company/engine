@@ -1402,6 +1402,36 @@ test("stream rejects invalid endpoints without leaking credentials", async () =>
   });
 });
 
+test("ending a stream releases the native HTTP connection", { timeout: 10000 }, async () => {
+  let closed;
+  const disconnected = new Promise((resolve) => { closed = resolve; });
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.on("close", closed);
+    response.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const stream = chatStream({ base_url: `http://127.0.0.1:${server.address().port}/v1` }, request);
+    const first = await stream.next();
+    assert.equal(first.value.type, "text_delta");
+    await stream.return();
+    let timer;
+    try {
+      await Promise.race([
+        disconnected,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error("connection remained open")), 5000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 async function withFixtureServer(body, contentType, run, status = 200) {
   const captured = {};
   const server = createServer(async (request, response) => {

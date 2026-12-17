@@ -36,6 +36,34 @@ Operações de I/O são expostas como Promises conforme os tipos exportados. Str
 
 Requests persistíveis e efêmeros têm contratos distintos para payloads de mídia. Não retenha bytes temporários em histórico; o host autoriza assets, injeta os contextos de execução e controla o armazenamento. Capabilities e limites variam por provider.
 
+## Exemplo Node.js
+
+Um consumidor como o Vectora Bot pode consumir o provider diretamente pelo
+binding. Configure `MODEL_BASE_URL`, `MODEL_API_KEY` e `MODEL_ID` no ambiente
+do processo de trabalho.
+
+```js
+import { chatStream } from "@vectora/engine";
+
+const stream = chatStream(
+  { base_url: process.env.MODEL_BASE_URL, api_key: process.env.MODEL_API_KEY },
+  {
+    contract_version: 1,
+    model: process.env.MODEL_ID,
+    messages: [{ role: "user", content: "Resuma a alteração." }],
+  },
+);
+for await (const event of stream) {
+  if (event.type === "text_delta") process.stdout.write(event.text);
+}
+```
+
+Sair do `for await` antecipadamente encerra o stream local. A interrupção
+do pedido remoto depende do provider. Para efeitos de ferramentas, o host deve
+persistir decisões e resultados e reconciliar operações de resultado incerto.
+Erros de rede e autenticação são propagados pelo binding com dados sensíveis
+redigidos. Repetições de operações com efeitos exigem decisão do host.
+
 ## Versão e distribuição
 
 O manifest deste checkout declara `@vectora/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote (`dist`, loaders/declarations nativos e binários `.node`). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.

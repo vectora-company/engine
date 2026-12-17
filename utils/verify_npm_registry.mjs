@@ -62,10 +62,11 @@ try {
   await once(server, "listening");
   registry = "http://127.0.0.1:" + server.address().port;
   const config = join(temp, "npmrc");
-  await writeFile(config, "//127.0.0.1:" + server.address().port + "/:_authToken=local-test\n");
+  await writeFile(config, "registry=" + registry + "/\n@vectora:registry=" + registry +
+    "/\n//127.0.0.1:" + server.address().port + "/:_authToken=local-test\n");
   const env = { ...process.env, npm_config_userconfig: config, npm_config_registry: registry, npm_config_cache: join(temp, "cache") };
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-  await run(npm, ["publish", packageDir, "--ignore-scripts", "--access", "public"], temp, env);
+  await run(npm, ["publish", packageDir, "--registry", registry, "--ignore-scripts", "--access", "public"], temp, env);
   if (!published || !archive?.length) throw new Error("registry did not receive a package");
   await run(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund", manifest.name + "@" + manifest.version], temp, env);
   await run(process.execPath, ["--input-type=module", "-e",

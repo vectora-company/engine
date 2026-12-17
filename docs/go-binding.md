@@ -56,3 +56,20 @@ efeitos. Para repetir a criação, preserve a chave de idempotência e siga o
 contrato do servidor. Erros HTTP expõem o status sem incluir o corpo da resposta.
 Eventos são limitados a 4 MiB por mensagem. O host deve validar e autorizar
 resultados e aprovações antes do envio.
+
+## Conformidade com o servidor Rust
+
+O teste de integração inicia o binário real em loopback com SQLite temporário
+e um provider HTTP local determinístico. Ele verifica conclusão, repetição
+idempotente, conflito e autenticação. Para executá-lo na raiz
+
+```sh
+cargo build -p vectora-engine-server --locked
+VECTORA_ENGINE_SERVER_BIN="$PWD/target/debug/vectora-engine-server" \
+  go -C bindings/go test -race -count=1 -run '^TestRustServerIntegration$' ./...
+```
+
+Sem a variável, o teste é ignorado. O CI o executa em Linux e verifica os
+testes unitários Go em Linux, macOS e Windows. O servidor escolhe o provider e
+suas credenciais pela configuração local. O cliente Go não distribui esses
+segredos nem inicia o servidor em produção.
