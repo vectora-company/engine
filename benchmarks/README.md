@@ -64,3 +64,9 @@ exigem uma execução com um modelo real.
 O proxy solicita `stream_options.include_usage` em respostas streaming para
 coletar tokens. Defina `"stream_usage": false` na configuração quando o
 servidor não aceitar essa opção. Nesse caso a contagem pode ficar indisponível.
+
+O resumo inclui distribuições das amostras observadas, falhas de processo e
+tokens reportados. CPU e I/O usam o máximo observado na árvore durante cada
+tentativa e podem subestimar processos já encerrados. O cgroup é compartilhado
+com outros processos quando não há isolamento dedicado. Os percentis de primeiro
+token são calculados por requisição observada.
