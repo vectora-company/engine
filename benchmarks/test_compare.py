@@ -61,6 +61,21 @@ class BenchmarkTests(unittest.TestCase):
             self.assertFalse(result["approved"])
             self.assertNotEqual(result["verification"]["exit_code"], 0)
 
+    def test_summary_preserves_missing_metrics_and_distributions(self):
+        self.assertIsNone(compare.distribution([]))
+        self.assertEqual(compare.distribution(list(range(1, 21)))["p95"], 19)
+        report = compare.summarize([{
+            "mode": "common", "agent": "engine", "task": "test", "approved": False,
+            "exit_code": 1, "duration_seconds": 2, "cost": None,
+            "samples": [{"rss_bytes": 10, "pss_bytes": None}],
+            "requests": [{"usage": {"prompt_tokens": 10, "completion_tokens": 2,
+                                   "prompt_tokens_details": {"cached_tokens": 4}}}]
+        }])["common/engine/test"]
+        self.assertEqual(report["failed_processes"], 1)
+        self.assertIsNone(report["distributions"]["pss_bytes"])
+        self.assertEqual(report["reported_usage"]["cached_input_tokens"], 4)
+        self.assertIsNone(report["cost_per_approved"])
+
     def test_example_configuration(self):
         config = json.loads(pathlib.Path(__file__).with_name("example.json").read_text())
         self.assertEqual(set(config["agents"]), {"engine", "goose", "opencode"})

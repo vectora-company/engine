@@ -266,6 +266,58 @@ def binary_version(name):
         return None
 
 
+def distribution(values):
+    """Nearest-rank percentiles of observed samples, without interpolation."""
+    if not values:
+        return None
+    import math
+    ordered = sorted(values)
+    return {"min": ordered[0], "p50": statistics.median(ordered),
+            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1], "max": ordered[-1]}
+
+
+def summarize(results):
+    summary = {}
+    for result in results:
+        key = "/".join(str(result[k]) for k in ("mode", "agent", "task"))
+        summary.setdefault(key, []).append(result)
+    report = {}
+    for key, rows in summary.items():
+        approved = sum(r["approved"] for r in rows)
+        durations = [r["duration_seconds"] for r in rows if "duration_seconds" in r]
+        costs = [r["cost"] for r in rows if r.get("cost") is not None]
+        peaks = [max((s["rss_bytes"] for s in r.get("samples", [])), default=0) for r in rows]
+        first = [e["first_token_seconds"] for r in rows for e in r.get("requests", [])
+                 if e.get("first_token_seconds") is not None]
+        metrics = {}
+        for field in ("pss_bytes", "cgroup_memory_bytes", "cpu_ticks", "read_bytes", "written_bytes"):
+            observed = []
+            for row in rows:
+                samples = [s[field] for s in row.get("samples", []) if s.get(field) is not None]
+                if samples:
+                    observed.append(max(samples))
+            metrics[field] = distribution(observed)
+        usage = [e["usage"] for r in rows for e in r.get("requests", []) if e.get("usage")]
+        report[key] = {"attempts": len(rows), "approved": approved,
+                       "failed_processes": sum(r.get("exit_code", 1) != 0 for r in rows),
+                       "median_seconds": statistics.median(durations) if durations else None,
+                       "median_peak_rss_bytes": statistics.median(peaks),
+                       "median_first_token_seconds": statistics.median(first) if first else None,
+                       "distributions": {"seconds": distribution(durations),
+                                         "peak_rss_bytes": distribution(peaks),
+                                         "first_token_seconds": distribution(first),
+                                         **metrics},
+                       "reported_usage": {
+                           "requests": len(usage),
+                           "input_tokens": sum(u.get("prompt_tokens", 0) for u in usage),
+                           "output_tokens": sum(u.get("completion_tokens", 0) for u in usage),
+                           "cached_input_tokens": sum((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0 for u in usage)
+                       },
+                       "cost_per_attempt": sum(costs) / len(rows) if len(costs) == len(rows) else None,
+                       "cost_per_approved": sum(costs) / approved if approved and len(costs) == len(rows) else None}
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("config", type=pathlib.Path)
@@ -313,24 +365,7 @@ def main():
     finally:
         proxy.shutdown()
         proxy.server_close()
-    summary = {}
-    for result in results:
-        key = "/".join(str(result[k]) for k in ("mode", "agent", "task"))
-        summary.setdefault(key, []).append(result)
-    report = {}
-    for key, rows in summary.items():
-        approved = sum(r["approved"] for r in rows)
-        durations = [r["duration_seconds"] for r in rows if "duration_seconds" in r]
-        costs = [r["cost"] for r in rows if r.get("cost") is not None]
-        peaks = [max((s["rss_bytes"] for s in r.get("samples", [])), default=0) for r in rows]
-        first = [e["first_token_seconds"] for r in rows for e in r.get("requests", [])
-                 if e.get("first_token_seconds") is not None]
-        report[key] = {"attempts": len(rows), "approved": approved,
-                       "median_seconds": statistics.median(durations) if durations else None,
-                       "median_peak_rss_bytes": statistics.median(peaks),
-                       "median_first_token_seconds": statistics.median(first) if first else None,
-                       "cost_per_attempt": sum(costs) / len(rows) if len(costs) == len(rows) else None,
-                       "cost_per_approved": sum(costs) / approved if approved and len(costs) == len(rows) else None}
+    report = summarize(results)
     (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     (args.output / "environment.json").write_text(json.dumps(
         {"platform": os.uname().sysname, "kernel": os.uname().release,
