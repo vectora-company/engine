@@ -209,6 +209,62 @@ impl ServicesClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an explicitly authorized Services test account"]
+    async fn live_services_resource_roundtrip() {
+        assert_eq!(
+            std::env::var("VECTORA_TEST_SERVICES_ALLOW_WRITE").as_deref(),
+            Ok("1")
+        );
+        let url = std::env::var("VECTORA_TEST_SERVICES_URL").unwrap();
+        let token = std::env::var("VECTORA_TEST_SERVICES_TOKEN").unwrap();
+        let account = std::env::var("VECTORA_TEST_SERVICES_ACCOUNT").unwrap();
+        let client = ServicesClient::new(&url, token, std::time::Duration::from_secs(15)).unwrap();
+        assert_eq!(client.account().await.unwrap().id, account);
+        let id = format!(
+            "integration-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let data = b"{\"integration\":true}".to_vec();
+        let kind = ResourceKind::Skills;
+        let consent = CredentialConsent::Exclude;
+        let revision = client
+            .put_resource("account", kind, &id, 0, data.clone(), consent)
+            .await
+            .unwrap();
+        assert_eq!(revision, 1);
+        assert_eq!(
+            client
+                .fetch_resource("account", kind, &id, Some(revision), consent)
+                .await
+                .unwrap(),
+            data
+        );
+        assert!(
+            client
+                .put_resource("account", kind, &id, 0, data.clone(), consent)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            client
+                .delete_resource("account", kind, &id, revision, consent)
+                .await
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            client
+                .fetch_resource("account", kind, &id, Some(revision), consent)
+                .await
+                .unwrap(),
+            data
+        );
+    }
     use std::time::Duration;
 
     #[tokio::test]

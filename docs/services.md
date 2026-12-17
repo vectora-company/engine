@@ -140,3 +140,18 @@ fornecida pelo host. `backup_credential` cifra antes do envio e
 em outro dispositivo recusa substituir credenciais existentes. A guarda e
 recuperação da chave pertencem ao host. Credenciais pessoais usam o escopo
 remoto da conta.
+
+## Validação com o Worker local
+
+O teste ignorado por padrão exercita autenticação e o ciclo de uma revisão
+de skill, incluindo conflito e leitura após exclusão. Execute contra um
+Worker Services de teste com as migrações aplicadas. Use uma conta dedicada,
+pois o teste grava uma revisão e um tombstone. Informe a URL em
+`VECTORA_TEST_SERVICES_URL`, o token em `VECTORA_TEST_SERVICES_TOKEN` e o
+identificador da conta em `VECTORA_TEST_SERVICES_ACCOUNT`. Defina
+`VECTORA_TEST_SERVICES_ALLOW_WRITE=1` para autorizar a escrita. O cliente
+confere a identidade antes de gravar. Mantenha o token fora do Git.
+
+```bash
+cargo test -p vectora-engine --lib --locked services::resource_sync::tests::live_services_resource_roundtrip -- --ignored --exact --test-threads=1
+```
