@@ -58,7 +58,7 @@ pub fn initialize(params: &Value) -> Result<Value, AcpError> {
     }
     Ok(json!({"protocolVersion":ACP_PROTOCOL_VERSION,
         "agentInfo":{"name":"vectora-engine","version":crate::VERSION},
-        "agentCapabilities":{"loadSession":false,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},
+        "agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":false},
         "mcpCapabilities":{"http":false,"sse":false}}}))
 }
 
