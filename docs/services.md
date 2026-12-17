@@ -1,0 +1,85 @@
+# Cliente do Vectora Services
+
+`services::ServicesClient` permite consultar a conta, pesquisar a Library e solicitar e verificar sessões de relay. Configure a URL base HTTPS do Services e forneça o token da conta obtido pelo host. HTTP é aceito apenas em loopback para desenvolvimento.
+
+O cliente limita respostas a 25 MiB, rejeita redirecionamentos e verifica SHA-256 de downloads contra o valor fornecido pelo host. Downloads que dependem de redirecionamento para uma origem externa exigem tratamento explícito pelo host. Confira a procedência do checksum antes de instalar um recurso.
+
+O token da conta é passado em `X-Vectora-Token`. O host deve proteger e renovar essa credencial. A abertura de relay retorna uma credencial sensível e a verificação de concessão deve ser repetida pelo host durante o uso.
+
+O cliente não altera os fluxos locais de OAuth, skills, MCP ou armazenamento. O endpoint de resultado OAuth do Services exige um segredo exclusivo do servidor e não pode ser chamado diretamente pelo desktop. A integração de entrega segura de resultados e os endpoints de backup e sincronização dependem de contratos adicionais no Services.
+
+## Conta, catálogo e instalação
+
+O cliente consulta organizações e provedores OAuth. `start_oauth` gera um
+state aleatório e devolve a URL de autorização. O host deve associar o state à
+conta e ao dispositivo antes de abrir a URL. A recuperação de resultados exige
+um broker confidencial autorizado pelo Services. O segredo desse broker não
+deve ser distribuído com a Engine.
+
+`LibraryStore` guarda artefatos por escopo, valida tamanho e SHA-256 e publica
+o diretório somente após a gravação dos arquivos. Os arquivos são mantidos como
+artefatos opacos. O host decide quando importar uma skill, configurar um MCP ou
+reindexar um bucket. Nenhum comando de instalação é executado pelo cache.
+
+A CLI usa as variáveis `ENGINE_SERVICES_URL`, `ENGINE_SERVICES_TOKEN_FILE`,
+`ENGINE_SERVICES_SCOPE`, `ENGINE_SERVICES_ACCOUNT_ID` e
+`ENGINE_SERVICES_LIBRARY_DIR`.
+
+```sh
+engine-cli services account
+engine-cli services organizations
+engine-cli services list skills
+engine-cli services install skills <slug> <version>
+engine-cli services installed
+```
+
+O servidor aceita configuração opcional:
+
+```toml
+[services]
+base_url = "https://services.example"
+token_file = "/private/vectora-token"
+account_id = "account-id"
+library_directory = "/private/engine-library"
+timeout_secs = 30
+```
+
+As rotas protegidas são `/v1/services/account`,
+`/v1/services/organizations`, `/v1/services/library/{kind}`,
+`/v1/services/library/{kind}/install` e `/v1/services/installed`.
+A instalação exige que a conta do token corresponda à conta configurada.
+A consulta local funciona sem conexão com o Services.
+
+## Gateway e backups
+
+Configure um cliente separado com a origem HTTPS do gateway para registro,
+autorização e saúde. O registro retorna um segredo de conexão de uso sensível.
+`connect_gateway` valida a origem WebSocket. O host recebe as mensagens e
+autoriza cada destino antes de responder. O cliente não encaminha requisições
+automaticamente para a rede local.
+
+`EncryptedBackup` usa AES-256-GCM com chave de recuperação fornecida pelo host
+e vincula o conteúdo ao escopo. A inclusão de credenciais exige consentimento
+explícito na exportação e na importação. A guarda da chave, a resolução de
+conflitos e o transporte remoto dependem do host. Os contratos atuais do
+Services não oferecem armazenamento remoto de backups.
+
+## Conexões MCP e buckets locais
+
+`POST /v1/services/library/mcp/register` recebe `{"slug":"org/server"}`.
+O servidor consulta o catálogo da conta configurada e registra a conexão
+HTTP ou stdio no SQLite local. Para stdio, inclua `"allow_process":true`
+após autorizar o comando. O registro não inicia processos. O host pode usar
+`McpRegistration::connect` e deve autorizar novamente o início de processos.
+`GET /v1/services/registered/mcp` consulta o registro offline.
+
+`MemoryBucket` aceita um formato JSON portátil de versão 1 com
+`embedding_model`, `dimensions` e `records` contendo `id`, `vector` e
+`metadata`. `LibraryStore::import_bucket` valida a compatibilidade e grava
+em um escopo novo. O host publica o escopo retornado após sucesso e controla
+seu acesso. Outros formatos exigem conversão ou reindexação explícita.
+
+A CLI registra conexões com `engine-cli services mcp-register <slug>` e
+consulta com `engine-cli services mcp-list`. Configure
+`ENGINE_SERVICES_REGISTRY_DB` com o caminho do SQLite local. Para registrar
+um servidor stdio, autorize explicitamente com `--allow-process`.
