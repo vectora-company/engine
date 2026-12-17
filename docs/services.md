@@ -229,3 +229,9 @@ Se o provedor rotaciona um token e o armazenamento falha, o core retorna
 o erro está em `ServicesError::CredentialPersistence`. O chamador deve
 recuperar o token no armazenamento protegido antes de tentar novamente.
 O formato de debug do erro oculta o conteúdo.
+
+No callback direto, falhas de conexão anteriores ao envio preservam a
+transação até sua expiração. O host pode tentar novamente após
+`OAuthError::Connection`. Uma resposta perdida após o envio produz
+`OAuthError::ExchangeUncertain` e consome o estado. Nesse caso, inicie uma
+nova autorização ou reconcilie a credencial com o provedor.
