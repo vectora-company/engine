@@ -226,10 +226,9 @@ impl ServicesClient {
         let Some(token) = self.poll_broker_oauth(transaction).await? else {
             return Ok(false);
         };
-        store
-            .save(&scope, &token)
+        crate::oauth::persist_credential(store, &scope, &token)
             .await
-            .map_err(|_| ServicesError::Transport)?;
+            .map_err(ServicesError::CredentialPersistence)?;
         Ok(true)
     }
 
@@ -260,10 +259,9 @@ impl ServicesClient {
         let updated = self
             .refresh_broker_oauth(&identity.provider, &identity.device, refresh, consent)
             .await?;
-        store
-            .save(&scope, &updated)
+        crate::oauth::persist_credential(store, &scope, &updated)
             .await
-            .map_err(|_| ServicesError::Transport)?;
+            .map_err(ServicesError::CredentialPersistence)?;
         Ok(updated)
     }
 }

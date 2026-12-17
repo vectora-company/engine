@@ -182,7 +182,8 @@ impl<S: TokenStore> OAuthManager<S> {
                     .map(|seconds| now().saturating_add(seconds.saturating_mul(1000))),
             };
             let _lease = self.store.acquire(&transaction.scope).await?;
-            return self.store.save(&transaction.scope, &token).await;
+            return super::persist_credential(self.store.as_ref(), &transaction.scope, &token)
+                .await;
         }
     }
 }

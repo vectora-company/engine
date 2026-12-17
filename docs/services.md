@@ -223,3 +223,9 @@ engine-cli services logout
 
 Em Unix o arquivo é criado com permissão 0600. O host deve proteger também
 o diretório pai. O token nunca é impresso pela CLI.
+
+Se o provedor rotaciona um token e o armazenamento falha, o core retorna
+`OAuthError::Unpersisted` com uma credencial recuperável. No fluxo Services,
+o erro está em `ServicesError::CredentialPersistence`. O chamador deve
+recuperar o token no armazenamento protegido antes de tentar novamente.
+O formato de debug do erro oculta o conteúdo.

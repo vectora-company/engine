@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 use url::Url;
 
 /// Deliberately omits Debug. Values must not be logged.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OAuthToken {
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -121,6 +121,45 @@ pub struct OAuthConfig {
     pub scopes: Vec<String>,
 }
 
+/// A newly issued credential whose durable save failed. Debug output is redacted.
+/// The host can recover it into a protected store without repeating a
+/// potentially destructive refresh-token exchange.
+#[derive(PartialEq, Eq)]
+pub struct UnpersistedCredential {
+    scope: CredentialScope,
+    token: OAuthToken,
+}
+
+impl std::fmt::Debug for UnpersistedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UnpersistedCredential([redacted])")
+    }
+}
+
+impl UnpersistedCredential {
+    pub fn scope(&self) -> &CredentialScope {
+        &self.scope
+    }
+
+    pub fn into_token(self) -> OAuthToken {
+        self.token
+    }
+}
+
+/// Save an issued token while preserving it for recovery if persistence fails.
+pub(crate) async fn persist_credential<S: TokenStore>(
+    store: &S,
+    scope: &CredentialScope,
+    token: &OAuthToken,
+) -> Result<(), OAuthError> {
+    store.save(scope, token).await.map_err(|_| {
+        OAuthError::Unpersisted(UnpersistedCredential {
+            scope: scope.clone(),
+            token: token.clone(),
+        })
+    })
+}
+
 #[derive(Debug, Error, PartialEq)]
 pub enum OAuthError {
     #[error("invalid OAuth configuration")]
@@ -131,6 +170,8 @@ pub enum OAuthError {
     Provider,
     #[error("credential storage failed")]
     Store,
+    #[error("issued credential could not be persisted; recover it before retrying")]
+    Unpersisted(UnpersistedCredential),
     #[error("refresh token unavailable")]
     NoRefresh,
     #[error("randomness unavailable")]
@@ -326,7 +367,7 @@ impl<S: TokenStore> OAuthManager<S> {
                 ("code_verifier", &p.code_verifier),
             ])
             .await?;
-        self.store.save(scope, &token).await
+        persist_credential(self.store.as_ref(), scope, &token).await
     }
 
     async fn exchange(&self, fields: &[(&str, &str)]) -> Result<OAuthToken, OAuthError> {
@@ -381,7 +422,7 @@ impl<S: TokenStore> OAuthManager<S> {
         if token.refresh_token.is_none() {
             token.refresh_token = old.refresh_token;
         }
-        self.store.save(scope, &token).await?;
+        persist_credential(self.store.as_ref(), scope, &token).await?;
         Ok(token)
     }
 
@@ -449,6 +490,45 @@ mod tests {
             self.0.lock().await.remove(scope);
             Ok(())
         }
+    }
+
+    struct FailingSave;
+    #[async_trait]
+    impl TokenStore for FailingSave {
+        async fn acquire(&self, _: &CredentialScope) -> Result<Box<dyn TokenLease>, OAuthError> {
+            Err(OAuthError::Store)
+        }
+        async fn load(&self, _: &CredentialScope) -> Result<Option<OAuthToken>, OAuthError> {
+            Err(OAuthError::Store)
+        }
+        async fn save(&self, _: &CredentialScope, _: &OAuthToken) -> Result<(), OAuthError> {
+            Err(OAuthError::Store)
+        }
+        async fn delete(&self, _: &CredentialScope) -> Result<(), OAuthError> {
+            Err(OAuthError::Store)
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_persistence_preserves_rotated_token_without_logging_it() {
+        let scope = CredentialScope {
+            user: "account".into(),
+            integration: "provider".into(),
+        };
+        let token = OAuthToken {
+            access_token: "private-access".into(),
+            refresh_token: Some("private-refresh".into()),
+            expires_at_ms: None,
+        };
+        let error = persist_credential(&FailingSave, &scope, &token)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("private"));
+        let OAuthError::Unpersisted(recovery) = error else {
+            panic!("missing recovery")
+        };
+        assert_eq!(recovery.scope(), &scope);
+        assert!(recovery.into_token() == token);
     }
 
     #[tokio::test]

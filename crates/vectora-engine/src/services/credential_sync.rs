@@ -134,10 +134,9 @@ impl ServicesClient {
         {
             return Err(ServicesError::Forbidden);
         }
-        store
-            .save(&scope, &bundle.token)
+        crate::oauth::persist_credential(store, &scope, &bundle.token)
             .await
-            .map_err(|_| ServicesError::Transport)
+            .map_err(ServicesError::CredentialPersistence)
     }
 }
 
