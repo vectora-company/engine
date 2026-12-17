@@ -147,6 +147,7 @@ pub(crate) async fn turn(
     thread_id: &str,
     history: &mut Vec<Message>,
     max_tool_turns: usize,
+    projections: &mut Vec<vectora_engine::context_window::ContextProjection>,
 ) -> Result<(), Box<dyn Error>> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let run_id = format!("cli-{}-{nonce:x}", std::process::id());
@@ -192,10 +193,20 @@ pub(crate) async fn turn(
         }
         None => Vec::new(),
     };
+    let context_budget: Option<vectora_engine::context_window::ContextBudget> =
+        std::env::var("ENGINE_CONTEXT_BUDGET")
+            .ok()
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?;
     loop {
         let mut request = ChatRequest::new(&config.model, history.clone());
         request.messages.splice(0..0, skill_messages.clone());
         request.tools = definitions.clone();
+        if let Some(budget) = context_budget {
+            projections.push(
+                vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)?,
+            );
+        }
         let mut stream = client.stream(request).await?;
         let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;
         let mut printed = false;
@@ -433,9 +444,17 @@ for line in sys.stdin:
         };
         let registry = ToolRegistry::open(&[], None).await.unwrap();
         let mut history = vec![Message::text(MessageRole::User, "2+3")];
-        turn(&client, &config, &registry, "session", &mut history, 2)
-            .await
-            .unwrap();
+        turn(
+            &client,
+            &config,
+            &registry,
+            "session",
+            &mut history,
+            2,
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(history.len(), 4);
         assert_eq!(history[2].role, MessageRole::Tool);
         assert_eq!(history[2].tool_call_id.as_deref(), Some("call-1"));

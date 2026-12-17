@@ -85,6 +85,9 @@ pub struct ServerConfig {
     /// Sources authenticated by the host and permitted to install skills.
     #[serde(default)]
     pub trusted_skill_sources: BTreeSet<String>,
+    /// Explicit opt-in for models using byte-based token bounds.
+    #[serde(default)]
+    pub context_budgets: BTreeMap<String, vectora_engine::context_window::ContextBudget>,
     #[serde(default = "default_body_limit")]
     pub max_body_bytes: usize,
     #[serde(default = "default_concurrency")]
@@ -1377,6 +1380,32 @@ async fn drive_model(
     _run_state: DurableRunLifecycleState,
 ) -> Result<(), ApiError> {
     request.tools = tool_chat_definitions(&tools).map_err(|_| ApiError::bad_request())?;
+    if let Some(budget) = state.config.context_budgets.get(&request.model).copied() {
+        let projection =
+            vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)
+                .map_err(|_| ApiError::bad_request())?;
+        let aggregate = format!(
+            "context_projection:{}:{}:{}:{}",
+            identity.run_id,
+            projection.source_digest,
+            budget.window_tokens,
+            budget.reserved_output_tokens
+        );
+        state
+            .database
+            .lock()
+            .await
+            .append(EventDraft {
+                scope: state.scope.clone(),
+                aggregate: aggregate.clone(),
+                event_id: aggregate.clone(),
+                idempotency_key: aggregate,
+                event_type: "context_projection.v1".into(),
+                payload: serde_json::to_value(projection).map_err(|_| ApiError::unavailable())?,
+                expected_version: 0,
+            })
+            .map_err(|_| ApiError::unavailable())?;
+    }
     let _ = state
         .runs
         .lock()
@@ -2986,6 +3015,7 @@ mod tests {
             service_token: Some("test-service-token".into()),
             services: None,
             trusted_skill_sources: BTreeSet::new(),
+            context_budgets: BTreeMap::new(),
             providers: BTreeMap::from([(
                 "local".into(),
                 ProviderConfig {

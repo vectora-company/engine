@@ -107,6 +107,30 @@ impl Session {
         self.messages.extend_from_slice(messages);
         Ok(())
     }
+
+    pub(crate) fn record_projection(
+        &mut self,
+        projection: &vectora_engine::context_window::ContextProjection,
+    ) -> Result<(), Box<dyn Error>> {
+        let payload = serde_json::to_value(projection)?;
+        let key = format!(
+            "context:{}:{}:{}:{}",
+            self.id,
+            projection.source_digest,
+            projection.budget.window_tokens,
+            projection.budget.reserved_output_tokens
+        );
+        self.ledger.append(EventDraft {
+            scope: SCOPE.into(),
+            aggregate: key.clone(),
+            event_id: key.clone(),
+            idempotency_key: key,
+            event_type: "context_projection.v1".into(),
+            payload,
+            expected_version: 0,
+        })?;
+        Ok(())
+    }
 }
 
 pub(crate) fn list(config: &Path) -> Result<Vec<(String, String)>, Box<dyn Error>> {

@@ -946,13 +946,17 @@ async fn execute_turn(
     history.extend_from_slice(session.messages());
     let start = history.len();
     history.push(Message::text(MessageRole::User, prompt));
+    let mut projections = Vec::new();
     tokio::select! {
-        result = runtime::turn(client, &config.chat, registry, session.id(), &mut history, config.max_tool_turns) => result?,
+        result = runtime::turn(client, &config.chat, registry, session.id(), &mut history, config.max_tool_turns, &mut projections) => result?,
         _ = tokio::signal::ctrl_c() => {
             return Err("turno cancelado".into());
         }
     }
     println!();
+    for projection in &projections {
+        session.record_projection(projection)?;
+    }
     session.append(&history[start..])?;
     Ok(())
 }
