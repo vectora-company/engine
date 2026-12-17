@@ -6,6 +6,12 @@ use thiserror::Error;
 
 pub const DELEGATION_CONTRACT_VERSION: u16 = 1;
 
+/// Stable identity for a child run across retries and server restarts.
+pub fn child_run_id(root: &str, child: &str) -> String {
+    let encoded = serde_json::to_vec(&(root, child)).expect("strings are JSON serializable");
+    format!("delegated:{}", blake3::hash(&encoded).to_hex())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DelegationLimits {
     pub max_children_running: usize,
@@ -99,7 +105,8 @@ impl DelegationTree {
         budget: u64,
         tools: BTreeSet<String>,
     ) -> Result<(), DelegationError> {
-        if id.trim().is_empty() || budget == 0 {
+        if id.trim().is_empty() || id.len() > 96 || id.chars().any(char::is_control) || budget == 0
+        {
             return Err(DelegationError::Invalid);
         }
         if let Some(existing) = self.nodes.get(id) {

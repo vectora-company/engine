@@ -52,6 +52,8 @@ use vectora_engine::{
     },
 };
 
+#[path = "service_delegation.rs"]
+mod delegation_api;
 #[path = "service_services.rs"]
 mod services;
 pub use services::ServicesConfig;
@@ -790,6 +792,7 @@ fn build_router_inner(
             post(apply_delegation),
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
+        .merge(delegation_api::routes())
         .merge(services::routes())
         .merge(workspace_api::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
@@ -2287,7 +2290,13 @@ async fn create_delegation(
         .map_err(|_| ApiError::unavailable())?
         .ok_or_else(ApiError::not_found)?
         .lifecycle;
-    if lifecycle.status != RunStatus::Running {
+    if !matches!(
+        lifecycle.status,
+        RunStatus::Running
+            | RunStatus::WaitingApproval
+            | RunStatus::WaitingProvider
+            | RunStatus::ToolRunning
+    ) {
         return Err(ApiError::conflict());
     }
     let tools = load_run_tools(&state, &lifecycle.identity).await?;
@@ -2322,22 +2331,25 @@ async fn apply_delegation(
         .map_err(|_| ApiError::unavailable())?
         .ok_or_else(ApiError::not_found)?
         .lifecycle;
-    if lifecycle.status != RunStatus::Running {
+    if !matches!(
+        lifecycle.status,
+        RunStatus::Running
+            | RunStatus::WaitingApproval
+            | RunStatus::WaitingProvider
+            | RunStatus::ToolRunning
+    ) {
         return Err(ApiError::conflict());
     }
     if input.operation_id.starts_with("system:") {
         return Err(ApiError::bad_request());
     }
-    // The root lifecycle is owned by the run API.
-    match &input.operation {
-        DelegationOperation::Start { child }
-        | DelegationOperation::Finish { child, .. }
-        | DelegationOperation::Cancel { child }
-            if child == &run_id =>
-        {
-            return Err(ApiError::bad_request());
-        }
-        _ => {}
+    // Executable child starts and finishes are owned by the server.
+    if matches!(
+        input.operation,
+        DelegationOperation::Start { .. } | DelegationOperation::Finish { .. }
+    ) || matches!(&input.operation, DelegationOperation::Cancel { child } if child == &run_id)
+    {
+        return Err(ApiError::bad_request());
     }
     let (checkpoint, output, fresh) = state
         .delegations
@@ -4304,6 +4316,84 @@ mod tests {
         );
         assert!(body.to_string().find("test-service-token").is_none());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn delegated_run_executes_with_reserved_tools_and_reconciles() {
+        let config = config("delegated-execution");
+        let app = build_router_with_completions(
+            config,
+            vec![
+                test_completion(Some(("call-1", "echo", r#"{"value":"hello"}"#))),
+                test_completion(None),
+            ],
+        )
+        .unwrap();
+        let root = "root-delegation";
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body(root, "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, root, RunStatus::ToolRunning).await;
+        let base = format!("/v1/runs/{root}/delegation");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &base,
+                json!({"limits":{"max_children_running":1,"max_depth":2,"total_budget":100}}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app.clone().oneshot(authorized_json_request("POST", &format!("{base}/operations"),
+            json!({"operation_id":"reserve","expected_sequence":1,
+                "operation":{"Delegate":{"parent":root,"child":"child","budget":50,"tools":["echo"]}}}))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let execute = format!("{base}/child/execute");
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &execute,
+                json!({"prompt":"Review"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let id = vectora_engine::delegation::child_run_id(root, "child");
+        wait_for_status(&app, &id, RunStatus::Completed).await;
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                &execute,
+                json!({"prompt":"Changed"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        for _ in 0..200 {
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request("GET", &base, Value::Null))
+                .await
+                .unwrap();
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            if body["tree"]["nodes"]["child"]["status"] == "completed" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("child was not reconciled");
     }
 
     #[tokio::test]
