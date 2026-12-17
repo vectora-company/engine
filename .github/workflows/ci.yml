@@ -249,3 +249,73 @@ jobs:
           printf '%s\n' "$PR_TITLE" | npx commitlint --verbose
         env:
           PR_TITLE: ${{ inputs.pr_title || github.event.pull_request.title }}
+
+  storage-conformance:
+    name: Storage / live service conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: engine
+          POSTGRES_PASSWORD: engine-test
+          POSTGRES_DB: engine_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U engine -d engine_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7.4.2
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      qdrant:
+        image: qdrant/qdrant:v1.20.4
+        ports:
+          - 6333:6333
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      PYO3_PYTHON: python
+      VECTORA_TEST_POSTGRES_URL: postgres://engine:engine-test@127.0.0.1:5432/engine_test
+      VECTORA_TEST_REDIS_URL: redis://127.0.0.1:6379
+      VECTORA_TEST_QDRANT_URL: http://127.0.0.1:6333
+      VECTORA_TEST_NATS_URL: nats://127.0.0.1:4222
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Protocol Buffers compiler
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
+        with:
+          version: "36.2"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Start JetStream
+        run: docker run -d --name engine-test-nats -p 127.0.0.1:4222:4222 nats:2.15.4 -js
+      - name: Wait for live services
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$VECTORA_TEST_QDRANT_URL/readyz" >/dev/null && \
+              (echo > /dev/tcp/127.0.0.1/4222) 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs engine-test-nats
+          exit 1
+      - name: Run storage conformance against live services
+        run: cargo test -p vectora-engine --lib --locked storage:: -- --test-threads=1
+      - name: Stop JetStream
+        if: always()
+        run: docker rm -f engine-test-nats || true
