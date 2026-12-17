@@ -1086,6 +1086,7 @@ fn denial_code(code: ToolDenialCode) -> &'static str {
         ToolDenialCode::PolicyToolDisabled => "policy_tool_disabled",
         ToolDenialCode::PolicyCapabilityDenied => "policy_capability_denied",
         ToolDenialCode::UntrustedContentEffect => "untrusted_content_effect",
+        ToolDenialCode::ResourceDenied => "resource_denied",
     }
 }
 

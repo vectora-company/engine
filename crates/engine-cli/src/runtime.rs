@@ -13,12 +13,13 @@ use vectora_engine::{
         ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
     },
     harness::{
-        ModelToolLoopAction, ModelToolLoopSettings, ModelToolLoopState, RUN_CONTRACT_VERSION,
-        RunIdentity, RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION,
-        ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect, ToolEffectState,
-        ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus, accept_model_turn,
-        prepare_tool_dispatch, submit_tool_result, tool_chat_definitions,
-        validate_tool_result_output,
+        ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, ModelToolLoopState,
+        PolicySnapshot, RUN_CONTRACT_VERSION, ResourcePolicy, ResourceRule, ResourceToolRule,
+        RunIdentity, RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION,
+        TOOL_RESULT_CONTRACT_VERSION, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
+        ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
+        accept_model_turn, authorize_tool_dispatch_with_resources, submit_tool_result,
+        tool_chat_definitions, validate_tool_result_output,
     },
     mcp::{McpClient, StdioTransport},
 };
@@ -159,7 +160,7 @@ pub(crate) async fn turn(
         thread_id: thread_id.into(),
         turn_id: turn_id.clone(),
         actor_id: None,
-        scope_id: None,
+        scope_id: Some(thread_id.into()),
         provider: None,
         model: Some(config.model.clone()),
         capabilities: registry
@@ -171,6 +172,49 @@ pub(crate) async fn turn(
     let mut run = RunLifecycle::new(identity)?;
     run.transition(RunStatus::Running)?;
     let contracts = registry.contracts();
+    let owners: BTreeMap<_, _> = contracts
+        .iter()
+        .map(|c| (c.name.clone(), format!("cli:{}", c.name)))
+        .collect();
+    let resources = ResourcePolicy {
+        scope_id: thread_id.into(),
+        revision: "1".into(),
+        tools: contracts
+            .iter()
+            .map(|c| {
+                let rule = if workspace::is_tool(&c.name) {
+                    ResourceRule::WorkspacePath {
+                        argument: "path".into(),
+                        prefixes: vec!["*".into()],
+                    }
+                } else {
+                    ResourceRule::Unrestricted
+                };
+                (
+                    c.name.clone(),
+                    ResourceToolRule {
+                        owner: owners[&c.name].clone(),
+                        rule,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let policy = PolicySnapshot {
+        contract_version: TOOL_POLICY_CONTRACT_VERSION,
+        run_id: run_id.clone(),
+        thread_id: thread_id.into(),
+        turn_id: turn_id.clone(),
+        actor_id: None,
+        scope_id: Some(thread_id.into()),
+        policy_digest: resources.digest(),
+        revision: "1".into(),
+        disabled_tools: vec![],
+        denied_capabilities: vec![],
+        untrusted_content: false,
+        approval_mode: ApprovalMode::RequireAllEffects,
+        expires_at_ms: None,
+    };
     let definitions = tool_chat_definitions(contracts)?;
     let mut state = ModelToolLoopState::new(
         &run_id,
@@ -223,12 +267,19 @@ pub(crate) async fn turn(
             println!();
         }
         let completion = accumulator.finish()?;
-        let dispatch = prepare_tool_dispatch(
+        let dispatch = authorize_tool_dispatch_with_resources(
             &run,
             &completion,
             contracts,
             ToolDispatchSettings::default(),
-        )?;
+            &policy,
+            &[],
+            &resources,
+            &owners,
+            u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?,
+        )?
+        .dispatch
+        .ok_or("tool approval required")?;
         let (next, mut action) = accept_model_turn(&state, completion, dispatch)?;
         state = next;
         action = match action {

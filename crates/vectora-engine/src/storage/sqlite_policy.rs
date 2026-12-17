@@ -172,6 +172,33 @@ impl SqliteToolPolicyStore {
         operation_id: &str,
         now_ms: u64,
     ) -> Result<DurablePolicyEvaluation, SqliteToolPolicyStoreError> {
+        self.authorize_with_resources(
+            state,
+            run,
+            completion,
+            contracts,
+            settings,
+            operation_id,
+            now_ms,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_with_resources(
+        &mut self,
+        state: &DurableToolPolicyState,
+        run: &RunLifecycle,
+        completion: &ChatCompletion,
+        contracts: &[ToolContract],
+        settings: ToolDispatchSettings,
+        operation_id: &str,
+        now_ms: u64,
+        resources: Option<(
+            &crate::harness::ResourcePolicy,
+            &std::collections::BTreeMap<String, String>,
+        )>,
+    ) -> Result<DurablePolicyEvaluation, SqliteToolPolicyStoreError> {
         self.validate_state(state)?;
         validate_operation_id(operation_id)?;
         run.validate()?;
@@ -184,15 +211,29 @@ impl SqliteToolPolicyStore {
             ));
         }
 
-        let without_grants = authorize_tool_dispatch(
-            run,
-            completion,
-            contracts,
-            settings.clone(),
-            &state.snapshot,
-            &[],
-            now_ms,
-        )?;
+        let evaluate = |settings, grants: &[ApprovalGrant]| match resources {
+            Some((policy, owners)) => crate::harness::authorize_tool_dispatch_with_resources(
+                run,
+                completion,
+                contracts,
+                settings,
+                &state.snapshot,
+                grants,
+                policy,
+                owners,
+                now_ms,
+            ),
+            None => authorize_tool_dispatch(
+                run,
+                completion,
+                contracts,
+                settings,
+                &state.snapshot,
+                grants,
+                now_ms,
+            ),
+        };
+        let without_grants = evaluate(settings.clone(), &[])?;
         let requests = approval_requests(&without_grants);
         let request_digests: HashSet<&str> = requests
             .iter()
@@ -207,15 +248,7 @@ impl SqliteToolPolicyStore {
             })
             .cloned()
             .collect();
-        let evaluation = authorize_tool_dispatch(
-            run,
-            completion,
-            contracts,
-            settings,
-            &state.snapshot,
-            &grants,
-            now_ms,
-        )?;
+        let evaluation = evaluate(settings, &grants)?;
 
         let mut next = state.clone();
         let grants_changed = next.approval_grants != grants;

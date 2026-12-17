@@ -157,6 +157,8 @@ pub enum ToolPolicyError {
     TooManyEntries,
     #[error("policy entry is invalid")]
     InvalidPolicyEntry,
+    #[error("resource policy does not match the run policy or tool ownership")]
+    ResourcePolicyMismatch,
     #[error("approval grants must have unique call IDs")]
     DuplicateApproval,
     #[error("approval grant is invalid or expired")]
@@ -169,6 +171,194 @@ pub enum ToolPolicyError {
     Run(#[from] super::RunError),
     #[error(transparent)]
     HostIdentity(#[from] HostIdentityError),
+}
+
+/// Resource access declared by a trusted tool owner. Paths are relative to
+/// the host's workspace handle. Network rules match exact HTTPS origins.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResourceRule {
+    Unrestricted,
+    WorkspacePath {
+        argument: String,
+        prefixes: Vec<String>,
+    },
+    HttpsOrigin {
+        argument: String,
+        origins: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceToolRule {
+    pub owner: String,
+    pub rule: ResourceRule,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ResourcePolicy {
+    pub scope_id: String,
+    pub revision: String,
+    pub tools: BTreeMap<String, ResourceToolRule>,
+}
+
+impl ResourcePolicy {
+    /// Use this digest as the run policy digest, including in host identity grants.
+    pub fn digest(&self) -> String {
+        digest_value(&serde_json::to_value(self).expect("resource policy is serializable"))
+    }
+
+    fn allows(&self, call: &ToolCall, owners: &BTreeMap<String, String>) -> bool {
+        let Some(rule) = self.tools.get(&call.name) else {
+            return false;
+        };
+        if rule.owner.is_empty() || owners.get(&call.name) != Some(&rule.owner) {
+            return false;
+        }
+        let ToolArguments::Object { value } = &call.arguments else {
+            return false;
+        };
+        match &rule.rule {
+            ResourceRule::Unrestricted => true,
+            ResourceRule::WorkspacePath { argument, prefixes } => {
+                let Some(path) = value.get(argument).and_then(Value::as_str) else {
+                    return false;
+                };
+                let valid = |s: &str| {
+                    !s.is_empty()
+                        && !s.contains('\\')
+                        && !s.chars().any(char::is_control)
+                        && s.split('/')
+                            .all(|part| !part.is_empty() && part != "." && part != "..")
+                };
+                (path == "." || valid(path))
+                    && prefixes.iter().any(|prefix| {
+                        prefix == "*"
+                            || (valid(prefix)
+                                && (path == prefix
+                                    || path
+                                        .strip_prefix(prefix)
+                                        .is_some_and(|rest| rest.starts_with('/'))))
+                    })
+            }
+            ResourceRule::HttpsOrigin { argument, origins } => {
+                let Some(raw) = value.get(argument).and_then(Value::as_str) else {
+                    return false;
+                };
+                let Ok(url) = url::Url::parse(raw) else {
+                    return false;
+                };
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.fragment().is_none()
+                    && origins.iter().any(|origin| {
+                        url::Url::parse(origin).is_ok_and(|allowed| {
+                            allowed.scheme() == "https"
+                                && allowed.username().is_empty()
+                                && allowed.password().is_none()
+                                && allowed.path() == "/"
+                                && allowed.query().is_none()
+                                && allowed.fragment().is_none()
+                                && allowed.origin() == url.origin()
+                        })
+                    })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn paths_and_origins_require_exact_owner_and_boundaries() {
+        let policy = ResourcePolicy {
+            scope_id: "a".into(),
+            revision: "1".into(),
+            tools: [
+                (
+                    "read".into(),
+                    ResourceToolRule {
+                        owner: "files".into(),
+                        rule: ResourceRule::WorkspacePath {
+                            argument: "path".into(),
+                            prefixes: vec!["src".into()],
+                        },
+                    },
+                ),
+                (
+                    "fetch".into(),
+                    ResourceToolRule {
+                        owner: "http".into(),
+                        rule: ResourceRule::HttpsOrigin {
+                            argument: "url".into(),
+                            origins: vec!["https://example.org".into()],
+                        },
+                    },
+                ),
+            ]
+            .into(),
+        };
+        let owners = [
+            ("read".into(), "files".into()),
+            ("fetch".into(), "http".into()),
+        ]
+        .into();
+        let call = |name: &str, key: &str, value: &str| ToolCall {
+            id: "call".into(),
+            name: name.into(),
+            arguments: ToolArguments::from_json(&serde_json::json!({(key): value}).to_string()),
+        };
+        assert!(policy.allows(&call("read", "path", "src/main.rs"), &owners));
+        for path in [
+            "../secret",
+            "src/../secret",
+            "src-other/file",
+            "/src/file",
+            "src\\\\file",
+        ] {
+            assert!(!policy.allows(&call("read", "path", path), &owners));
+        }
+        assert!(policy.allows(&call("fetch", "url", "https://example.org/a"), &owners));
+        assert!(!policy.allows(&call("fetch", "url", "https://example.org.evil/a"), &owners));
+        assert!(!policy.allows(&call("fetch", "url", "https://user@example.org/a"), &owners));
+        assert!(!policy.allows(&call("read", "path", "src/main.rs"), &BTreeMap::new()));
+    }
+}
+
+/// Resource-aware authorization. The host supplies the actual registry ownership
+/// and must enforce filesystem and network restrictions at the execution boundary.
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_tool_dispatch_with_resources(
+    run: &RunLifecycle,
+    completion: &ChatCompletion,
+    contracts: &[ToolContract],
+    settings: ToolDispatchSettings,
+    snapshot: &PolicySnapshot,
+    grants: &[ApprovalGrant],
+    resources: &ResourcePolicy,
+    owners: &BTreeMap<String, String>,
+    now_ms: u64,
+) -> Result<PolicyEvaluation, ToolPolicyError> {
+    if snapshot.scope_id.as_deref() != Some(&resources.scope_id)
+        || snapshot.revision != resources.revision
+        || snapshot.policy_digest != resources.digest()
+    {
+        return Err(ToolPolicyError::ResourcePolicyMismatch);
+    }
+    authorize_tool_dispatch_inner(
+        run,
+        completion,
+        contracts,
+        settings,
+        snapshot,
+        grants,
+        now_ms,
+        Some((resources, owners)),
+    )
 }
 
 /// Prepare and enforce one tool batch against a run-bound policy snapshot.
@@ -185,6 +375,22 @@ pub fn authorize_tool_dispatch(
     snapshot: &PolicySnapshot,
     grants: &[ApprovalGrant],
     now_ms: u64,
+) -> Result<PolicyEvaluation, ToolPolicyError> {
+    authorize_tool_dispatch_inner(
+        run, completion, contracts, settings, snapshot, grants, now_ms, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn authorize_tool_dispatch_inner(
+    run: &RunLifecycle,
+    completion: &ChatCompletion,
+    contracts: &[ToolContract],
+    settings: ToolDispatchSettings,
+    snapshot: &PolicySnapshot,
+    grants: &[ApprovalGrant],
+    now_ms: u64,
+    resources: Option<(&ResourcePolicy, &BTreeMap<String, String>)>,
 ) -> Result<PolicyEvaluation, ToolPolicyError> {
     run.validate()?;
     validate_policy_snapshot(run, snapshot, now_ms)?;
@@ -251,6 +457,8 @@ pub fn authorize_tool_dispatch(
                     Some(ToolDenialCode::PolicyCapabilityDenied)
                 } else if snapshot.untrusted_content && contract.effect != ToolEffect::ReadOnly {
                     Some(ToolDenialCode::UntrustedContentEffect)
+                } else if resources.is_some_and(|(rules, owners)| !rules.allows(call, owners)) {
+                    Some(ToolDenialCode::ResourceDenied)
                 } else {
                     None
                 };
