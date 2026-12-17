@@ -111,3 +111,10 @@ O armazenamento SQLite mantém recursos e revisões por conta e escopo. Configur
 `sync run` sincroniza com o Services e relata conflitos sem sobrescrevê-los.
 `sync get` exporta um arquivo novo. Credenciais ficam excluídas deste armazenamento.
 Os recursos devem ser validados e ativados nos registros locais antes do uso.
+
+A ponte de skills usa `ENGINE_SERVICES_SKILL_DB` para localizar o registro
+SQLite no escopo serializado de conta e organização remota. `sync stage-skills`
+prepara skills instaladas e recusa substituir uma cópia preparada diferente.
+Após sincronizar, `sync activate-skills --consent` valida os pacotes e os
+instala em uma transação com origem local `services-sync`. A ativação pode
+atualizar skills existentes e exige consentimento explícito.

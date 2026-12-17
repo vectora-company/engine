@@ -204,7 +204,7 @@ pub trait LocalSyncStore {
     fn save_base(&mut self, key: &ResourceKey, base: &SyncBase) -> Result<(), ServicesError>;
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()

@@ -121,6 +121,25 @@ async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
+    if operation == "stage-skills" && args.len() == 1 {
+        let skills = vectora_engine::skill_store::SqliteSkillStore::open(
+            &PathBuf::from(required("ENGINE_SERVICES_SKILL_DB")?),
+            Default::default(),
+        )?;
+        println!("staged: {}", store.stage_skills(&skills, &scope)?);
+        return Ok(());
+    }
+    if operation == "activate-skills" && args.len() == 2 && args[1] == "--consent" {
+        let mut skills = vectora_engine::skill_store::SqliteSkillStore::open(
+            &PathBuf::from(required("ENGINE_SERVICES_SKILL_DB")?),
+            ["services-sync".to_owned()].into_iter().collect(),
+        )?;
+        println!(
+            "activated: {}",
+            store.activate_skills(&mut skills, &scope, "services-sync", true)?
+        );
+        return Ok(());
+    }
     if operation == "list" && args.len() == 1 {
         println!("{:?}", store.snapshot()?);
         return Ok(());
