@@ -429,9 +429,8 @@ impl OpenAiCompatibleClient {
             let mut body = response.bytes_stream();
             let mut decoder = SseDecoder::new(max_event_bytes);
             let mut received_bytes = 0usize;
-            let mut finish_reason = None;
-            let mut completed = false;
-            let mut completion_emitted = false;
+            let mut finish = StreamFinish::default();
+            let mut done = false;
 
             loop {
                 let Some(chunk) = next_body_chunk(&mut body, deadline, read_timeout).await? else {
@@ -443,50 +442,34 @@ impl OpenAiCompatibleClient {
                 }
                 for frame in decoder.push(&chunk)? {
                     if frame == "[DONE]" {
-                        if !completion_emitted {
-                            yield ChatEvent::new(ChatEventKind::Completed {
-                                finish_reason: finish_reason.clone(),
-                            });
-                        }
-                        completed = true;
+                        done = true;
                         break;
                     }
                     for item in parse_stream_event(&frame)? {
-                        if let ChatEventKind::Completed { finish_reason: reason } = &item.event {
-                            finish_reason = reason.clone();
-                            completion_emitted = true;
+                        if let Some(item) = finish.accept(item)? {
+                            yield item;
                         }
-                        yield item;
                     }
                 }
-                if completed {
+                if done {
                     break;
                 }
             }
 
-            if !completed {
+            if !done {
                 for frame in decoder.finish()? {
                     if frame == "[DONE]" {
-                        if !completion_emitted {
-                            yield ChatEvent::new(ChatEventKind::Completed {
-                                finish_reason: finish_reason.clone(),
-                            });
-                        }
-                        completed = true;
                         break;
                     }
                     for item in parse_stream_event(&frame)? {
-                        if let ChatEventKind::Completed { finish_reason: reason } = &item.event {
-                            finish_reason = reason.clone();
-                            completion_emitted = true;
+                        if let Some(item) = finish.accept(item)? {
+                            yield item;
                         }
-                        yield item;
                     }
                 }
-                if !completed && !completion_emitted {
-                    yield ChatEvent::new(ChatEventKind::Completed { finish_reason });
-                }
             }
+            yield ChatEvent::new(ChatEventKind::Completed { finish_reason: finish.reason });
+
         };
         Ok(Box::pin(stream))
     }
@@ -977,6 +960,32 @@ fn parse_completion(value: Value) -> Result<ChatCompletion, ChatError> {
     })
 }
 
+// Providers may send a usage-only frame after the choice's finish reason.
+// Publish completion only after consuming the stream's trailing metadata.
+#[derive(Default)]
+struct StreamFinish {
+    seen: bool,
+    reason: Option<FinishReason>,
+}
+
+impl StreamFinish {
+    fn accept(&mut self, item: ChatEvent) -> Result<Option<ChatEvent>, ChatError> {
+        match &item.event {
+            ChatEventKind::Completed { finish_reason } => {
+                if self.seen {
+                    return Err(ChatError::Protocol("duplicate stream finish reason"));
+                }
+                self.seen = true;
+                self.reason = finish_reason.clone();
+                Ok(None)
+            }
+            ChatEventKind::Usage { .. } => Ok(Some(item)),
+            _ if self.seen => Err(ChatError::Protocol("stream output after finish reason")),
+            _ => Ok(Some(item)),
+        }
+    }
+}
+
 fn parse_stream_event(frame: &str) -> Result<Vec<ChatEvent>, ChatError> {
     let value: Value = serde_json::from_str(frame).map_err(|_| ChatError::InvalidResponse)?;
     if value.get("error").is_some() {
@@ -1262,6 +1271,47 @@ mod tests {
         .unwrap();
         let client = OpenAiCompatibleClient::new(custom.into_config()).unwrap();
         assert_eq!(client.endpoint.path(), "/proxy/v1/chat/completions");
+    }
+
+    #[test]
+    fn stream_finish_allows_trailing_usage_before_completion() {
+        let mut finish = StreamFinish::default();
+        let frames = [
+            r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#,
+        ];
+        let mut emitted = Vec::new();
+        for frame in frames {
+            for event in parse_stream_event(frame).unwrap() {
+                if let Some(event) = finish.accept(event).unwrap() {
+                    emitted.push(event.event);
+                }
+            }
+        }
+        assert!(matches!(
+            emitted.as_slice(),
+            [ChatEventKind::TextDelta { .. }, ChatEventKind::Usage { .. }]
+        ));
+        assert_eq!(finish.reason, Some(FinishReason::Stop));
+    }
+
+    #[test]
+    fn stream_finish_rejects_output_and_duplicate_finishes() {
+        let mut finish = StreamFinish::default();
+        let completed = || {
+            ChatEvent::new(ChatEventKind::Completed {
+                finish_reason: Some(FinishReason::Stop),
+            })
+        };
+        assert!(finish.accept(completed()).unwrap().is_none());
+        assert!(finish.accept(completed()).is_err());
+        assert!(
+            finish
+                .accept(ChatEvent::new(ChatEventKind::TextDelta {
+                    text: "late".into(),
+                }))
+                .is_err()
+        );
     }
 
     #[test]
