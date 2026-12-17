@@ -1,4 +1,5 @@
 //! ACP JSON-RPC over stdio, forwarding prompts to an engine-server.
+mod acp_stream;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -13,7 +14,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::{Mutex, mpsc, oneshot},
 };
-use vectora_engine::{acp, harness::ConversationEvent};
+use vectora_engine::acp;
 
 struct Session {
     messages: Vec<Value>,
@@ -170,30 +171,42 @@ impl Bridge {
                 self.post(&format!("/v1/runs/{run}/cancel"), json!({}), None)
                     .await;
             }
-            let response = self
-                .http
-                .get(format!("{}/v1/runs/{run}/events", self.base))
-                .bearer_auth(&self.token)
-                .send()
-                .await;
-            if let Ok(response) = response
-                && response.status().is_success()
-            {
+            let mut cursor: Option<(String, u64)> = None;
+            'connections: for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(200 * attempt)).await;
+                }
+                let mut request = self
+                    .http
+                    .get(format!("{}/v1/runs/{run}/events", self.base))
+                    .bearer_auth(&self.token);
+                if let Some((id, _)) = &cursor {
+                    request = request.header("Last-Event-ID", id);
+                }
+                let response = match request.send().await {
+                    Ok(response) if response.status().is_success() => response,
+                    Ok(response) if response.status().is_client_error() => break,
+                    _ => continue,
+                };
                 let mut stream = response.bytes_stream();
-                let mut buffer = Vec::new();
-                'events: while let Some(Ok(chunk)) = stream.next().await {
-                    buffer.extend_from_slice(&chunk);
-                    if buffer.len() > 4 * 1024 * 1024 {
-                        break;
-                    }
-                    while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-                        let line: Vec<_> = buffer.drain(..=end).collect();
-                        let Some(data) = line.strip_prefix(b"data:") else {
-                            continue;
-                        };
-                        let Ok(event) = serde_json::from_slice::<ConversationEvent>(data) else {
-                            continue;
-                        };
+                let mut decoder = acp_stream::Decoder::default();
+                while let Some(chunk) = stream.next().await {
+                    let Ok(chunk) = chunk else {
+                        continue 'connections;
+                    };
+                    let Ok(events) = decoder.push(&chunk) else {
+                        break 'connections;
+                    };
+                    for event in events {
+                        if !acp_stream::correlated(
+                            &event,
+                            &run,
+                            &p.session_id,
+                            cursor.as_ref().map(|(_, seq)| *seq),
+                        ) {
+                            break 'connections;
+                        }
+                        let next_cursor = (event.event_id.clone(), event.sequence);
                         if let Some(update) = acp::session_update(&p.session_id, &event) {
                             self.send(update).await;
                         }
@@ -227,19 +240,24 @@ impl Bridge {
                                 let grant = approved.then(|| json!({"contract_version":1,"binding_digest":approval_id,
                                         "approved_by":"acp-client","issued_at_ms":now,"expires_at_ms":now.saturating_add(60000)}));
                                 if !self.post(&format!("/v1/runs/{run}/approvals/{approval_id}"),
-                                        json!({"approval_id":approval_id,"approved":approved,"grant":grant}), None).await { break 'events; }
+                                        json!({"approval_id":approval_id,"approved":approved,"grant":grant}), None).await { break 'connections; }
                             }
                             vectora_engine::harness::ConversationEventKind::Terminal { status } => {
                                 reason = acp::stop_reason(status);
-                                break 'events;
+                                break 'connections;
                             }
                             _ => {}
                         }
+                        cursor = Some(next_cursor);
                     }
                 }
             }
+            if reason.is_none() {
+                self.post(&format!("/v1/runs/{run}/cancel"), json!({}), None)
+                    .await;
+            }
         }
-        if !answer.is_empty() {
+        if reason.is_some() && !answer.is_empty() {
             let version = self
                 .sessions
                 .lock()
