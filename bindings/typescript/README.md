@@ -78,6 +78,10 @@ dos contratos é verificada pelos testes da binding. Node.js 22.13 ou superior
 
 O workflow `npm package verification` constrói e testa cada addon na plataforma
 correspondente, monta o tarball e verifica a instalação em um projeto isolado.
+A montagem gera um loader por plataforma e `native/manifest.json` com a versão
+do pacote e SHA-256 de cada addon. O CI instala o tarball final em cada alvo,
+confere o digest do addon local e carrega os exports nativos. Os digests
+detectam alterações nos arquivos e não autenticam a origem do pacote.
 A etapa `node utils/verify_npm_registry.mjs bindings/typescript`, executada na
 raiz após montar os addons, publica e instala o pacote em um registro descartável
 de loopback, verifica a importação e chama contratos nativos. O workflow também

@@ -10,6 +10,7 @@
     "dist",
     "native/index.js",
     "native/index.d.ts",
+    "native/manifest.json",
     "native/*.node"
   ],
   "scripts": {

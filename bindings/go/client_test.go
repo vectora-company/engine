@@ -10,9 +10,46 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestSharedRunIdentityFixture(t *testing.T) {
+	data, err := os.ReadFile("../../tests/fixtures/conformance-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		RunLifecycle struct {
+			Identity json.RawMessage `json:"identity"`
+		} `json:"run_lifecycle"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	var identity Identity
+	if err := json.Unmarshal(fixture.RunLifecycle.Identity, &identity); err != nil {
+		t.Fatal(err)
+	}
+	if identity.ContractVersion != ContractVersion || identity.RunID == "" || identity.ScopeID == nil {
+		t.Fatalf("invalid identity: %+v", identity)
+	}
+	encoded, err := json.Marshal(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual, expected any
+	if err := json.Unmarshal(encoded, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(fixture.RunLifecycle.Identity, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("identity differs from Rust fixture: %s", encoded)
+	}
+}
 
 func TestComplete(t *testing.T) {
 	for _, tc := range []struct {
