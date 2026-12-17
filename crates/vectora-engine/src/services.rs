@@ -11,6 +11,7 @@ use tokio_websockets::{ClientBuilder, Limits, Message, WebSocketStream, tls::May
 use url::Url;
 
 mod backup;
+mod credential_sync;
 mod devices;
 mod library_store;
 mod mcp_registry;
