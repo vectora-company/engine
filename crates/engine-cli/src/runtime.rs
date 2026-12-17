@@ -389,6 +389,160 @@ pub(crate) async fn candle(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Execute a versioned tool program using the CLI's explicitly trusted read-only tools.
+pub(crate) async fn program_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use vectora_engine::{
+        harness::{ProgramLimits, ToolProgram},
+        storage::sqlite::{SqliteLedger, tool_programs::execute_durable_tool_program},
+    };
+    let [operation, ledger_path, scope, program_path, rest @ ..] = args else {
+        return Err("use program run <ledger.sqlite> <scope> <program.json> [config.json]".into());
+    };
+    if operation != "run" || rest.len() > 1 || scope.trim().is_empty() {
+        return Err("use program run <ledger.sqlite> <scope> <program.json> [config.json]".into());
+    }
+    if std::fs::metadata(program_path)?.len() > 1024 * 1024 {
+        return Err("program file too large".into());
+    }
+    let program: ToolProgram = serde_json::from_slice(&std::fs::read(program_path)?)?;
+    let path = rest
+        .first()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(super::config_path);
+    let config = super::read_config(&path)?;
+    let registry = ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+    let run = RunLifecycle::new(RunIdentity {
+        contract_version: RUN_CONTRACT_VERSION,
+        run_id: "cli-program".into(),
+        idempotency_key: "cli-program".into(),
+        thread_id: scope.clone(),
+        turn_id: "program".into(),
+        actor_id: None,
+        scope_id: Some(scope.clone()),
+        provider: None,
+        model: None,
+        capabilities: registry
+            .contracts()
+            .iter()
+            .filter(|c| c.effect == ToolEffect::ReadOnly)
+            .map(|c| c.required_capability.clone())
+            .collect(),
+    })?;
+    let mut run = run;
+    run.transition(RunStatus::Running)?;
+    let effects = CliProgramEffects {
+        registry: &registry,
+        run: &run,
+    };
+    let ledger = tokio::sync::Mutex::new(SqliteLedger::open_persistent(ledger_path)?);
+    let (cancel, receiver) = tokio::sync::watch::channel(false);
+    let signal = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = cancel.send(true);
+        }
+    });
+    let result = execute_durable_tool_program(
+        &ledger,
+        scope,
+        &program,
+        ProgramLimits {
+            max_steps: 128,
+            max_bytes: 1024 * 1024,
+            timeout_ms: 300_000,
+        },
+        &effects,
+        receiver,
+    )
+    .await;
+    signal.abort();
+    registry.close().await;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&result.map_err(|e| e.to_string())?)?
+    );
+    Ok(())
+}
+
+struct CliProgramEffects<'a> {
+    registry: &'a ToolRegistry,
+    run: &'a RunLifecycle,
+}
+impl CliProgramEffects<'_> {
+    fn decision(
+        &self,
+        tool: &str,
+        arguments: &serde_json::Value,
+        key: &str,
+    ) -> Option<ToolDecision> {
+        use vectora_engine::{
+            chat::{CHAT_CONTRACT_VERSION, ChatCompletion, ToolArguments, ToolCall},
+            harness::prepare_tool_dispatch,
+        };
+        if !self
+            .registry
+            .contracts()
+            .iter()
+            .any(|c| c.name == tool && c.effect == ToolEffect::ReadOnly)
+        {
+            return None;
+        }
+        let completion = ChatCompletion {
+            contract_version: CHAT_CONTRACT_VERSION,
+            id: None,
+            selected_model_id: None,
+            content: String::new(),
+            reasoning: None,
+            finish_reason: None,
+            usage: None,
+            media_decisions: vec![],
+            tool_calls: vec![ToolCall {
+                id: key.into(),
+                name: tool.into(),
+                arguments: ToolArguments::from_json(&arguments.to_string()),
+            }],
+        };
+        let dispatch = prepare_tool_dispatch(
+            self.run,
+            &completion,
+            self.registry.contracts(),
+            ToolDispatchSettings::default(),
+        )
+        .ok()?;
+        dispatch
+            .decisions
+            .into_iter()
+            .next()
+            .filter(|d| matches!(d, ToolDecision::Invoke { .. }))
+    }
+}
+
+#[async_trait::async_trait]
+impl vectora_engine::storage::sqlite::tool_programs::ProgramEffects for CliProgramEffects<'_> {
+    async fn authorize(&self, tool: &str, arguments: &serde_json::Value) -> bool {
+        self.decision(tool, arguments, "authorize").is_some()
+    }
+    async fn invoke(
+        &self,
+        tool: &str,
+        arguments: serde_json::Value,
+        key: &str,
+    ) -> Result<serde_json::Value, vectora_engine::harness::ProgramError> {
+        use vectora_engine::harness::ProgramError;
+        let decision = self
+            .decision(tool, &arguments, key)
+            .ok_or(ProgramError::Denied)?;
+        let (status, text) = self
+            .registry
+            .execute(&decision)
+            .await
+            .map_err(|_| ProgramError::Recording)?;
+        if status != ToolResultStatus::Succeeded {
+            return Err(ProgramError::Recording);
+        }
+        Ok(serde_json::json!({"text":text}))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -401,6 +555,42 @@ mod tests {
     use vectora_engine::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
 
     use super::*;
+
+    #[tokio::test]
+    async fn program_effects_validate_registered_read_only_tools() {
+        let registry = ToolRegistry::open(&[], None).await.unwrap();
+        let mut run = RunLifecycle::new(RunIdentity {
+            contract_version: RUN_CONTRACT_VERSION,
+            run_id: "program-test".into(),
+            idempotency_key: "program-test".into(),
+            thread_id: "thread".into(),
+            turn_id: "turn".into(),
+            actor_id: None,
+            scope_id: Some("scope".into()),
+            provider: None,
+            model: None,
+            capabilities: registry
+                .contracts()
+                .iter()
+                .map(|c| c.required_capability.clone())
+                .collect(),
+        })
+        .unwrap();
+        run.transition(RunStatus::Running).unwrap();
+        let host = CliProgramEffects {
+            registry: &registry,
+            run: &run,
+        };
+        assert!(
+            host.decision("calculator", &json!({"expression":"2+2"}), "call")
+                .is_some()
+        );
+        assert!(host.decision("unknown", &json!({}), "call").is_none());
+        assert!(
+            host.decision("calculator", &json!({"unexpected":1}), "call")
+                .is_none()
+        );
+    }
     use crate::{ChatBackend, ChatConfig};
 
     #[tokio::test]
