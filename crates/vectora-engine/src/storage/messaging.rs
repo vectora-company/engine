@@ -1486,6 +1486,8 @@ impl RedisStreamQueue {
                 .map(Some);
         }
         let block_ms = block.as_millis().clamp(1, 30_000) as usize;
+        // Redis blocking reads can outlive the client default response timeout.
+        conn.set_response_timeout(Duration::from_millis(block_ms as u64 + 5_000));
         let reply: StreamReadReply = redis::cmd("XREADGROUP")
             .arg("GROUP")
             .arg(group)
