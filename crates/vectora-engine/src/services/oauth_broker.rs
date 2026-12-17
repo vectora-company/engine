@@ -1,0 +1,235 @@
+//! Optional confidential OAuth broker. The host obtains consent before starting
+//! and stores returned credentials in its protected token store.
+use super::{ServicesClient, ServicesError};
+use crate::oauth::OAuthToken;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
+use url::Url;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BrokerConsent {
+    Allow,
+    Deny,
+}
+
+/// Contains the private claim verifier. Never log or serialize this transaction.
+pub struct BrokerTransaction {
+    pub authorization_url: Url,
+    pub expires_ms: u64,
+    provider: String,
+    device: String,
+    state: String,
+    verifier: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Start {
+    state: String,
+    authorization_url: String,
+    expires_ms: u64,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Tokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<u64>,
+}
+
+fn valid_provider(provider: &str) -> bool {
+    matches!(provider, "github" | "gitlab" | "google")
+}
+fn valid_state(state: &str) -> bool {
+    state.len() == 64
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn now() -> Result<u64, ServicesError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ServicesError::Invalid)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| ServicesError::Invalid)
+}
+impl Tokens {
+    fn into_token(self) -> Result<OAuthToken, ServicesError> {
+        if self.access_token.is_empty()
+            || self.access_token.len() > 8192
+            || self
+                .refresh_token
+                .as_ref()
+                .is_some_and(|t| t.is_empty() || t.len() > 8192)
+        {
+            return Err(ServicesError::Response);
+        }
+        let expires_at_ms = self
+            .expires_in
+            .map(|seconds| now().map(|n| n.saturating_add(seconds.saturating_mul(1000))))
+            .transpose()?;
+        Ok(OAuthToken {
+            access_token: self.access_token,
+            refresh_token: self.refresh_token,
+            expires_at_ms,
+        })
+    }
+}
+impl ServicesClient {
+    pub async fn begin_broker_oauth(
+        &self,
+        provider: &str,
+        device: &str,
+        consent: BrokerConsent,
+    ) -> Result<BrokerTransaction, ServicesError> {
+        if consent != BrokerConsent::Allow {
+            return Err(ServicesError::Forbidden);
+        }
+        if !valid_provider(provider) || !super::devices::valid_id(device) {
+            return Err(ServicesError::Invalid);
+        }
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random).map_err(|_| ServicesError::Transport)?;
+        let verifier = URL_SAFE_NO_PAD.encode(random);
+        let claim_hash = Sha256::digest(verifier.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let body = self
+            .post(
+                &["engine-oauth", provider, "start"],
+                serde_json::json!({
+                    "deviceId": device, "claimHash": claim_hash
+                }),
+            )
+            .await?;
+        let start: Start = serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
+        let authorization_url =
+            Url::parse(&start.authorization_url).map_err(|_| ServicesError::Response)?;
+        let expected_host = match provider {
+            "github" => "github.com",
+            "gitlab" => "gitlab.com",
+            "google" => "accounts.google.com",
+            _ => unreachable!(),
+        };
+        if !valid_state(&start.state)
+            || start.expires_ms <= now()?
+            || authorization_url.scheme() != "https"
+            || authorization_url.host_str() != Some(expected_host)
+            || !authorization_url.username().is_empty()
+            || authorization_url.password().is_some()
+            || authorization_url.fragment().is_some()
+            || !authorization_url
+                .query_pairs()
+                .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+            || !authorization_url
+                .query_pairs()
+                .any(|(k, v)| k == "state" && v == start.state)
+        {
+            return Err(ServicesError::Response);
+        }
+        Ok(BrokerTransaction {
+            authorization_url,
+            expires_ms: start.expires_ms,
+            provider: provider.into(),
+            device: device.into(),
+            state: start.state,
+            verifier,
+        })
+    }
+
+    /// Poll once. A completed result is consumed by the server. A transport
+    /// failure after consumption requires a fresh authorization.
+    pub async fn poll_broker_oauth(
+        &self,
+        transaction: &BrokerTransaction,
+    ) -> Result<Option<OAuthToken>, ServicesError> {
+        if transaction.expires_ms <= now()? {
+            return Err(ServicesError::Invalid);
+        }
+        let response = self.http.post(self.endpoint(&["engine-oauth", &transaction.provider, "result", &transaction.state])?)
+            .header("X-Vectora-Token", &self.token)
+            .json(&serde_json::json!({ "deviceId": transaction.device, "verifier": transaction.verifier }))
+            .send().await.map_err(|_| ServicesError::Transport)?;
+        if response.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(None);
+        }
+        let bytes = Self::read_response(response).await?;
+        let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
+        Ok(Some(tokens.into_token()?))
+    }
+
+    /// The caller must hold the credential store's exclusive refresh lease.
+    pub async fn refresh_broker_oauth(
+        &self,
+        provider: &str,
+        device: &str,
+        refresh: &str,
+        consent: BrokerConsent,
+    ) -> Result<OAuthToken, ServicesError> {
+        if consent != BrokerConsent::Allow {
+            return Err(ServicesError::Forbidden);
+        }
+        if !valid_provider(provider)
+            || !super::devices::valid_id(device)
+            || refresh.is_empty()
+            || refresh.len() > 8192
+        {
+            return Err(ServicesError::Invalid);
+        }
+        let bytes = self
+            .post(
+                &["engine-oauth", provider, "refresh"],
+                serde_json::json!({
+                    "deviceId": device, "refreshToken": refresh
+                }),
+            )
+            .await?;
+        let tokens: Tokens = serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
+        tokens.into_token()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn rejects_unconsented_and_invalid_requests_before_network() {
+        let client = ServicesClient::new(
+            "http://localhost:1",
+            "test".into(),
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .begin_broker_oauth("github", "bad", BrokerConsent::Deny)
+                .await,
+            Err(ServicesError::Forbidden)
+        ));
+        assert!(matches!(
+            client
+                .begin_broker_oauth("other", "bad", BrokerConsent::Allow)
+                .await,
+            Err(ServicesError::Invalid)
+        ));
+        assert!(matches!(
+            client
+                .refresh_broker_oauth("github", "bad", "secret", BrokerConsent::Allow)
+                .await,
+            Err(ServicesError::Invalid)
+        ));
+    }
+    #[test]
+    fn rejects_empty_tokens() {
+        let token = Tokens {
+            access_token: String::new(),
+            refresh_token: None,
+            expires_in: None,
+        };
+        assert!(token.into_token().is_err());
+    }
+}
