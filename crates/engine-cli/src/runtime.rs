@@ -42,15 +42,13 @@ fn calculator_contract() -> ToolContract {
     }
 }
 
+type StdioConnector = Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync>;
+type StdioMcpClient = ReconnectingMcpClient<StdioTransport, StdioConnector>;
+
 /// Only explicitly registered read-only tools are exposed to the model.
 pub(crate) struct ToolRegistry {
     contracts: Vec<ToolContract>,
-    clients: Vec<
-        ReconnectingMcpClient<
-            StdioTransport,
-            Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync>,
-        >,
-    >,
+    clients: Vec<StdioMcpClient>,
     owners: BTreeMap<String, usize>,
     workspace: Option<workspace::Workspace>,
 }

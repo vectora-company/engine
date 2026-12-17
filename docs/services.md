@@ -123,3 +123,8 @@ Para MCP, `sync stage-mcp` prepara as configurações do registro em
 `ENGINE_SERVICES_REGISTRY_DB`. `sync activate-mcp --consent` valida e importa
 as configurações sem iniciar processos. Transportes stdio exigem também
 `--allow-process`.
+
+Buckets podem ser preparados com `SqliteSyncStore::stage_bucket` a partir de
+um escopo completo do LanceDB ou Qdrant. A ativação por `activate_bucket`
+exige modelo, dimensões e consentimento. Ela retorna um novo escopo vetorial
+para o host publicar após o sucesso.

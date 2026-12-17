@@ -102,11 +102,10 @@ pub fn reconcile_resources(
         let l = local.get(&key);
         let b = base.get(&key);
         let r = latest.get(&key);
-        let action = if b.is_some() && r.is_none() {
-            SyncAction::Conflict
-        } else if b.zip(r).is_some_and(|(b, r)| {
-            r.revision < b.revision || (r.revision == b.revision && r.digest != b.digest)
-        }) {
+        let action = if (b.is_some() && r.is_none())
+            || b.zip(r).is_some_and(|(b, r)| {
+                r.revision < b.revision || (r.revision == b.revision && r.digest != b.digest)
+            }) {
             SyncAction::Conflict
         } else {
             let bd = b.and_then(|b| b.digest.as_ref());
