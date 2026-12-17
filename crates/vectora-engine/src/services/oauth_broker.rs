@@ -193,6 +193,81 @@ impl ServicesClient {
     }
 }
 
+impl ServicesClient {
+    /// Consume a completed broker transaction under the host's credential lease.
+    /// Existing credentials require explicit replacement authorization.
+    pub async fn store_broker_result<S: crate::oauth::TokenStore>(
+        &self,
+        store: &S,
+        identity: &crate::oauth::CredentialIdentity,
+        transaction: &BrokerTransaction,
+        replace: bool,
+    ) -> Result<bool, ServicesError> {
+        if identity.device != transaction.device
+            || identity.provider != transaction.provider
+            || self.account().await?.id != identity.account
+        {
+            return Err(ServicesError::Forbidden);
+        }
+        let scope = identity.scope().map_err(|_| ServicesError::Invalid)?;
+        let _lease = store
+            .acquire(&scope)
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        if !replace
+            && store
+                .load(&scope)
+                .await
+                .map_err(|_| ServicesError::Transport)?
+                .is_some()
+        {
+            return Err(ServicesError::Forbidden);
+        }
+        let Some(token) = self.poll_broker_oauth(transaction).await? else {
+            return Ok(false);
+        };
+        store
+            .save(&scope, &token)
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        Ok(true)
+    }
+
+    /// Refresh and persist a rotated token while holding the cross-process lease.
+    pub async fn refresh_broker_credential<S: crate::oauth::TokenStore>(
+        &self,
+        store: &S,
+        identity: &crate::oauth::CredentialIdentity,
+        consent: BrokerConsent,
+    ) -> Result<OAuthToken, ServicesError> {
+        if consent != BrokerConsent::Allow || self.account().await?.id != identity.account {
+            return Err(ServicesError::Forbidden);
+        }
+        let scope = identity.scope().map_err(|_| ServicesError::Invalid)?;
+        let _lease = store
+            .acquire(&scope)
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        let current = store
+            .load(&scope)
+            .await
+            .map_err(|_| ServicesError::Transport)?
+            .ok_or(ServicesError::NotFound)?;
+        let refresh = current
+            .refresh_token
+            .as_deref()
+            .ok_or(ServicesError::Forbidden)?;
+        let updated = self
+            .refresh_broker_oauth(&identity.provider, &identity.device, refresh, consent)
+            .await?;
+        store
+            .save(&scope, &updated)
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        Ok(updated)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
