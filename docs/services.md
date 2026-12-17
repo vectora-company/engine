@@ -165,3 +165,17 @@ Python expõe `services_catalog(config, operation)` e TypeScript expõe
 verifica a conta e o checksum antes de gravar no cache local. A ativação
 continua explícita. A listagem `installed` lê o cache local sem rede.
 O cliente Go oferece operações equivalentes por HTTP no engine-server.
+
+### Sincronização pelo engine-server
+
+Com Services configurado, as rotas autenticadas `GET /v1/services/sync` e
+`GET /v1/services/sync/{kind}/{id}` consultam o cache da conta configurada.
+`PUT /v1/services/sync/{kind}/{id}` aceita `payload_base64` e
+`expected_digest`. Use digest nulo para criar e o digest observado para
+substituir. Para excluir, envie payload nulo e o digest observado. Alterações
+concorrentes retornam 409. Os tipos aceitos são `skills`, `mcp` e
+`memory-buckets`. O limite de corpo configurado no servidor também se aplica.
+
+`POST /v1/services/sync` executa uma passagem de sincronização para a conta
+configurada e retorna as chaves aplicadas e em conflito. Credenciais exigem o
+fluxo protegido específico. A ativação de recursos permanece explícita.

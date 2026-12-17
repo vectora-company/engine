@@ -3252,6 +3252,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn services_sync_routes_enforce_auth_and_conditional_writes() {
+        let mut config = config("services-sync");
+        let path = config.sqlite_path.clone();
+        config.services = Some(ServicesConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            token_file: PathBuf::from("unused-test-token"),
+            account_id: "account".into(),
+            library_directory: PathBuf::from("unused-test-library"),
+            timeout_secs: 1,
+        });
+        let app = build_router(config).unwrap();
+        let unauthorized = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/services/sync")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let write = |expected: Option<&str>, payload: Option<&str>| {
+            authorized_json_request(
+                "PUT",
+                "/v1/services/sync/skills/test",
+                json!({"expected_digest": expected, "payload_base64": payload}),
+            )
+        };
+        assert_eq!(
+            app.clone()
+                .oneshot(write(None, Some("aGVsbG8=")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(write(None, Some("d29ybGQ=")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "GET",
+                "/v1/services/sync",
+                json!(null),
+            ))
+            .await
+            .unwrap();
+        let rows: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        let digest = rows[0]["digest"].as_str().unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(write(Some(digest), None))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(write(None, Some("!")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn skill_routes_validate_origin_and_capture_before_run() {
         use vectora_engine::skill_store::{InstalledSkill, SkillOrigin};
         use vectora_engine::skills::{PackageKind, SKILL_CONTRACT_VERSION, SkillPackage};
