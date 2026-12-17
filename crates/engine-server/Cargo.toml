@@ -16,6 +16,7 @@ candle = ["vectora-engine/candle"]
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 async-stream.workspace = true
 jsonschema.workspace = true
 serde.workspace = true

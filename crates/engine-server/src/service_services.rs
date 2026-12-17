@@ -1,6 +1,8 @@
 //! Optional Services operations behind the server's existing authentication.
 use super::*;
 use axum::extract::Query;
+#[path = "service_services_sync.rs"]
+mod sync;
 use vectora_engine::services::{LibraryKind, LibraryStore, ServicesClient, ServicesError};
 
 #[derive(Clone, Deserialize)]
@@ -61,6 +63,7 @@ fn kind(raw: &str) -> Result<LibraryKind, StatusCode> {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(sync::routes())
         .route("/v1/services/account", get(account))
         .route("/v1/services/organizations", get(organizations))
         .route("/v1/services/library/{kind}", get(list))
