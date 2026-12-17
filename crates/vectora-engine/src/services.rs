@@ -15,6 +15,7 @@ mod devices;
 mod library_store;
 mod mcp_registry;
 mod memory_bucket;
+mod oauth_broker;
 mod reconciliation;
 mod resource_sync;
 mod sqlite_sync;
@@ -23,6 +24,7 @@ pub use devices::ServiceDevice;
 pub use library_store::{InstalledArtifact, LibraryStore};
 pub use mcp_registry::{McpConnection, McpRegistration, McpRegistry, RegisteredTransport};
 pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
+pub use oauth_broker::{BrokerConsent, BrokerTransaction};
 pub use reconciliation::{
     LocalSyncStore, ResourceKey, SyncAction, SyncBase, SyncReport, reconcile_resources,
 };
