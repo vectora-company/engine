@@ -6,7 +6,7 @@ import base64
 import json
 from collections.abc import AsyncIterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, Literal, NotRequired, Self, TypedDict
 
 from . import _native
 
@@ -111,6 +111,48 @@ def validate_storage_selection(selection: JsonObject) -> dict[str, Any]:
 def storage_capabilities(selection: JsonObject) -> dict[str, Any]:
     """Describe the adapters behind a selection; no service is contacted."""
     return json.loads(_native.storage_capabilities(json.dumps(selection)))
+
+
+ServicesLibraryKind = Literal["skills", "mcp", "memory-buckets"]
+
+
+class ServicesCatalogConfig(TypedDict):
+    base_url: str
+    token: str
+    account_id: str
+    scope: str
+    directory: str
+
+
+class ServicesCatalogRead(TypedDict):
+    operation: Literal["account", "organizations", "installed"]
+
+
+class ServicesCatalogList(TypedDict):
+    operation: Literal["list"]
+    kind: ServicesLibraryKind
+    query: NotRequired[str | None]
+
+
+class ServicesCatalogInstall(TypedDict):
+    operation: Literal["install"]
+    kind: ServicesLibraryKind
+    slug: str
+    version: str
+
+
+ServicesCatalogOperation = (
+    ServicesCatalogRead | ServicesCatalogList | ServicesCatalogInstall
+)
+
+
+async def services_catalog(
+    config: ServicesCatalogConfig, operation: ServicesCatalogOperation
+) -> Any:
+    """Access the Services catalog using an explicitly identified account and cache."""
+    return json.loads(
+        await _native.services_catalog(json.dumps(config), json.dumps(operation))
+    )
 
 
 async def graph_store_operation(config: JsonObject, operation: JsonObject) -> Any:
@@ -1719,6 +1761,9 @@ __all__ = [
     "LlamaServerRealtimeSession",
     "LlamaServerSpeechStream",
     "MediaExecutionContext",
+    "ServicesCatalogConfig",
+    "ServicesCatalogOperation",
+    "ServicesLibraryKind",
     "accept_model_turn",
     "assemble_turn",
     "authorize_tool_dispatch",
@@ -1800,6 +1845,7 @@ __all__ = [
     "resilient_ledger_pending_count",
     "resilient_ledger_rebuild_projection",
     "run_contract_version",
+    "services_catalog",
     "sqlite_admit_run",
     "sqlite_conversation_append_event",
     "sqlite_conversation_cursor_after_event",
