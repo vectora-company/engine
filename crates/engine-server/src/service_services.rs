@@ -296,3 +296,90 @@ async fn registered_mcp(State(state): State<AppState>) -> Result<Json<Value>, St
         serde_json::to_value(entries).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
     ))
 }
+
+/// OpenAPI descriptions for the optional Services routes.
+pub(super) fn openapi_paths() -> Value {
+    let response = |description: &str| {
+        serde_json::json!({
+            "description": description,
+            "content": {"application/json": {"schema": {"type": "object"}}}
+        })
+    };
+    let operation = |description: &str| {
+        serde_json::json!({
+            "responses": {
+                "200": response(description),
+                "401": {"description": "Token ausente ou inválido"},
+                "403": {"description": "Acesso negado"},
+                "503": {"description": "Services não configurado"}
+            }
+        })
+    };
+    let array_operation = |description: &str| {
+        let mut result = operation(description);
+        result["responses"]["200"]["content"]["application/json"]["schema"] =
+            serde_json::json!({"type": "array", "items": {"type": "object"}});
+        result
+    };
+    let kind = serde_json::json!({
+        "name": "kind", "in": "path", "required": true,
+        "schema": {"type": "string", "enum": ["skills", "mcp", "memory-buckets"]}
+    });
+    let id = serde_json::json!({
+        "name": "id", "in": "path", "required": true,
+        "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"}
+    });
+    let install_body = serde_json::json!({
+        "required": true, "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["slug", "version"],
+            "properties": {"slug": {"type": "string"}, "version": {"type": "string"}}
+        }}}
+    });
+    let mut list = array_operation("Catálogo do tipo solicitado");
+    list["parameters"] = serde_json::json!([kind.clone(), {
+        "name": "q", "in": "query", "schema": {"type": "string"}
+    }]);
+    let mut install = operation("Artefato verificado e armazenado");
+    install["parameters"] = serde_json::json!([kind.clone()]);
+    install["requestBody"] = install_body.clone();
+    let mut activate = operation("Skill ativada explicitamente");
+    activate["requestBody"] = install_body;
+    let mut read = operation("Recurso local em base64");
+    read["parameters"] = serde_json::json!([kind.clone(), id.clone()]);
+    let mut write = operation("Alteração local condicional");
+    write["parameters"] = serde_json::json!([kind, id]);
+    write["requestBody"] = serde_json::json!({
+        "required": true, "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["expected_digest", "payload_base64"],
+            "properties": {
+                "expected_digest": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+                "payload_base64": {"type": ["string", "null"], "contentEncoding": "base64"}
+            }
+        }}}
+    });
+    write["responses"]["409"] = serde_json::json!({"description": "Digest local mudou"});
+    let mut register = operation("Registro MCP");
+    register["requestBody"] = serde_json::json!({
+        "required": true, "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["slug"],
+            "properties": {"slug": {"type": "string"}, "allow_process": {"type": "boolean", "default": false}}
+        }}}
+    });
+    serde_json::json!({
+        "/v1/services/account": {"get": operation("Conta autenticada")},
+        "/v1/services/organizations": {"get": array_operation("Organizações da conta")},
+        "/v1/services/library/{kind}": {"get": list},
+        "/v1/services/library/{kind}/install": {"post": install},
+        "/v1/services/installed": {"get": array_operation("Artefatos locais")},
+        "/v1/services/library/skills/activate": {"post": activate},
+        "/v1/services/library/mcp/register": {"post": register},
+        "/v1/services/registered/mcp": {"get": array_operation("Registros MCP")},
+        "/v1/services/sync": {
+            "get": array_operation("Digests locais"),
+            "post": operation("Uma passagem de sincronização")
+        },
+        "/v1/services/sync/{kind}/{id}": {"get": read, "put": write}
+    })
+}

@@ -1109,7 +1109,7 @@ async fn openapi() -> Json<Value> {
 }
 
 fn openapi_document() -> Value {
-    json!({
+    let mut document = json!({
       "openapi":"3.1.0", "info":{"title":"Vectora Engine Server API","version":"1.0.0","description":"API de runs duráveis da Vectora Engine."},
       "servers":[{"url":"/"}], "security":[{"serviceBearer":[]}],
       "components":{"securitySchemes":{"serviceBearer":{"type":"http","scheme":"bearer"}},"schemas":{
@@ -1141,7 +1141,13 @@ fn openapi_document() -> Value {
         "/v1/runs/{run_id}/approvals/{approval_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"approval_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ApprovalRequest"}}}},"responses":{"202":{"description":"Decisão registrada","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Aprovação fora de escopo"},"422":{"description":"Grant inválido"}}}},
         "/v1/runs/{run_id}/cancel":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"202":{"description":"Cancelamento local persistido","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Run não pode ser cancelada"}}}}
       }
-    })
+    });
+    if let Some(paths) = document["paths"].as_object_mut()
+        && let Some(services) = services::openapi_paths().as_object()
+    {
+        paths.extend(services.clone());
+    }
+    document
 }
 
 async fn create_run(
@@ -4372,6 +4378,8 @@ mod tests {
                 .unwrap();
         assert_eq!(body["openapi"], "3.1.0");
         assert!(body["paths"].get("/v1/runs/{run_id}/events").is_some());
+        assert!(body["paths"]["/v1/services/sync/{kind}/{id}"]["put"]["requestBody"].is_object());
+        assert!(body["paths"]["/v1/services/library/{kind}/install"]["post"].is_object());
         assert!(body["paths"]["/v1/runs"]["post"]["requestBody"].is_object());
         assert!(body["components"]["schemas"]["ToolResultRequest"].is_object());
         assert!(body["components"]["schemas"]["RunIdentity"]["required"].is_array());
