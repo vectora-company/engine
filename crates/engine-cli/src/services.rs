@@ -201,7 +201,60 @@ async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+async fn session_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    let path = PathBuf::from(required("ENGINE_SERVICES_TOKEN_FILE")?);
+    match args {
+        [command, email] if command == "login" => {
+            use std::io::{Read, Write};
+            if path.exists() {
+                return Err("token file already exists; log out first".into());
+            }
+            let mut password = String::new();
+            std::io::stdin().take(4098).read_to_string(&mut password)?;
+            let password = password.trim_end_matches(['\r', '\n']);
+            let url = required("ENGINE_SERVICES_URL")?;
+            let session =
+                ServicesClient::login(&url, email, password, Duration::from_secs(30)).await?;
+            let result = (|| -> std::io::Result<()> {
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                let mut file = options.open(&path)?;
+                file.write_all(session.session_token.as_bytes())?;
+                file.sync_all()
+            })();
+            if let Err(error) = result {
+                if let Ok(client) =
+                    ServicesClient::new(&url, session.session_token, Duration::from_secs(30))
+                {
+                    let _ = client.logout().await;
+                }
+                return Err(error.into());
+            }
+            println!("Sessão criada até {}", session.expires_at);
+        }
+        [command] if command == "logout" => {
+            client()?.logout().await?;
+            std::fs::remove_file(path)?;
+            println!("Sessão revogada");
+        }
+        [command, flag] if command == "logout" && flag == "--local-only" => {
+            std::fs::remove_file(path)?;
+            println!("Credencial local removida. A sessão remota pode continuar válida.");
+        }
+        _ => return Err("use login <email> (senha via stdin)|logout [--local-only]".into()),
+    }
+    Ok(())
+}
+
 pub async fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if matches!(args.first().map(String::as_str), Some("login" | "logout")) {
+        return session_command(args).await;
+    }
     if args.first().map(String::as_str) == Some("sync") {
         return sync(&args[1..]).await;
     }
