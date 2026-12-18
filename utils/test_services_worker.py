@@ -9,7 +9,7 @@ import shutil
 import signal
 import socket
 import sqlite3
-import subprocess
+import subprocess  # nosec B404 - fixed local test commands
 import tempfile
 import time
 import urllib.error
@@ -88,7 +88,7 @@ def main() -> None:
         )
         envfile.chmod(0o600)
         with (directory / "migration.log").open("w") as log:
-            subprocess.run(  # noqa: S603
+            subprocess.run(  # noqa: S603  # nosec B603 - fixed local test commands
                 [
                     wrangler,
                     "d1",
@@ -112,7 +112,7 @@ def main() -> None:
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         with (directory / "worker.log").open("w") as log:
-            worker = subprocess.Popen(  # noqa: S603
+            worker = subprocess.Popen(  # noqa: S603  # nosec B603 - fixed local test commands
                 [
                     wrangler,
                     "dev",
@@ -138,7 +138,7 @@ def main() -> None:
                     if worker.poll() is not None:
                         raise RuntimeError("Worker exited before becoming ready")
                     try:
-                        with urllib.request.urlopen(url + "/health", timeout=1):  # noqa: S310
+                        with urllib.request.urlopen(url + "/health", timeout=1):  # noqa: S310  # nosec B310 - loopback URL constructed above
                             break
                     except (OSError, urllib.error.URLError):
                         time.sleep(1)
@@ -160,7 +160,7 @@ def main() -> None:
                     "services::resource_sync::tests::live_services_resource_roundtrip",
                     "services::oauth_broker::live_tests::broker_start_and_pending_against_services",
                 ):
-                    subprocess.run(  # noqa: S603
+                    subprocess.run(  # noqa: S603  # nosec B603 - fixed local test commands
                         [
                             cargo,
                             "test",
