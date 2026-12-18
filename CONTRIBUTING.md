@@ -60,7 +60,7 @@ TypeScript/Node.
 
 ### Regras gerais
 
-1. Mantenha a lógica compartilhada no core Rust e atualize cada binding afetado, sem criar divergência de comportamento silenciosa.
+1. Mantenha a lógica compartilhada no core Rust e atualize cada binding ativo afetado, sem criar divergência de comportamento silenciosa.
 2. Preserve compatibilidade e versionamento dos contratos. Se a alteração for incompatível, explique migração e impacto aos consumidores.
 3. Cubra casos de sucesso, erros, limites e falhas relevantes. Inclua cancelamento, retry, concorrência, restart e recuperação quando fizerem parte do contrato.
 4. Não transforme contratos do harness em garantias de autenticação, sandbox, exactly-once ou parada de efeitos remotos; essas responsabilidades dependem do host/adapters.
