@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::{
-    chat::ChatCompletion,
+    chat::{ChatCompletion, Message, MessageRole},
     harness::{
         EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDispositionPolicy, GateEvaluation,
         ModelToolLoopAction, ModelToolLoopError, ModelToolLoopPhase, ModelToolLoopSettings,
@@ -23,6 +23,26 @@ use super::sqlite::{EventDraft, LedgerError, SqliteLedger};
 
 pub const SQLITE_LOOP_STORE_CONTRACT_VERSION: u16 = 2;
 const MAX_OPERATION_ID_BYTES: usize = 256;
+
+/// Provider attempts are independent of accepted logical model turns.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderAttemptPhase {
+    Started,
+    OutputObserved,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ProviderAttemptRecord {
+    pub run_id: String,
+    pub turn_id: String,
+    pub logical_step: u32,
+    pub attempt: u32,
+    pub phase: ProviderAttemptPhase,
+}
 
 /// Durable envelope carrying the event sequence needed for optimistic writes.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -101,6 +121,110 @@ impl SqliteModelToolLoopStore {
         })
     }
 
+    /// Record an attempt before requesting output. A failed attempt that
+    /// exposed output cannot be retried as the same logical step.
+    pub fn record_provider_attempt(
+        &mut self,
+        record: ProviderAttemptRecord,
+    ) -> Result<(), SqliteModelToolLoopError> {
+        use ProviderAttemptPhase::*;
+        let state = self
+            .load_latest(&record.run_id, &record.turn_id)?
+            .ok_or(SqliteModelToolLoopError::InvalidState)?;
+        if state.loop_state.phase != ModelToolLoopPhase::AwaitingModel
+            || state.loop_state.model_turns != record.logical_step
+            || record.attempt == 0
+        {
+            return Err(SqliteModelToolLoopError::InvalidState);
+        }
+        let identity = serde_json::to_vec(&(&record.run_id, &record.turn_id, record.logical_step))
+            .map_err(|_| SqliteModelToolLoopError::Serialization)?;
+        let aggregate = format!("provider-attempt:{}", blake3::hash(&identity).to_hex());
+        let events = self.ledger.read(&self.scope, &aggregate, 0, 1000)?;
+        let mut prior = Vec::new();
+        for event in &events {
+            prior.push(
+                serde_json::from_value::<ProviderAttemptRecord>(event.payload.clone())
+                    .map_err(|_| SqliteModelToolLoopError::Serialization)?,
+            );
+        }
+        if prior.last() == Some(&record) {
+            return if record.phase == Started {
+                Err(SqliteModelToolLoopError::InvalidState)
+            } else {
+                Ok(())
+            };
+        }
+        let valid = match (prior.last(), record.phase) {
+            (None, Started) => record.attempt == 1,
+            (Some(last), Started) => {
+                last.phase == Failed
+                    && record.attempt == last.attempt.saturating_add(1)
+                    && !prior
+                        .iter()
+                        .any(|p| p.attempt == last.attempt && p.phase == OutputObserved)
+            }
+            (Some(last), OutputObserved | Completed | Failed | Cancelled) => {
+                record.attempt == last.attempt
+                    && (last.phase == Started
+                        || (last.phase == OutputObserved && record.phase != OutputObserved))
+            }
+            _ => false,
+        };
+        if !valid || events.len() >= 1000 {
+            return Err(SqliteModelToolLoopError::InvalidState);
+        }
+        let event_id = format!("{aggregate}:{}", events.len() + 1);
+        self.ledger.append(EventDraft {
+            scope: self.scope.clone(),
+            aggregate,
+            event_id: event_id.clone(),
+            idempotency_key: event_id,
+            event_type: "provider_attempt.v1".into(),
+            payload: serde_json::to_value(record)
+                .map_err(|_| SqliteModelToolLoopError::Serialization)?,
+            expected_version: events.len() as u64,
+        })?;
+        Ok(())
+    }
+
+    /// Return the next safe attempt number. An interrupted or exposed attempt
+    /// requires reconciliation before the logical step can be retried.
+    pub fn next_provider_attempt(
+        &self,
+        run_id: &str,
+        turn_id: &str,
+        logical_step: u32,
+    ) -> Result<u32, SqliteModelToolLoopError> {
+        let identity = serde_json::to_vec(&(run_id, turn_id, logical_step))
+            .map_err(|_| SqliteModelToolLoopError::Serialization)?;
+        let aggregate = format!("provider-attempt:{}", blake3::hash(&identity).to_hex());
+        let events = self.ledger.read(&self.scope, &aggregate, 0, 1000)?;
+        if events.is_empty() {
+            return Ok(1);
+        }
+        let records: Vec<ProviderAttemptRecord> = events
+            .into_iter()
+            .map(|event| {
+                serde_json::from_value(event.payload)
+                    .map_err(|_| SqliteModelToolLoopError::Serialization)
+            })
+            .collect::<Result<_, _>>()?;
+        let last = records
+            .last()
+            .ok_or(SqliteModelToolLoopError::InvalidState)?;
+        if last.phase != ProviderAttemptPhase::Failed
+            || records.iter().any(|r| {
+                r.attempt == last.attempt && r.phase == ProviderAttemptPhase::OutputObserved
+            })
+        {
+            return Err(SqliteModelToolLoopError::InvalidState);
+        }
+        last.attempt
+            .checked_add(1)
+            .ok_or(SqliteModelToolLoopError::SequenceOverflow)
+    }
+
     /// Persist a new loop before the host starts requesting model output.
     pub fn start(
         &mut self,
@@ -147,6 +271,53 @@ impl SqliteModelToolLoopStore {
             return Err(SqliteModelToolLoopError::InvalidState);
         }
         Ok(Some(state))
+    }
+
+    /// Rebuild completed chat rounds from committed transitions. Pending
+    /// invocations are deliberately excluded until their results are known.
+    pub fn transcript(
+        &self,
+        run_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<Message>, SqliteModelToolLoopError> {
+        let aggregate = loop_aggregate_id(run_id, turn_id);
+        let mut cursor = 0;
+        let mut messages = Vec::new();
+        loop {
+            let events = self.ledger.read(&self.scope, &aggregate, cursor, 1000)?;
+            if events.is_empty() {
+                break;
+            }
+            for event in events {
+                cursor = event.sequence;
+                if !matches!(
+                    event.event_type.as_str(),
+                    "model_turn_accepted" | "tool_result_recorded" | "tool_result_reconciled"
+                ) {
+                    continue;
+                }
+                let transition: DurableModelToolLoopTransition =
+                    serde_json::from_value(event.payload)
+                        .map_err(|_| SqliteModelToolLoopError::Serialization)?;
+                let (completion, results) = match transition.action {
+                    ModelToolLoopAction::Complete {
+                        assistant_completion,
+                        ..
+                    } => (assistant_completion, Vec::new()),
+                    ModelToolLoopAction::ContinueWithToolResults {
+                        assistant_completion,
+                        results,
+                        ..
+                    } => (assistant_completion, results),
+                    _ => continue,
+                };
+                let mut message = Message::text(MessageRole::Assistant, completion.content);
+                message.tool_calls = completion.tool_calls;
+                messages.push(message);
+                messages.extend(results.iter().map(ToolResult::to_chat_message));
+            }
+        }
+        Ok(messages)
     }
 
     pub fn accept_model_turn(
@@ -405,6 +576,73 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
+    #[test]
+    fn provider_attempts_do_not_advance_steps_or_retry_partial_output() {
+        let path = std::env::temp_dir().join(format!(
+            "engine-provider-attempt-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut store = SqliteModelToolLoopStore::open(&path, "scope").unwrap();
+        store
+            .start("run", "turn", Default::default(), "start")
+            .unwrap();
+        let attempt = ProviderAttemptRecord {
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            logical_step: 0,
+            attempt: 1,
+            phase: ProviderAttemptPhase::Started,
+        };
+        store.record_provider_attempt(attempt.clone()).unwrap();
+        assert!(store.record_provider_attempt(attempt.clone()).is_err());
+        store
+            .record_provider_attempt(ProviderAttemptRecord {
+                phase: ProviderAttemptPhase::Failed,
+                ..attempt.clone()
+            })
+            .unwrap();
+        let retry = ProviderAttemptRecord {
+            attempt: 2,
+            ..attempt
+        };
+        store.record_provider_attempt(retry.clone()).unwrap();
+        store
+            .record_provider_attempt(ProviderAttemptRecord {
+                phase: ProviderAttemptPhase::OutputObserved,
+                ..retry.clone()
+            })
+            .unwrap();
+        store
+            .record_provider_attempt(ProviderAttemptRecord {
+                phase: ProviderAttemptPhase::Failed,
+                ..retry.clone()
+            })
+            .unwrap();
+        assert!(
+            store
+                .record_provider_attempt(ProviderAttemptRecord {
+                    attempt: 3,
+                    ..retry
+                })
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .load_latest("run", "turn")
+                .unwrap()
+                .unwrap()
+                .loop_state
+                .model_turns,
+            0
+        );
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
     use crate::chat::{ToolArguments, ToolCall};
     use crate::harness::{
         EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDisposition, FailureDisposition,
@@ -647,6 +885,11 @@ mod tests {
         drop(store);
 
         let store = SqliteModelToolLoopStore::open(&path, "workspace-1").unwrap();
+        let transcript = store.transcript("run-reconcile", "turn-reconcile").unwrap();
+        assert_eq!(transcript.len(), 2);
+        assert_eq!(transcript[0].role, MessageRole::Assistant);
+        assert_eq!(transcript[1].role, MessageRole::Tool);
+        assert_eq!(transcript[1].tool_call_id.as_deref(), Some("call-1"));
         assert_eq!(
             store
                 .load_latest("run-reconcile", "turn-reconcile")
