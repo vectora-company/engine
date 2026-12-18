@@ -23,7 +23,12 @@ for (const platform of platforms) {
   const binary = `vectora_engine.${platform}.node`;
   if (!files.includes(binary)) throw new Error(`Missing ${binary}`);
   const loader = await readFile(join(source, "native", "index.js"), "utf8");
-  const names = [...loader.matchAll(/^export const ([A-Za-z_$][\w$]*)\s*=/gm)].map((match) => match[1]).sort();
+  // N-API-RS emits either named exports or const assignments depending on
+  // its version. The loader itself is generated for the build host.
+  const names = [
+    ...[...loader.matchAll(/^export const ([A-Za-z_$][\w$]*)\s*=/gm)].map((match) => match[1]),
+    ...[...loader.matchAll(/^export\s*\{\s*([A-Za-z_$][\w$]*)\s*\}\s*;?\s*$/gm)].map((match) => match[1]),
+  ].filter((name) => name !== "__napiBindingTarget").sort();
   if (!names.length || new Set(names).size !== names.length) throw new Error(`Invalid exports for ${platform}`);
   if (exports && names.join("\n") !== exports.join("\n")) throw new Error(`Native exports differ on ${platform}`);
   exports = names;
@@ -53,7 +58,7 @@ if (!target || (process.platform === "linux" && !process.report?.getReport().hea
 }
 const binding = createRequire(import.meta.url)("./vectora_engine." + target + ".node");
 `;
-await writeFile(join(native, "index.js"), loader + exports.map((name) =>
+await writeFile(join(native, "index.js"), loader + 'export const __napiBindingTarget = "native";\n' + exports.map((name) =>
   `export const ${name} = binding.${name};\n`).join(""));
 const manifest = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
 await writeFile(join(native, "manifest.json"), JSON.stringify({

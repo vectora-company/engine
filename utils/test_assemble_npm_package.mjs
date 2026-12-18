@@ -16,7 +16,7 @@ async function fixture(root) {
     const dir = join(root, "artifacts", "npm-" + target);
     await mkdir(join(dir, "native"), { recursive: true });
     await writeFile(join(dir, "native", "vectora_engine." + target + ".node"), target);
-    await writeFile(join(dir, "native", "index.js"), "export const chatContractVersion = binding.chatContractVersion;\n");
+    await writeFile(join(dir, "native", "index.js"), "export { chatContractVersion }\nexport const __napiBindingTarget = target\n");
     await writeFile(join(dir, "native", "index.d.ts"), "export declare function chatContractVersion(): number;\n");
     if (target === platforms[0]) {
       await mkdir(join(dir, "dist"));
