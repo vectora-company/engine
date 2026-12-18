@@ -61,8 +61,10 @@ for await (const event of stream) {
 Sair do `for await` antecipadamente encerra o stream local. A interrupção
 do pedido remoto depende do provider. Para efeitos de ferramentas, o host deve
 persistir decisões e resultados e reconciliar operações de resultado incerto.
-Erros de rede e autenticação são propagados pelo binding com dados sensíveis
-redigidos. Repetições de operações com efeitos exigem decisão do host.
+Falhas do runtime de chat são expostas como `EngineChatError`, com a categoria
+em `code` (`ChatErrorCode`). Isso inclui erros durante a leitura de streams.
+Erros de validação da ponte nativa também podem ser exceções comuns.
+Dados sensíveis de respostas do provider são redigidos. Repetições de operações com efeitos exigem decisão do host.
 
 ## Versão e distribuição
 

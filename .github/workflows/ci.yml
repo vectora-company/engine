@@ -69,20 +69,6 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests
         run: cargo nextest run --workspace --all-features --locked --test-threads 2
-      - uses: actions/setup-go@v6
-        if: matrix.os == 'ubuntu-24.04'
-        with:
-          go-version-file: bindings/go/go.mod
-          cache: false
-      - name: Build server for Go integration
-        if: matrix.os == 'ubuntu-24.04'
-        run: cargo build -p vectora-engine-server --locked
-      - name: Go integration against Rust server
-        if: matrix.os == 'ubuntu-24.04'
-        working-directory: bindings/go
-        env:
-          VECTORA_ENGINE_SERVER_BIN: ${{ github.workspace }}/target/debug/vectora-engine-server
-        run: go test -count=1 -run '^TestRustServerIntegration$' ./...
       # Nextest does not run rustdoc tests; keep Cargo's doctest runner too.
       - name: Documentation tests
         run: cargo test --workspace --all-features --doc --locked

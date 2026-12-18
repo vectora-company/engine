@@ -12,6 +12,7 @@ import {
   acceptModelTurn,
   cancelModelToolLoop,
   chatComplete,
+  EngineChatError,
   chatContractVersion,
   createRun,
   evidenceGateContractVersion,
@@ -1382,6 +1383,38 @@ test("llama-server rerank uses the Jina endpoint and maps usage", async () => {
   );
   assert.deepEqual(result.results, [{ index: 1, relevance_score: 0.93 }]);
   assert.equal(result.usage.input_tokens, 7);
+});
+
+test("chat failures preserve Rust categories for completion and streaming", async () => {
+  for (const [status, code] of [[401, "authentication"], [402, "quota"], [429, "rate_limited"], [500, "server"]]) {
+    await withFixtureServer('{"error":{"message":"private provider detail"}}', "application/json",
+      async (baseUrl) => {
+        const config = { base_url: baseUrl, api_key: "private-token" };
+        const check = (error) => {
+          assert.ok(error instanceof EngineChatError);
+          assert.equal(error.code, code);
+          assert.doesNotMatch(error.message, /private-token|private provider detail/);
+          return true;
+        };
+        await assert.rejects(chatComplete(config, request), check);
+        await assert.rejects(async () => {
+          for await (const _event of chatStream(config, request)) {}
+        }, check);
+      }, status);
+  }
+});
+
+test("stream failures after output retain the Rust error category", async () => {
+  const body = 'data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: invalid-json\n\n';
+  await withFixtureServer(body, "text/event-stream", async (baseUrl) => {
+    const stream = chatStream({ base_url: baseUrl }, request);
+    assert.equal((await stream.next()).value.type, "text_delta");
+    await assert.rejects(stream.next(), (error) => {
+      assert.ok(error instanceof EngineChatError);
+      assert.equal(error.code, "protocol");
+      return true;
+    });
+  });
 });
 
 test("completion rejects invalid endpoints without leaking credentials", async () => {
