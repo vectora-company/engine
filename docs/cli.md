@@ -42,16 +42,17 @@ A configuração aceita servidores stdio executados diretamente, sem shell. Exem
     {
       "program": "/caminho/do/servidor",
       "args": ["--stdio"],
-      "read_only_tools": ["lookup"]
+      "tools": ["lookup"]
     }
   ]
 }
 ```
 
 Somente nomes explicitamente selecionados são registrados. O operador deve
-verificar que essas ferramentas realmente são de leitura e que o executável é
-confiável. Ferramentas com efeitos e aprovação interativa ainda não são
-disponibilizadas pela CLI. A calculadora está disponível por padrão.
+verificar o executável. Ferramentas MCP exigem aprovação interativa para cada
+chamada, pois a declaração de leitura do servidor não comprova ausência de efeitos.
+Sem terminal interativo, a chamada é recusada. O campo antigo `read_only_tools`
+é aceito como alias de `tools`. A calculadora está disponível por padrão.
 
 ## Inferência local com Candle
 

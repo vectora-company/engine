@@ -677,11 +677,14 @@ fn make_approval_request(
         "call_id": call.id,
         "tool_name": call.name,
         "scope_id": snapshot.scope_id,
+        "actor_id": snapshot.actor_id,
+        "policy_revision": snapshot.revision,
         "policy_digest": snapshot.policy_digest,
         "arguments_digest": arguments_digest,
         "required_capability": contract.required_capability,
         "effect": contract.effect,
         "schema_version": contract.schema_version,
+        "contract_digest": digest_value(&serde_json::to_value(contract).expect("tool contract serializes")),
     });
     let binding_digest = digest_value(&binding);
     ApprovalRequest {
