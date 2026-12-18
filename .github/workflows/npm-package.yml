@@ -9,6 +9,10 @@ on:
       - Cargo.lock
       - .github/workflows/npm-package.yml
       - utils/assemble_npm_package.mjs
+      - utils/verify_npm_registry.mjs
+      - utils/smoke_npm_package.mjs
+      - utils/test_assemble_npm_package.mjs
+      - bindings/typescript/package.json
 
 permissions:
   contents: read
@@ -77,13 +81,17 @@ jobs:
           pattern: npm-*
           path: artifacts
       - name: Assemble native package
+        run: node --test utils/test_assemble_npm_package.mjs
+      - name: Assemble native addons
         run: node utils/assemble_npm_package.mjs artifacts bindings/typescript
+      - name: Verify isolated npm publication
+        run: node utils/verify_npm_registry.mjs bindings/typescript
       - name: Verify tarball and installation
         working-directory: bindings/typescript
         shell: bash
         run: |
           npm pack --json > pack.json
-          archive="$(node -p "JSON.parse(require('fs').readFileSync('pack.json', 'utf8'))[0].filename")"
+          archive="$(node -p "Object.values(JSON.parse(require('fs').readFileSync('pack.json', 'utf8')))[0].filename")"
           npm publish --dry-run --ignore-scripts --access public
           temp="$(mktemp -d)"
           npm install --prefix "$temp" --ignore-scripts --no-audit --no-fund "$PWD/$archive"
@@ -94,3 +102,29 @@ jobs:
           name: verified-npm-package
           path: bindings/typescript/*.tgz
           if-no-files-found: error
+
+  installed-package:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-npm-package
+          path: artifacts
+      - name: Install and load the published tarball
+        shell: bash
+        run: |
+          mkdir smoke
+          cd smoke
+          npm install --ignore-scripts --no-audit --no-fund ../artifacts/*.tgz
+          node ../utils/smoke_npm_package.mjs

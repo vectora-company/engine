@@ -286,6 +286,36 @@ export interface ChatCompletion {
   media_decisions?: MediaDecision[];
 }
 
+/** Stable categories supplied by the Rust chat runtime. */
+export type ChatErrorCode =
+  | "invalid_request" | "contract_version" | "authentication" | "quota"
+  | "rate_limited" | "provider" | "server" | "overloaded" | "capability"
+  | "fallback_exhausted" | "connection" | "timeout" | "response_too_large"
+  | "protocol" | "cancelled";
+
+export class EngineChatError extends Error {
+  readonly code: ChatErrorCode;
+  constructor(code: ChatErrorCode, message: string) {
+    super(message);
+    this.name = "EngineChatError";
+    this.code = code;
+  }
+}
+
+function parseChatValue<T>(serialized: string): T {
+  const value = JSON.parse(serialized);
+  if (value && typeof value === "object" && "__vectora_error" in value) {
+    const failure = value.__vectora_error as { code: ChatErrorCode; message: string };
+    throw new EngineChatError(failure.code, failure.message);
+  }
+  return value as T;
+}
+
+function chatStreamId(value: string): string {
+  if (value.startsWith("{")) parseChatValue<never>(value);
+  return value;
+}
+
 export interface TurnAccumulatorSettings {
   turn_id: string;
   max_text_bytes?: number;
@@ -2949,7 +2979,7 @@ export async function nativeChatComplete(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 export async function nativeChatCompleteEphemeral(
@@ -2961,7 +2991,7 @@ export async function nativeChatCompleteEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 /** Complete with an explicit ordered fallback list implemented by Rust. */
@@ -2974,7 +3004,7 @@ export async function fallbackChatComplete(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 export async function fallbackChatCompleteEphemeral(
@@ -2986,7 +3016,7 @@ export async function fallbackChatCompleteEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 /** Execute one chat completion in the canonical Rust implementation. */
@@ -2999,7 +3029,7 @@ export async function chatComplete(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 export async function chatCompleteEphemeral(
@@ -3011,7 +3041,7 @@ export async function chatCompleteEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 /** Probe the llama-server `/health` endpoint using the canonical Rust profile. */
@@ -3348,7 +3378,7 @@ export async function llamaServerChatComplete(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 export async function llamaServerChatCompleteEphemeral(
@@ -3360,7 +3390,7 @@ export async function llamaServerChatCompleteEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
   );
-  return JSON.parse(result) as ChatCompletion;
+  return parseChatValue<ChatCompletion>(result);
 }
 
 /**
@@ -3372,15 +3402,15 @@ export async function* chatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.chatStreamStart(
+  const id = chatStreamId(await native.chatStreamStart(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3392,15 +3422,15 @@ export async function* chatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.chatStreamStartEphemeral(
+  const id = chatStreamId(await native.chatStreamStartEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3413,15 +3443,15 @@ export async function* llamaServerChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.llamaServerChatStreamStart(
+  const id = chatStreamId(await native.llamaServerChatStreamStart(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3433,15 +3463,15 @@ export async function* llamaServerChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.llamaServerChatStreamStartEphemeral(
+  const id = chatStreamId(await native.llamaServerChatStreamStartEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3454,15 +3484,15 @@ export async function* nativeChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.nativeChatStreamStart(
+  const id = chatStreamId(await native.nativeChatStreamStart(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3474,15 +3504,15 @@ export async function* nativeChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.nativeChatStreamStartEphemeral(
+  const id = chatStreamId(await native.nativeChatStreamStartEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3495,15 +3525,15 @@ export async function* fallbackChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.fallbackChatStreamStart(
+  const id = chatStreamId(await native.fallbackChatStreamStart(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);
@@ -3515,15 +3545,15 @@ export async function* fallbackChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = await native.fallbackChatStreamStartEphemeral(
+  const id = chatStreamId(await native.fallbackChatStreamStartEphemeral(
     encodeMediaSettings(settings, mediaContext),
     JSON.stringify(request),
-  );
+  ));
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
       if (event === null) return;
-      yield JSON.parse(event) as ChatEvent;
+      yield parseChatValue<ChatEvent>(event);
     }
   } finally {
     native.chatStreamCancel(id);

@@ -12,6 +12,7 @@ import {
   acceptModelTurn,
   cancelModelToolLoop,
   chatComplete,
+  EngineChatError,
   chatContractVersion,
   createRun,
   evidenceGateContractVersion,
@@ -1384,6 +1385,38 @@ test("llama-server rerank uses the Jina endpoint and maps usage", async () => {
   assert.equal(result.usage.input_tokens, 7);
 });
 
+test("chat failures preserve Rust categories for completion and streaming", async () => {
+  for (const [status, code] of [[401, "authentication"], [402, "quota"], [429, "rate_limited"], [500, "server"]]) {
+    await withFixtureServer('{"error":{"message":"private provider detail"}}', "application/json",
+      async (baseUrl) => {
+        const config = { base_url: baseUrl, api_key: "private-token" };
+        const check = (error) => {
+          assert.ok(error instanceof EngineChatError);
+          assert.equal(error.code, code);
+          assert.doesNotMatch(error.message, /private-token|private provider detail/);
+          return true;
+        };
+        await assert.rejects(chatComplete(config, request), check);
+        await assert.rejects(async () => {
+          for await (const _event of chatStream(config, request)) {}
+        }, check);
+      }, status);
+  }
+});
+
+test("stream failures after output retain the Rust error category", async () => {
+  const body = 'data: {"choices":[{"delta":{"content":"first"}}]}\n\ndata: invalid-json\n\n';
+  await withFixtureServer(body, "text/event-stream", async (baseUrl) => {
+    const stream = chatStream({ base_url: baseUrl }, request);
+    assert.equal((await stream.next()).value.type, "text_delta");
+    await assert.rejects(stream.next(), (error) => {
+      assert.ok(error instanceof EngineChatError);
+      assert.equal(error.code, "protocol");
+      return true;
+    });
+  });
+});
+
 test("completion rejects invalid endpoints without leaking credentials", async () => {
   await assert.rejects(chatComplete(settings, request), (error) => {
     assert.equal(error.message.includes("secret-for-redaction-test"), false);
@@ -1400,6 +1433,36 @@ test("stream rejects invalid endpoints without leaking credentials", async () =>
     assert.equal(error.message.includes("secret-for-redaction-test"), false);
     return true;
   });
+});
+
+test("ending a stream releases the native HTTP connection", { timeout: 10000 }, async () => {
+  let closed;
+  const disconnected = new Promise((resolve) => { closed = resolve; });
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.on("close", closed);
+    response.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const stream = chatStream({ base_url: `http://127.0.0.1:${server.address().port}/v1` }, request);
+    const first = await stream.next();
+    assert.equal(first.value.type, "text_delta");
+    await stream.return();
+    let timer;
+    try {
+      await Promise.race([
+        disconnected,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error("connection remained open")), 5000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 async function withFixtureServer(body, contentType, run, status = 200) {
