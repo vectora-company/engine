@@ -33,6 +33,8 @@ pub struct DurableToolPolicyState {
     pub snapshot: PolicySnapshot,
     pub approval_requests: Vec<ApprovalRequest>,
     pub approval_grants: Vec<ApprovalGrant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_bindings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -142,6 +144,7 @@ impl SqliteToolPolicyStore {
                 snapshot,
                 approval_requests: Vec::new(),
                 approval_grants: Vec::new(),
+                revoked_bindings: Vec::new(),
             };
             return self.persist(state, operation_id, "tool_policy_replaced");
         }
@@ -153,6 +156,7 @@ impl SqliteToolPolicyStore {
             snapshot,
             approval_requests: Vec::new(),
             approval_grants: Vec::new(),
+            revoked_bindings: Vec::new(),
         };
         self.persist(state, operation_id, "tool_policy_saved")
     }
@@ -294,6 +298,9 @@ impl SqliteToolPolicyStore {
             return Err(SqliteToolPolicyStoreError::ApprovalRequestMismatch);
         }
         validate_approval_grant(&grant, now_ms)?;
+        if state.revoked_bindings.contains(&grant.binding_digest) {
+            return Err(SqliteToolPolicyStoreError::ApprovalConflict);
+        }
         if latest != *state {
             if let Some(prior) = latest
                 .approval_grants
@@ -327,6 +334,44 @@ impl SqliteToolPolicyStore {
             .ok_or(SqliteToolPolicyStoreError::SequenceOverflow)?;
         next.approval_grants.push(grant);
         self.persist(next, operation_id, "tool_approval_granted")
+    }
+
+    /// Revoke a receipt before dispatch. A revoked binding cannot be granted
+    /// again for the same policy snapshot.
+    pub fn revoke_approval(
+        &mut self,
+        state: &DurableToolPolicyState,
+        binding: &str,
+        operation_id: &str,
+    ) -> Result<DurableToolPolicyState, SqliteToolPolicyStoreError> {
+        self.validate_state(state)?;
+        validate_operation_id(operation_id)?;
+        let latest = self
+            .load_latest(&state.snapshot.run_id, &state.snapshot.turn_id)?
+            .ok_or(SqliteToolPolicyStoreError::InvalidState)?;
+        if latest != *state {
+            return Err(SqliteToolPolicyStoreError::Ledger(
+                LedgerError::VersionConflict,
+            ));
+        }
+        if state.revoked_bindings.iter().any(|b| b == binding) {
+            return Ok(state.clone());
+        }
+        if !state
+            .approval_requests
+            .iter()
+            .any(|r| r.binding_digest == binding)
+        {
+            return Err(SqliteToolPolicyStoreError::ApprovalRequestMismatch);
+        }
+        let mut next = state.clone();
+        next.ledger_sequence = next
+            .ledger_sequence
+            .checked_add(1)
+            .ok_or(SqliteToolPolicyStoreError::SequenceOverflow)?;
+        next.approval_grants.retain(|g| g.binding_digest != binding);
+        next.revoked_bindings.push(binding.into());
+        self.persist(next, operation_id, "tool_approval_revoked")
     }
 
     fn persist(
@@ -405,12 +450,19 @@ impl SqliteToolPolicyStore {
             return Err(SqliteToolPolicyStoreError::InvalidState);
         }
         let mut grant_digests = HashSet::new();
+        let mut revoked = HashSet::new();
+        if state.revoked_bindings.iter().any(|binding| {
+            binding.trim().is_empty() || binding.len() > 256 || !revoked.insert(binding.as_str())
+        }) {
+            return Err(SqliteToolPolicyStoreError::InvalidState);
+        }
         if state.approval_grants.iter().any(|grant| {
             grant.contract_version != TOOL_POLICY_CONTRACT_VERSION
                 || grant.approved_by.trim().is_empty()
                 || grant.binding_digest.trim().is_empty()
                 || grant.expires_at_ms <= grant.issued_at_ms
                 || !request_digests.contains(grant.binding_digest.as_str())
+                || revoked.contains(grant.binding_digest.as_str())
                 || !grant_digests.insert(grant.binding_digest.as_str())
         }) {
             return Err(SqliteToolPolicyStoreError::InvalidState);
@@ -676,6 +728,65 @@ mod tests {
             .unwrap();
         assert!(replaced.approval_requests.is_empty());
         assert!(replaced.approval_grants.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn revoked_approval_cannot_be_reused_after_restart() {
+        let path = database_path();
+        let run = active_run();
+        let mut store = SqliteToolPolicyStore::open(&path, "workspace-1").unwrap();
+        let policy = store
+            .save_snapshot(&run, snapshot(), "policy", 100)
+            .unwrap();
+        let pending = store
+            .authorize(
+                &policy,
+                &run,
+                &completion("src/lib.rs"),
+                &[contract()],
+                ToolDispatchSettings::default(),
+                "evaluate",
+                100,
+            )
+            .unwrap();
+        let request = pending.state.approval_requests[0].clone();
+        let grant = ApprovalGrant {
+            contract_version: TOOL_POLICY_CONTRACT_VERSION,
+            binding_digest: request.binding_digest.clone(),
+            approved_by: "operator".into(),
+            issued_at_ms: 100,
+            expires_at_ms: 500,
+        };
+        let approved = store
+            .record_approval(&pending.state, &request, grant.clone(), "grant", 101)
+            .unwrap();
+        let revoked = store
+            .revoke_approval(&approved, &request.binding_digest, "revoke")
+            .unwrap();
+        drop(store);
+        let mut store = SqliteToolPolicyStore::open(&path, "workspace-1").unwrap();
+        assert!(
+            store
+                .record_approval(&revoked, &request, grant, "regrant", 102)
+                .is_err()
+        );
+        let evaluation = store
+            .authorize(
+                &revoked,
+                &run,
+                &completion("src/lib.rs"),
+                &[contract()],
+                ToolDispatchSettings::default(),
+                "reevaluate",
+                103,
+            )
+            .unwrap();
+        assert_eq!(
+            evaluation.evaluation.status,
+            crate::harness::PolicyEvaluationStatus::AwaitingApproval
+        );
         drop(store);
         std::fs::remove_file(path).unwrap();
     }
