@@ -499,7 +499,7 @@ async fn decide(
 
 fn usage() {
     eprintln!(
-        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  --version                   print the CLI version\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
+        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  --version                   print the CLI version\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  session inspect <id>        inspect an active turn\n  session abandon <id> <run-id> --reconciled  release a reconciled turn\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
   program run <ledger.sqlite> <scope> <program.json> [config.json]  execute a durable read-only tool program
   services <command>          access optional Vectora Services
   candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
@@ -947,10 +947,12 @@ async fn execute_turn(
     let mut history = initial_history();
     history.extend_from_slice(session.messages());
     let start = history.len();
+    session.start_turn(prompt)?;
+    let run_id = session.active_run().ok_or("turno não iniciado")?.to_owned();
     history.push(Message::text(MessageRole::User, prompt));
     let mut projections = Vec::new();
     tokio::select! {
-        result = runtime::turn(client, &config.chat, registry, session.id(), &mut history, config.max_tool_turns, &mut projections) => result?,
+        result = runtime::turn(client, &config.chat, registry, runtime::TurnIdentity { thread_id: session.id(), run_id }, &mut history, config.max_tool_turns, &mut projections) => result?,
         _ = tokio::signal::ctrl_c() => {
             return Err("turno cancelado".into());
         }
@@ -959,7 +961,7 @@ async fn execute_turn(
     for projection in &projections {
         session.record_projection(projection)?;
     }
-    session.append(&history[start..])?;
+    session.finish_turn(&history[start + 1..])?;
     Ok(())
 }
 
@@ -1044,7 +1046,20 @@ async fn main() {
                     let id = args.get(2).ok_or("session resume requires an id")?;
                     run_chat(&config, &path, Some(id)).await?;
                 }
-                _ => return Err("use session list or session resume <id>".into()),
+                Some("abandon") => {
+                    let id = args.get(2).ok_or("session abandon requires a session id")?;
+                    let run = args.get(3).ok_or("session abandon requires a run id")?;
+                    if args.get(4).map(String::as_str) != Some("--reconciled") {
+                        return Err("reconcile external effects first, then pass --reconciled".into());
+                    }
+                    session::Session::open(&path, Some(id))?.abandon_turn(run)?;
+                }
+                Some("inspect") => {
+                    let id = args.get(2).ok_or("session inspect requires a session id")?;
+                    let session = session::Session::open(&path, Some(id))?;
+                    println!("Sessão {id}\nTurno ativo: {}", session.active_run().unwrap_or("nenhum"));
+                }
+                _ => return Err("use session list, session resume <id>, session inspect <id>, or session abandon <id> <run-id> --reconciled".into()),
             },
             "decide" => {
                 let prompt = args.get(1).ok_or("decide requires a prompt")?;

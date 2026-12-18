@@ -20,6 +20,17 @@ pub enum SessionEntry {
         run_id: Option<String>,
         messages: Vec<Message>,
     },
+    /// Persist the user message and claim the session in one ledger append.
+    TurnStarted {
+        run_id: String,
+        message: Message,
+    },
+    /// Persist the completed output and release the session in one append.
+    TurnFinished {
+        run_id: String,
+        messages: Vec<Message>,
+        outcome: String,
+    },
     RunStarted {
         run_id: String,
     },
@@ -78,6 +89,16 @@ impl SqliteLedger {
             {
                 return Err(LedgerError::InvalidInput);
             }
+            SessionEntry::TurnStarted { run_id, message }
+                if !valid(run_id) || message.role != crate::chat::MessageRole::User =>
+            {
+                return Err(LedgerError::InvalidInput);
+            }
+            SessionEntry::TurnFinished {
+                run_id, outcome, ..
+            } if !valid(run_id) || !valid(outcome) => {
+                return Err(LedgerError::InvalidInput);
+            }
             _ => {}
         }
         let mut cursor = 0;
@@ -90,8 +111,11 @@ impl SqliteLedger {
             for record in page {
                 cursor = record.sequence;
                 match record.entry {
-                    SessionEntry::RunStarted { run_id } => active = Some(run_id),
-                    SessionEntry::RunFinished { .. } => active = None,
+                    SessionEntry::RunStarted { run_id }
+                    | SessionEntry::TurnStarted { run_id, .. } => active = Some(run_id),
+                    SessionEntry::RunFinished { .. } | SessionEntry::TurnFinished { .. } => {
+                        active = None
+                    }
                     _ => {}
                 }
             }
@@ -99,15 +123,18 @@ impl SqliteLedger {
         // Let the ledger resolve retries against earlier versions.
         if cursor == expected {
             match &entry {
-                SessionEntry::RunStarted { .. } if active.is_some() => {
-                    return Err(LedgerError::VersionConflict);
-                }
-                SessionEntry::RunFinished { run_id, .. } if active.as_ref() != Some(run_id) => {
-                    return Err(LedgerError::VersionConflict);
-                }
-                SessionEntry::Messages { run_id, .. }
-                    if active.is_some() && run_id.as_ref() != active.as_ref() =>
+                SessionEntry::RunStarted { .. } | SessionEntry::TurnStarted { .. }
+                    if active.is_some() =>
                 {
+                    return Err(LedgerError::VersionConflict);
+                }
+                SessionEntry::RunFinished { run_id, .. }
+                | SessionEntry::TurnFinished { run_id, .. }
+                    if active.as_ref() != Some(run_id) =>
+                {
+                    return Err(LedgerError::VersionConflict);
+                }
+                SessionEntry::Messages { run_id, .. } if run_id.as_ref() != active.as_ref() => {
                     return Err(LedgerError::VersionConflict);
                 }
                 _ => {}
@@ -181,7 +208,39 @@ impl SqliteLedger {
         let mut sessions = Vec::new();
         for row in rows {
             match serde_json::from_str::<SessionEntry>(&row?).map_err(|_| LedgerError::Storage)? {
-                SessionEntry::Created { info } if info.scope == scope => sessions.push(info),
+                SessionEntry::Created { mut info } if info.scope == scope => {
+                    if info.title.is_empty() {
+                        let mut cursor = 0;
+                        'history: loop {
+                            let page =
+                                self.session_history(scope, &info.session_id, cursor, 1000)?;
+                            if page.is_empty() {
+                                break;
+                            }
+                            for record in page {
+                                cursor = record.sequence;
+                                let messages = match record.entry {
+                                    SessionEntry::TurnStarted { message, .. } => vec![message],
+                                    SessionEntry::Messages { messages, .. } => messages,
+                                    _ => continue,
+                                };
+                                for message in messages {
+                                    if message.role == crate::chat::MessageRole::User
+                                        && let crate::chat::MessageContent::Text(text) =
+                                            message.content
+                                    {
+                                        info.title = text.chars().take(60).collect();
+                                        break 'history;
+                                    }
+                                }
+                            }
+                        }
+                        if info.title.is_empty() {
+                            info.title = "Sem título".into();
+                        }
+                    }
+                    sessions.push(info);
+                }
                 _ => return Err(LedgerError::Storage),
             }
         }
@@ -193,6 +252,109 @@ impl SqliteLedger {
 mod tests {
     use super::*;
     use crate::chat::MessageRole;
+
+    #[test]
+    fn turns_are_atomic_scoped_and_retryable_across_connections() {
+        let path = std::env::temp_dir().join(format!(
+            "engine-turns-{}-{}.sqlite3",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut first = SqliteLedger::open_persistent(&path).unwrap();
+        let mut second = SqliteLedger::open_persistent(&path).unwrap();
+        first
+            .create_session(SessionInfo {
+                scope: "team".into(),
+                session_id: "s".into(),
+                title: String::new(),
+            })
+            .unwrap();
+        let start = SessionEntry::TurnStarted {
+            run_id: "r".into(),
+            message: Message::text(MessageRole::User, "hello"),
+        };
+        assert_eq!(
+            first
+                .append_session("team", "s", 1, "start", start.clone())
+                .unwrap()
+                .sequence,
+            2
+        );
+        assert_eq!(
+            second
+                .append_session("team", "s", 1, "start", start)
+                .unwrap()
+                .sequence,
+            2
+        );
+        assert!(matches!(
+            second.append_session(
+                "team",
+                "s",
+                1,
+                "other",
+                SessionEntry::RunStarted {
+                    run_id: "other".into()
+                }
+            ),
+            Err(LedgerError::VersionConflict)
+        ));
+        assert!(
+            second
+                .append_session(
+                    "team",
+                    "s",
+                    2,
+                    "bad",
+                    SessionEntry::TurnFinished {
+                        run_id: "other".into(),
+                        messages: vec![],
+                        outcome: "completed".into()
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            second
+                .append_session(
+                    "other",
+                    "s",
+                    2,
+                    "bad",
+                    SessionEntry::RunFinished {
+                        run_id: "r".into(),
+                        outcome: "completed".into()
+                    }
+                )
+                .is_err()
+        );
+        let finish = SessionEntry::TurnFinished {
+            run_id: "r".into(),
+            messages: vec![Message::text(MessageRole::Assistant, "done")],
+            outcome: "completed".into(),
+        };
+        assert_eq!(
+            second
+                .append_session("team", "s", 2, "finish", finish.clone())
+                .unwrap()
+                .sequence,
+            3
+        );
+        assert_eq!(
+            first
+                .append_session("team", "s", 2, "finish", finish)
+                .unwrap()
+                .sequence,
+            3
+        );
+        assert_eq!(first.list_sessions("team").unwrap()[0].title, "hello");
+        assert!(first.list_sessions("other").unwrap().is_empty());
+        drop((first, second));
+        let _ = std::fs::remove_file(path);
+    }
     #[test]
     fn scoped_versioned_sessions_replay_and_reject_conflicts() {
         let path = std::env::temp_dir().join(format!(
@@ -212,7 +374,7 @@ mod tests {
         assert_eq!(ledger.create_session(info.clone()).unwrap().sequence, 1);
         assert_eq!(ledger.create_session(info).unwrap().sequence, 1);
         let entry = SessionEntry::Messages {
-            run_id: Some("r".into()),
+            run_id: None,
             messages: vec![Message::text(MessageRole::User, "hello")],
         };
         assert_eq!(
