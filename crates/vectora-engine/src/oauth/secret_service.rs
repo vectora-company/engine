@@ -178,6 +178,7 @@ mod tests {
             .save(
                 &scope,
                 &OAuthToken {
+                    refresh_pending: false,
                     access_token: "test".into(),
                     refresh_token: None,
                     expires_at_ms: None,

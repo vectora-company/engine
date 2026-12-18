@@ -72,6 +72,7 @@ impl Tokens {
             .map(|seconds| now().map(|n| n.saturating_add(seconds.saturating_mul(1000))))
             .transpose()?;
         Ok(OAuthToken {
+            refresh_pending: false,
             access_token: self.access_token,
             refresh_token: self.refresh_token,
             expires_at_ms,
