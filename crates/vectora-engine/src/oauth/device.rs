@@ -171,6 +171,7 @@ impl<S: TokenStore> OAuthManager<S> {
                 .filter(|v| !v.is_empty())
                 .ok_or(OAuthError::Provider)?;
             let token = OAuthToken {
+                refresh_pending: false,
                 access_token: access.into(),
                 refresh_token: body
                     .get("refresh_token")
