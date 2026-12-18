@@ -194,6 +194,7 @@ async fn activate_skill(
     let directory = config.library_directory.clone();
     let database = state.config.sqlite_path.clone();
     let trusted = state.config.trusted_skill_sources.clone();
+    let signers = state.config.trusted_skill_signers.clone();
     let scope = state.scope.clone();
     let installed = tokio::task::spawn_blocking(move || {
         let library = LibraryStore::new(directory).map_err(status)?;
@@ -208,6 +209,7 @@ async fn activate_skill(
             })
             .ok_or(StatusCode::NOT_FOUND)?;
         let mut store = vectora_engine::skill_store::SqliteSkillStore::open(&database, trusted)
+            .map(|store| store.with_trusted_signers(signers))
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         store
             .activate_library_skill(
