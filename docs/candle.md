@@ -69,3 +69,40 @@ As revisões dos arquivos foram
 para os pesos e
 [`12fd25f77366fa6b3b4b768ec3050bf629380bac`](https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/tree/12fd25f77366fa6b3b4b768ec3050bf629380bac)
 para o tokenizer.
+
+## Capacidades e roteamento
+
+`CapabilityMatrix` registra operações por identidade `provider:model`, com
+estados desconhecido, incompatível, declarado e verificado. As capacidades
+declaradas pelo adaptador Candle dependem do template. A descoberta do
+llama.cpp não comprova suporte a chamadas de ferramentas. O host pode usar
+`FallbackChatClient::with_routing_policy` para restringir modelos, operações e
+custo máximo estimado. Custos desconhecidos são recusados quando há teto.
+O host deve verificar o modelo e registrar a evidência antes de marcar uma
+operação como verificada. A política não garante o custo efetivo do provedor.
+
+## Referência remota llama.cpp
+
+Carregue o `.env` local com `AI_BASE_URL`, `AI_MODEL` e `AI_API_KEY`.
+A execução abaixo registra latência total, primeiro token, uso e pico de
+memória do cliente Linux. A memória do servidor deve ser coletada no host
+remoto separadamente.
+
+```sh
+set -a
+source .env
+set +a
+cargo run -p vectora-engine --example llama_device_reference --locked
+cargo test -p vectora-engine --test llama_server_device -- --ignored --test-threads=1
+```
+
+Uma execução local do exemplo Candle com o modelo de referência registrou
+1.150 ms de carga, 9.866 ms de geração e 285.932 KiB de pico residente.
+Os valores correspondem à máquina e aos pesos dessa execução.
+
+Em 18 de dezembro de 2026, o llama-server local com os mesmos pesos de
+referência passou nos quatro testes HTTP. O exemplo registrou 616 ms totais,
+129 ms até o primeiro token, 51 tokens de entrada e 64 de saída. O pico RSS
+do cliente foi 11.664 KiB. A medição do servidor não foi coletada.
+A tentativa contra o celular configurado expirou. O peer Tailscale estava
+offline. Repita a suíte com o celular conectado para validar esse ambiente.

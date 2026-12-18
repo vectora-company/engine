@@ -2,6 +2,7 @@
 
 #[cfg(feature = "candle")]
 mod candle;
+mod capabilities;
 mod decision_model;
 mod error;
 mod fallback;
@@ -18,6 +19,7 @@ mod types;
 
 #[cfg(feature = "candle")]
 pub use candle::{CandleCapabilities, CandleChatTemplate, CandleClient, CandleSettings};
+pub use capabilities::{CapabilityMatrix, ModelOperation, ModelProfile, RoutingPolicy, Support};
 pub use decision_model::{
     DecisionQuestion, DecisionQuestionKind, DecisionRequest, DecisionResponse, DecisionUsage,
     EphemeralDecisionRequest,

@@ -227,6 +227,36 @@ impl LlamaServerModel {
         }
     }
 
+    /// Model discovery alone does not verify tool use or streaming quality.
+    pub fn operation_profile(&self) -> super::ModelProfile {
+        use super::{ModelOperation as Op, Support};
+        let text = self
+            .architecture
+            .as_ref()
+            .and_then(|a| a.output_modalities.as_ref())
+            .map(|m| {
+                if m.iter().any(|v| v == "text") {
+                    Support::Declared
+                } else {
+                    Support::Unsupported
+                }
+            })
+            .unwrap_or(Support::Unknown);
+        super::ModelProfile {
+            operations: [
+                (Op::Text, text),
+                (Op::ToolCalls, Support::Unknown),
+                (Op::StructuredChat, Support::Unknown),
+                (Op::Streaming, Support::Unknown),
+                (Op::Media, Support::Unknown),
+            ]
+            .into(),
+            max_request_cost_micros: None,
+            device: "remote".into(),
+            evidence: Some("llama-server /v1/models".into()),
+        }
+    }
+
     /// Returns model metadata ready to add to a media context's gateway layer.
     pub fn gateway_media_metadata(&self) -> LlamaServerModelCapabilities {
         LlamaServerModelCapabilities {

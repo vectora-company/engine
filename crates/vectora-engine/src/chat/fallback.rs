@@ -128,6 +128,23 @@ impl FallbackChatClient {
         })
     }
 
+    /// Restrict the ordered candidates to explicitly authorized models with
+    /// sufficient capability and cost evidence. An empty set fails closed.
+    pub fn with_routing_policy(
+        mut self,
+        matrix: &super::CapabilityMatrix,
+        policy: &super::RoutingPolicy,
+    ) -> Result<Self, ChatError> {
+        self.candidates
+            .retain(|candidate| matrix.permits(&candidate.model_id, policy));
+        if self.candidates.is_empty() {
+            return Err(ChatError::InvalidConfiguration(
+                "no authorized model satisfies routing policy",
+            ));
+        }
+        Ok(self)
+    }
+
     /// Configure the default media context used by chat calls.
     pub fn with_media_context(mut self, context: MediaExecutionContext) -> Self {
         self.media_context = Some(context);
