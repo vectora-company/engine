@@ -478,6 +478,29 @@ impl<S: TokenStore> OAuthManager<S> {
         Ok(token)
     }
 
+    /// Refresh a credential rejected by a resource server. The lease prevents
+    /// concurrent callers from rotating the same refresh token twice.
+    pub async fn refresh_rejected(
+        &self,
+        scope: &CredentialScope,
+        rejected: &str,
+    ) -> Result<OAuthToken, OAuthError> {
+        let _lease = self.store.acquire(scope).await?;
+        let old = self.store.load(scope).await?.ok_or(OAuthError::NoRefresh)?;
+        if old.access_token != rejected {
+            return Ok(old);
+        }
+        let refresh = old.refresh_token.as_deref().ok_or(OAuthError::NoRefresh)?;
+        let mut token = self
+            .exchange(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])
+            .await?;
+        if token.refresh_token.is_none() {
+            token.refresh_token = old.refresh_token;
+        }
+        persist_credential(self.store.as_ref(), scope, &token).await?;
+        Ok(token)
+    }
+
     pub async fn revoke(&self, scope: &CredentialScope) -> Result<(), OAuthError> {
         let _lease = self.store.acquire(scope).await?;
         let token = self.store.load(scope).await?;

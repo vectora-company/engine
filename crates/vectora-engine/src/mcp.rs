@@ -21,6 +21,8 @@ const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub enum McpError {
     #[error("MCP transport failed")]
     Transport,
+    #[error("MCP authentication failed")]
+    Authentication,
     #[error("MCP request timed out")]
     Timeout,
     #[error("invalid MCP response")]
@@ -129,11 +131,43 @@ impl McpTransport for StdioTransport {
     }
 }
 
+/// Credentials are resolved for each HTTP request. Rejected tokens are
+/// refreshed for subsequent requests; tool calls are never replayed here.
+#[async_trait]
+pub trait HttpCredential: Send + Sync {
+    async fn bearer(&self) -> Result<String, McpError>;
+    async fn rejected(&self, token: &str) -> Result<(), McpError>;
+}
+
+pub struct OAuthCredential<S> {
+    pub manager: std::sync::Arc<crate::oauth::OAuthManager<S>>,
+    pub scope: crate::oauth::CredentialScope,
+}
+
+#[async_trait]
+impl<S: crate::oauth::TokenStore> HttpCredential for OAuthCredential<S> {
+    async fn bearer(&self) -> Result<String, McpError> {
+        self.manager
+            .credential(&self.scope)
+            .await
+            .map(|t| t.access_token)
+            .map_err(|_| McpError::Authentication)
+    }
+    async fn rejected(&self, token: &str) -> Result<(), McpError> {
+        self.manager
+            .refresh_rejected(&self.scope, token)
+            .await
+            .map(|_| ())
+            .map_err(|_| McpError::Authentication)
+    }
+}
+
 /// Streamable HTTP endpoint. Bearer credentials are never included in errors.
 pub struct HttpTransport {
     client: reqwest::Client,
     endpoint: url::Url,
     bearer: Option<String>,
+    credential: Option<std::sync::Arc<dyn HttpCredential>>,
     session: Mutex<Option<String>>,
 }
 
@@ -154,8 +188,17 @@ impl HttpTransport {
             client,
             endpoint,
             bearer,
+            credential: None,
             session: Mutex::new(None),
         })
+    }
+    pub fn with_credential(
+        endpoint: &str,
+        credential: std::sync::Arc<dyn HttpCredential>,
+    ) -> Result<Self, McpError> {
+        let mut transport = Self::new(endpoint, None)?;
+        transport.credential = Some(credential);
+        Ok(transport)
     }
 }
 
@@ -168,14 +211,27 @@ impl McpTransport for HttpTransport {
             .post(self.endpoint.clone())
             .header("Accept", "application/json, text/event-stream")
             .json(&message);
-        if let Some(key) = &self.bearer {
+        let token = match &self.credential {
+            Some(source) => Some(source.bearer().await?),
+            None => self.bearer.clone(),
+        };
+        if let Some(key) = &token {
             request = request.bearer_auth(key);
+        }
+        if message["method"] != "initialize" {
+            request = request.header("MCP-Protocol-Version", VERSION);
         }
         if let Some(session) = self.session.lock().await.as_ref() {
             request = request.header("Mcp-Session-Id", session);
         }
         let response = request.send().await.map_err(|_| McpError::Transport)?;
-        if matches!(response.status().as_u16(), 401 | 403 | 404 | 408 | 429)
+        if response.status().as_u16() == 401 {
+            if let (Some(source), Some(token)) = (&self.credential, &token) {
+                source.rejected(token).await?;
+            }
+            return Err(McpError::Authentication);
+        }
+        if matches!(response.status().as_u16(), 403 | 404 | 408 | 429)
             || response.status().is_server_error()
         {
             return Err(McpError::Transport);
@@ -222,8 +278,16 @@ impl McpTransport for HttpTransport {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ServerIdentity {
+    pub name: String,
+    pub version: String,
+    pub protocol_version: String,
+}
+
 pub struct McpClient<T> {
     transport: T,
+    identity: Mutex<Option<ServerIdentity>>,
     next_id: std::sync::atomic::AtomicU64,
     timeout: Duration,
 }
@@ -289,6 +353,7 @@ impl<T: McpTransport> McpClient<T> {
     pub fn new(transport: T, timeout: Duration) -> Self {
         Self {
             transport,
+            identity: Mutex::new(None),
             next_id: std::sync::atomic::AtomicU64::new(1),
             timeout,
         }
@@ -325,6 +390,20 @@ impl<T: McpTransport> McpClient<T> {
         if result["protocolVersion"] != VERSION {
             return Err(McpError::Protocol);
         }
+        let info = &result["serverInfo"];
+        let name = info["name"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or(McpError::Protocol)?;
+        let version = info["version"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or(McpError::Protocol)?;
+        *self.identity.lock().await = Some(ServerIdentity {
+            name: name.into(),
+            version: version.into(),
+            protocol_version: VERSION.into(),
+        });
         tokio::time::timeout(
             self.timeout,
             self.transport.exchange(json!({
@@ -335,6 +414,10 @@ impl<T: McpTransport> McpClient<T> {
         .map_err(|_| McpError::Timeout)??;
         Ok(())
     }
+    pub async fn server_identity(&self) -> Option<ServerIdentity> {
+        self.identity.lock().await.clone()
+    }
+
     pub async fn tools(&self) -> Result<BTreeMap<String, RemoteTool>, McpError> {
         let mut tools = BTreeMap::new();
         let mut cursor: Option<String> = None;
@@ -435,6 +518,10 @@ impl<T: McpTransport> McpClient<T> {
         };
         self.request("tools/call", json!({"name":call.name,"arguments":args}))
             .await
+            .map_err(|error| match error {
+                McpError::Transport | McpError::Timeout | McpError::Protocol => McpError::Uncertain,
+                other => other,
+            })
     }
     pub async fn close(&self) -> Result<(), McpError> {
         self.transport.close().await
@@ -447,6 +534,7 @@ pub struct ReconnectingMcpClient<T, F> {
     connect: F,
     timeout: Duration,
     catalog: BTreeMap<String, RemoteTool>,
+    identity: ServerIdentity,
     client: Mutex<Option<McpClient<T>>>,
 }
 
@@ -459,12 +547,18 @@ where
         let client = McpClient::new(connect()?, timeout);
         client.initialize().await?;
         let catalog = client.tools().await?;
+        let identity = client.server_identity().await.ok_or(McpError::Protocol)?;
         Ok(Self {
             connect,
+            identity,
             timeout,
             catalog,
             client: Mutex::new(Some(client)),
         })
+    }
+
+    pub fn identity(&self) -> &ServerIdentity {
+        &self.identity
     }
 
     pub fn catalog(&self) -> &BTreeMap<String, RemoteTool> {
@@ -474,7 +568,9 @@ where
     async fn reconnect(&self) -> Result<McpClient<T>, McpError> {
         let client = McpClient::new((self.connect)()?, self.timeout);
         client.initialize().await?;
-        if client.tools().await? != self.catalog {
+        if client.server_identity().await.as_ref() != Some(&self.identity)
+            || client.tools().await? != self.catalog
+        {
             let _ = client.close().await;
             return Err(McpError::CatalogChanged);
         }
@@ -482,7 +578,10 @@ where
     }
 
     pub async fn invoke(&self, decision: &ToolDecision) -> Result<Value, McpError> {
-        if !matches!(decision, ToolDecision::Invoke { .. }) {
+        let ToolDecision::Invoke { call, .. } = decision else {
+            return Err(McpError::Denied);
+        };
+        if !self.catalog.contains_key(&call.name) {
             return Err(McpError::Denied);
         }
         let mut slot = self.client.lock().await;
@@ -491,6 +590,19 @@ where
             Some(client) => client,
             None => self.reconnect().await?,
         };
+        // Revalidate even on a live connection: a server can change its catalog
+        // without disconnecting. Never invoke a schema the host has not approved.
+        match client.tools().await {
+            Ok(tools) if tools == self.catalog => {}
+            Ok(_) => {
+                let _ = client.close().await;
+                return Err(McpError::CatalogChanged);
+            }
+            Err(error) => {
+                let _ = client.close().await;
+                return Err(error);
+            }
+        }
         match client.invoke(decision).await {
             Ok(value) => {
                 *slot = Some(client);
@@ -524,7 +636,9 @@ mod tests {
     impl McpTransport for Fake {
         async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
             let result = match message["method"].as_str().unwrap_or_default() {
-                "initialize" => json!({"protocolVersion": VERSION}),
+                "initialize" => {
+                    json!({"protocolVersion": VERSION,"serverInfo":{"name":"test","version":"1"}})
+                }
                 "notifications/initialized" => return Ok(None),
                 "resources/list" => {
                     json!({"resources":[{"uri":"test://document","name":"document"}]})
@@ -598,7 +712,9 @@ mod tests {
     impl McpTransport for Flaky {
         async fn exchange(&self, message: Value) -> Result<Option<Value>, McpError> {
             let result = match message["method"].as_str().unwrap_or_default() {
-                "initialize" => json!({"protocolVersion": VERSION}),
+                "initialize" => {
+                    json!({"protocolVersion": VERSION,"serverInfo":{"name":"test","version":"1"}})
+                }
                 "notifications/initialized" => return Ok(None),
                 "tools/list" => json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"},
                     "description": if self.generation > 1 { "changed" } else { "original" }}]}),
@@ -658,6 +774,156 @@ mod tests {
             Err(McpError::CatalogChanged)
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn real_stdio_negotiates_identity_and_paginates() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if 'id' not in m: continue
+    method = m['method']
+    if method == 'initialize':
+        result = {'protocolVersion':'2025-03-26','serverInfo':{'name':'fixture','version':'1'}}
+    elif method == 'tools/list':
+        if m['params'].get('cursor') == 'second':
+            result = {'tools':[{'name':'two','inputSchema':{'type':'object'}}]}
+        else:
+            result = {'tools':[{'name':'one','inputSchema':{'type':'object'}}], 'nextCursor':'second'}
+    else:
+        result = {'content':[{'type':'text','text':'ok'}]}
+    print(json.dumps({'jsonrpc':'2.0','id':m['id'],'result':result}), flush=True)
+"#;
+        let transport =
+            StdioTransport::spawn("python3", &["-u".into(), "-c".into(), script.into()]).unwrap();
+        let client = McpClient::new(transport, Duration::from_secs(3));
+        client.initialize().await.unwrap();
+        assert_eq!(client.server_identity().await.unwrap().name, "fixture");
+        assert_eq!(client.tools().await.unwrap().len(), 2);
+        client.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_catalog_changes_require_new_authorization() {
+        struct Changing(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl McpTransport for Changing {
+            async fn exchange(&self, m: Value) -> Result<Option<Value>, McpError> {
+                let result = match m["method"].as_str().unwrap() {
+                    "initialize" => {
+                        json!({"protocolVersion":VERSION,"serverInfo":{"name":"fixture","version":"1"}})
+                    }
+                    "notifications/initialized" => return Ok(None),
+                    "tools/list" => {
+                        let n = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        json!({"tools":[{"name":"lookup","inputSchema":{"type":"object"},"description":n.to_string()}]})
+                    }
+                    _ => panic!("unauthorized call reached server"),
+                };
+                Ok(Some(json!({"jsonrpc":"2.0","id":m["id"],"result":result})))
+            }
+        }
+        let client = ReconnectingMcpClient::open(|| Ok(Changing(0.into())), Duration::from_secs(1))
+            .await
+            .unwrap();
+        let decision = ToolDecision::Invoke {
+            call: crate::chat::ToolCall {
+                id: "1".into(),
+                name: "lookup".into(),
+                arguments: crate::chat::ToolArguments::from_json("{}"),
+            },
+            schema_version: "1".into(),
+            required_capability: "mcp.read".into(),
+            timeout_ms: 1000,
+            effect: ToolEffect::ReadOnly,
+            idempotency: ToolIdempotency::NotGuaranteed,
+            idempotency_key: None,
+        };
+        assert!(matches!(
+            client.invoke(&decision).await,
+            Err(McpError::CatalogChanged)
+        ));
+    }
+
+    struct RotatingCredential(std::sync::atomic::AtomicUsize);
+    #[async_trait]
+    impl HttpCredential for RotatingCredential {
+        async fn bearer(&self) -> Result<String, McpError> {
+            Ok(format!(
+                "token-{}",
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            ))
+        }
+        async fn rejected(&self, _: &str) -> Result<(), McpError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn http_refreshes_rejected_credentials_without_replaying_calls() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    headers.push_str(&line);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                assert!(
+                    headers
+                        .to_lowercase()
+                        .contains(&format!("authorization: bearer token-{i}"))
+                );
+                let size = headers
+                    .lines()
+                    .find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|v| v.parse::<usize>().ok())
+                    })
+                    .unwrap();
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["method"], "tools/call");
+                let response = if i == 0 {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .into()
+                } else {
+                    let body = json!({"jsonrpc":"2.0","id":2,"result":{}}).to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let credential = std::sync::Arc::new(RotatingCredential(0.into()));
+        let transport =
+            HttpTransport::with_credential(&format!("http://{addr}"), credential.clone()).unwrap();
+        let message = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{}});
+        assert!(matches!(
+            transport.exchange(message(1)).await,
+            Err(McpError::Authentication)
+        ));
+        assert_eq!(credential.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            transport.exchange(message(2)).await.unwrap().unwrap()["id"],
+            2
+        );
+        server.join().unwrap();
     }
 
     #[cfg(unix)]
