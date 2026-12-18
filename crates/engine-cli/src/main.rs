@@ -85,7 +85,12 @@ struct DecisionConfig {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct McpServerConfig {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     program: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    http_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bearer_env: Option<String>,
     #[serde(default)]
     args: Vec<String>,
     /// Tool names explicitly trusted by the operator as read-only.

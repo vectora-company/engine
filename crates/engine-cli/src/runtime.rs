@@ -20,7 +20,8 @@ use vectora_engine::{
         ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
         authorize_tool_dispatch_with_resources, tool_chat_definitions, validate_tool_result_output,
     },
-    mcp::{McpError, ReconnectingMcpClient, StdioTransport},
+    mcp::{HttpTransport, McpError, ReconnectingMcpClient, StdioTransport},
+    services::RegisteredTransport,
     storage::sqlite_loop::{ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore},
 };
 
@@ -42,13 +43,13 @@ fn calculator_contract() -> ToolContract {
     }
 }
 
-type StdioConnector = Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync>;
-type StdioMcpClient = ReconnectingMcpClient<StdioTransport, StdioConnector>;
+type McpConnector = Box<dyn Fn() -> Result<RegisteredTransport, McpError> + Send + Sync>;
+type HostMcpClient = ReconnectingMcpClient<RegisteredTransport, McpConnector>;
 
 /// Only explicitly registered read-only tools are exposed to the model.
 pub(crate) struct ToolRegistry {
     contracts: Vec<ToolContract>,
-    clients: Vec<StdioMcpClient>,
+    clients: Vec<HostMcpClient>,
     owners: BTreeMap<String, usize>,
     workspace: Option<workspace::Workspace>,
     executables: std::collections::BTreeSet<std::path::PathBuf>,
@@ -97,10 +98,29 @@ impl ToolRegistry {
             registry.contracts.extend(workspace::contracts());
         }
         for config in configs {
-            let program = config.program.clone();
-            let args = config.args.clone();
-            let connect: Box<dyn Fn() -> Result<StdioTransport, McpError> + Send + Sync> =
-                Box::new(move || StdioTransport::spawn(&program, &args));
+            let connect: McpConnector = if let Some(url) = &config.http_url {
+                if !config.program.is_empty() || !config.args.is_empty() {
+                    return Err("MCP: escolha HTTP ou stdio".into());
+                }
+                let url = url.clone();
+                let bearer_env = config.bearer_env.clone();
+                Box::new(move || {
+                    let bearer = bearer_env
+                        .as_ref()
+                        .map(|name| std::env::var(name).map_err(|_| McpError::Authentication))
+                        .transpose()?;
+                    HttpTransport::new(&url, bearer).map(RegisteredTransport::Http)
+                })
+            } else {
+                if config.program.is_empty() || config.bearer_env.is_some() {
+                    return Err("MCP stdio: programa obrigatório e bearer indisponível".into());
+                }
+                let program = config.program.clone();
+                let args = config.args.clone();
+                Box::new(move || {
+                    StdioTransport::spawn(&program, &args).map(RegisteredTransport::Stdio)
+                })
+            };
             let client = ReconnectingMcpClient::open(connect, Duration::from_secs(30)).await?;
             let tools = client.catalog();
             for name in &config.tools {
@@ -1051,7 +1071,7 @@ for line in sys.stdin:
     if "id" not in request:
         continue
     if method == "initialize":
-        result = {"protocolVersion": "2025-03-26"}
+        result = {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fixture", "version": "1"}}
     elif method == "tools/list":
         result = {"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}, {"name": "write", "inputSchema": {"type": "object"}}]}
     else:
@@ -1059,6 +1079,8 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 "#;
         let config = McpServerConfig {
+            http_url: None,
+            bearer_env: None,
             program: if cfg!(windows) { "python" } else { "python3" }.into(),
             args: vec!["-u".into(), "-c".into(), script.into()],
             tools: vec!["lookup".into()],
