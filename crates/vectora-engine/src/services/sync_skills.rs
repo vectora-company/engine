@@ -71,6 +71,7 @@ impl SqliteSyncStore {
                 origin: SkillOrigin {
                     source: source.into(),
                     revision: entry.package.integrity.clone(),
+                    signature: None,
                 },
                 package: entry.package,
             });
@@ -116,6 +117,7 @@ mod tests {
                     origin: SkillOrigin {
                         source: "local".into(),
                         revision: "1".into(),
+                        signature: None,
                     },
                 }],
             )
