@@ -27,9 +27,9 @@ do host antes de qualquer repetição.
 
 ## Worker da CLI
 
-A CLI executa apenas ferramentas registradas como leitura. Ferramentas MCP
-precisam constar na configuração `read_only_tools`. O operador deve verificar
-essa classificação antes de iniciar o worker.
+O worker executa apenas ferramentas locais classificadas como leitura pela
+Engine. Ferramentas MCP exigem aprovação interativa e ficam indisponíveis
+para o worker.
 
 ```sh
 engine-cli automation schedule ./jobs.sqlite workspace ./job.json

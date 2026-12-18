@@ -2,7 +2,7 @@
 //!
 //! This module validates contracts and arguments but never executes effects.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jsonschema::validator_for;
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,123 @@ pub struct ToolContract {
     pub timeout_ms: u64,
     pub effect: ToolEffect,
     pub idempotency: ToolIdempotency,
+}
+
+/// A host-installed adapter owns its contract and resource restrictions.
+/// Model requests may select registered tools but cannot redefine them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredTool {
+    pub owner: String,
+    pub contract: ToolContract,
+    pub resource: super::ResourceRule,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolRegistry {
+    tools: BTreeMap<String, RegisteredTool>,
+}
+
+impl ToolRegistry {
+    pub fn new(tools: impl IntoIterator<Item = RegisteredTool>) -> Result<Self, ToolDispatchError> {
+        let mut registered = BTreeMap::new();
+        for tool in tools {
+            tool.contract.validate()?;
+            if !valid_identifier(&tool.owner, MAX_CAPABILITY_BYTES) {
+                return Err(ToolDispatchError::InvalidToolContract("owner"));
+            }
+            let valid_argument = |argument: &str| {
+                tool.contract
+                    .input_schema
+                    .get("properties")
+                    .and_then(|properties| properties.get(argument))
+                    .and_then(|schema| schema.get("type"))
+                    == Some(&Value::String("string".into()))
+            };
+            let valid_resource = match &tool.resource {
+                super::ResourceRule::Unrestricted => true,
+                super::ResourceRule::WorkspacePath { argument, prefixes } => {
+                    valid_argument(argument)
+                        && !prefixes.is_empty()
+                        && prefixes.iter().all(|p| {
+                            p == "*"
+                                || (!p.is_empty()
+                                    && !p.contains('\\')
+                                    && !p.chars().any(char::is_control)
+                                    && p.split('/').all(|part| {
+                                        !part.is_empty() && part != "." && part != ".."
+                                    }))
+                        })
+                }
+                super::ResourceRule::HttpsOrigin { argument, origins } => {
+                    valid_argument(argument)
+                        && !origins.is_empty()
+                        && origins.iter().all(|origin| {
+                            url::Url::parse(origin).is_ok_and(|url| {
+                                url.scheme() == "https"
+                                    && url.username().is_empty()
+                                    && url.password().is_none()
+                                    && url.path() == "/"
+                                    && url.query().is_none()
+                                    && url.fragment().is_none()
+                            })
+                        })
+                }
+            };
+            if !valid_resource {
+                return Err(ToolDispatchError::InvalidToolContract("resource"));
+            }
+            let name = tool.contract.name.clone();
+            if registered.insert(name.clone(), tool).is_some() {
+                return Err(ToolDispatchError::DuplicateToolName(name));
+            }
+        }
+        Ok(Self { tools: registered })
+    }
+
+    /// Reject changes to schemas, capabilities, timeouts or effect declarations.
+    pub fn validate_selection(&self, selection: &[ToolContract]) -> Result<(), ToolDispatchError> {
+        tool_chat_definitions(selection)?;
+        for contract in selection {
+            if !self
+                .tools
+                .get(&contract.name)
+                .is_some_and(|tool| tool.contract == *contract)
+            {
+                return Err(ToolDispatchError::InvalidToolContract(
+                    "unregistered_or_changed",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn resource_policy(&self, scope: &str, revision: &str) -> super::ResourcePolicy {
+        super::ResourcePolicy {
+            scope_id: scope.into(),
+            revision: revision.into(),
+            tools: self
+                .tools
+                .iter()
+                .map(|(name, tool)| {
+                    (
+                        name.clone(),
+                        super::ResourceToolRule {
+                            owner: tool.owner.clone(),
+                            rule: tool.resource.clone(),
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn owners(&self) -> BTreeMap<String, String> {
+        self.tools
+            .iter()
+            .map(|(name, tool)| (name.clone(), tool.owner.clone()))
+            .collect()
+    }
 }
 
 impl ToolContract {
@@ -461,6 +578,25 @@ mod tests {
             effect,
             idempotency,
         }
+    }
+
+    #[test]
+    fn registry_rejects_collisions_and_contract_downgrades() {
+        let contract = contract(ToolEffect::ExternalEffect, ToolIdempotency::RequiresKey);
+        let registered = RegisteredTool {
+            owner: "mcp.server".into(),
+            contract: contract.clone(),
+            resource: super::super::ResourceRule::Unrestricted,
+        };
+        assert!(ToolRegistry::new([registered.clone(), registered.clone()]).is_err());
+        let registry = ToolRegistry::new([registered]).unwrap();
+        registry
+            .validate_selection(std::slice::from_ref(&contract))
+            .unwrap();
+        let mut changed = contract;
+        changed.effect = ToolEffect::ReadOnly;
+        assert!(registry.validate_selection(&[changed]).is_err());
+        assert_eq!(registry.owners()["lookup"], "mcp.server");
     }
 
     fn completion(arguments: ToolArguments) -> ChatCompletion {

@@ -89,7 +89,8 @@ struct McpServerConfig {
     #[serde(default)]
     args: Vec<String>,
     /// Tool names explicitly trusted by the operator as read-only.
-    read_only_tools: Vec<String>,
+    #[serde(alias = "read_only_tools")]
+    tools: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -740,11 +741,8 @@ fn run_config_command(command: &str, args: &[String]) -> Result<(), Box<dyn Erro
 fn validate_config(config: &Config) -> Result<(), Box<dyn Error>> {
     for server in &config.mcp {
         if server.program.trim().is_empty()
-            || server.read_only_tools.is_empty()
-            || server
-                .read_only_tools
-                .iter()
-                .any(|name| name.trim().is_empty())
+            || server.tools.is_empty()
+            || server.tools.iter().any(|name| name.trim().is_empty())
         {
             return Err(
                 "MCP requires a program and explicitly trusted read-only tool names".into(),
