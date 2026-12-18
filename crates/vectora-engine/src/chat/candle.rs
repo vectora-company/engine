@@ -52,6 +52,34 @@ impl CandleChatTemplate {
     }
 }
 
+impl CandleCapabilities {
+    /// Adapter capabilities are declarations; model quality requires a
+    /// separate host verification for the exact weights and tokenizer.
+    pub fn profile(self) -> super::ModelProfile {
+        use super::{ModelOperation as Op, Support};
+        let support = |yes| {
+            if yes {
+                Support::Declared
+            } else {
+                Support::Unsupported
+            }
+        };
+        super::ModelProfile {
+            operations: [
+                (Op::Text, Support::Declared),
+                (Op::StructuredChat, support(self.structured_chat)),
+                (Op::ToolCalls, support(self.tool_calls)),
+                (Op::Streaming, support(self.streaming)),
+                (Op::Media, support(self.media)),
+            ]
+            .into(),
+            max_request_cost_micros: None,
+            device: self.device.into(),
+            evidence: None,
+        }
+    }
+}
+
 /// Local weights and tokenizer must belong to the same model. The template
 /// must match the model's training format.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -115,6 +143,11 @@ impl CandleClient {
             .map_err(|_| ChatError::InvalidConfiguration("unsupported Llama GGUF weights"))?;
         let tokenizer = Tokenizer::from_file(&settings.tokenizer)
             .map_err(|_| ChatError::InvalidConfiguration("invalid Candle tokenizer"))?;
+        if tokenizer.id_to_token(eos).is_none() {
+            return Err(ChatError::InvalidConfiguration(
+                "Candle tokenizer does not contain the model EOS",
+            ));
+        }
         Ok(Self {
             model: Arc::new(Mutex::new(model)),
             tokenizer: Arc::new(tokenizer),
@@ -412,7 +445,10 @@ fn generate(
             for (index, call) in calls.into_iter().enumerate() {
                 let delta = ToolCallDelta {
                     index: index as u32,
-                    id: Some(format!("candle-call-{index}")),
+                    id: Some(format!(
+                        "candle-{}-{index}",
+                        &blake3::hash(prompt.as_bytes()).to_hex()[..16]
+                    )),
                     name: Some(call.name),
                     arguments_fragment: call.arguments.to_string(),
                 };
