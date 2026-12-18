@@ -161,6 +161,7 @@ fn import_legacy(
 pub(crate) struct Session {
     id: String,
     scope: String,
+    path: PathBuf,
     ledger: SqliteLedger,
     messages: Vec<Message>,
     version: u64,
@@ -201,6 +202,7 @@ impl Session {
         let mut session = Self {
             id,
             scope: scope.into(),
+            path: path.to_owned(),
             ledger,
             messages: Vec::new(),
             version: 0,
@@ -235,6 +237,18 @@ impl Session {
             }
         }
         Ok(session)
+    }
+
+    pub(crate) fn loop_store(
+        &self,
+    ) -> Result<vectora_engine::storage::sqlite_loop::SqliteModelToolLoopStore, Box<dyn Error>>
+    {
+        Ok(
+            vectora_engine::storage::sqlite_loop::SqliteModelToolLoopStore::open(
+                &self.path,
+                &self.scope,
+            )?,
+        )
     }
 
     pub(crate) fn id(&self) -> &str {

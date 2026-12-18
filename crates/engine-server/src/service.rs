@@ -31,7 +31,7 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tower_http::limit::RequestBodyLimitLayer;
 use vectora_engine::storage::{
     sqlite_delegation::{DelegationOperation, DelegationStoreError, SqliteDelegationStore},
-    sqlite_loop::SqliteModelToolLoopStore,
+    sqlite_loop::{ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore},
     sqlite_policy::SqliteToolPolicyStore,
     sqlite_run::{DurableRunLifecycleState, SqliteRunLifecycleStore},
 };
@@ -1617,6 +1617,24 @@ async fn drive_model(
         .metrics
         .provider_attempts
         .fetch_add(1, Ordering::Relaxed);
+    let attempt = {
+        let mut loops = state.loops.lock().await;
+        let current = loops
+            .load_latest(&identity.run_id, &identity.turn_id)
+            .map_err(|_| ApiError::unavailable())?
+            .ok_or_else(ApiError::not_found)?;
+        let attempt = ProviderAttemptRecord {
+            run_id: identity.run_id.clone(),
+            turn_id: identity.turn_id.clone(),
+            logical_step: current.loop_state.model_turns,
+            attempt: 1,
+            phase: ProviderAttemptPhase::Started,
+        };
+        loops
+            .record_provider_attempt(attempt.clone())
+            .map_err(|_| ApiError::conflict())?;
+        attempt
+    };
     let started = std::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(state.config.provider_timeout_secs),
@@ -1628,8 +1646,28 @@ async fn drive_model(
         Ordering::Relaxed,
     );
     let completion = match response {
-        Ok(Ok(completion)) => completion,
+        Ok(Ok(completion)) => {
+            state
+                .loops
+                .lock()
+                .await
+                .record_provider_attempt(ProviderAttemptRecord {
+                    phase: ProviderAttemptPhase::Completed,
+                    ..attempt
+                })
+                .map_err(|_| ApiError::unavailable())?;
+            completion
+        }
         _ => {
+            state
+                .loops
+                .lock()
+                .await
+                .record_provider_attempt(ProviderAttemptRecord {
+                    phase: ProviderAttemptPhase::Failed,
+                    ..attempt
+                })
+                .map_err(|_| ApiError::unavailable())?;
             state
                 .metrics
                 .provider_failures

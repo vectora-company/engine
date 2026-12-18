@@ -13,15 +13,15 @@ use vectora_engine::{
         ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
     },
     harness::{
-        ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, ModelToolLoopState,
-        PolicySnapshot, RUN_CONTRACT_VERSION, ResourcePolicy, ResourceRule, ResourceToolRule,
-        RunIdentity, RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION,
+        ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, PolicySnapshot,
+        RUN_CONTRACT_VERSION, ResourcePolicy, ResourceRule, ResourceToolRule, RunIdentity,
+        RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION,
         TOOL_RESULT_CONTRACT_VERSION, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
         ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
-        accept_model_turn, authorize_tool_dispatch_with_resources, submit_tool_result,
-        tool_chat_definitions, validate_tool_result_output,
+        authorize_tool_dispatch_with_resources, tool_chat_definitions, validate_tool_result_output,
     },
     mcp::{McpError, ReconnectingMcpClient, StdioTransport},
+    storage::sqlite_loop::{ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore},
 };
 
 use super::{ChatClient, ChatConfig, McpServerConfig, execute_tool, tool_definition, workspace};
@@ -151,6 +151,8 @@ impl ToolRegistry {
 pub(crate) struct TurnIdentity<'a> {
     pub thread_id: &'a str,
     pub run_id: String,
+    pub store: &'a mut SqliteModelToolLoopStore,
+    pub resume: bool,
 }
 
 type ProjectionRecorder<'a> =
@@ -165,7 +167,12 @@ pub(crate) async fn turn(
     max_tool_turns: usize,
     record_projection: &mut ProjectionRecorder<'_>,
 ) -> Result<(), Box<dyn Error>> {
-    let TurnIdentity { thread_id, run_id } = identity;
+    let TurnIdentity {
+        thread_id,
+        run_id,
+        store,
+        resume,
+    } = identity;
     let turn_id = format!("{run_id}-turn");
     let identity = RunIdentity {
         contract_version: RUN_CONTRACT_VERSION,
@@ -230,14 +237,25 @@ pub(crate) async fn turn(
         expires_at_ms: None,
     };
     let definitions = tool_chat_definitions(contracts)?;
-    let mut state = ModelToolLoopState::new(
-        &run_id,
-        &turn_id,
-        ModelToolLoopSettings {
-            max_model_turns: u32::try_from(max_tool_turns + 1)?,
-            ..Default::default()
-        },
-    )?;
+    let mut state = if resume {
+        let state = store
+            .load_latest(&run_id, &turn_id)?
+            .ok_or("checkpoint ausente")?;
+        if state.loop_state.phase != vectora_engine::harness::ModelToolLoopPhase::AwaitingModel {
+            return Err("reconcilie as ferramentas pendentes antes de continuar".into());
+        }
+        state
+    } else {
+        store.start(
+            &run_id,
+            &turn_id,
+            ModelToolLoopSettings {
+                max_model_turns: u32::try_from(max_tool_turns + 1)?,
+                ..Default::default()
+            },
+            &format!("start:{run_id}"),
+        )?
+    };
 
     let skill_messages = match std::env::var_os("ENGINE_SKILL_DB") {
         Some(path) => {
@@ -269,22 +287,61 @@ pub(crate) async fn turn(
                 source,
             })?;
         }
-        let mut stream = client.stream(request).await?;
-        let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;
-        let mut printed = false;
-        while let Some(event) = stream.next().await {
-            let event = event?;
-            if let ChatEventKind::TextDelta { text } = &event.event {
-                print!("{text}");
-                io::stdout().flush()?;
-                printed = true;
+        let attempt = ProviderAttemptRecord {
+            run_id: run_id.clone(),
+            turn_id: turn_id.clone(),
+            logical_step: state.loop_state.model_turns,
+            attempt: store.next_provider_attempt(
+                &run_id,
+                &turn_id,
+                state.loop_state.model_turns,
+            )?,
+            phase: ProviderAttemptPhase::Started,
+        };
+        store.record_provider_attempt(attempt.clone())?;
+        let response: Result<_, Box<dyn Error>> = async {
+            let mut stream = client.stream(request).await?;
+            let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;
+            let mut observed = false;
+            let mut printed = false;
+            while let Some(event) = stream.next().await {
+                let event = event?;
+                if !observed {
+                    store.record_provider_attempt(ProviderAttemptRecord {
+                        phase: ProviderAttemptPhase::OutputObserved,
+                        ..attempt.clone()
+                    })?;
+                    observed = true;
+                }
+                if let ChatEventKind::TextDelta { text } = &event.event {
+                    print!("{text}");
+                    io::stdout().flush()?;
+                    printed = true;
+                }
+                accumulator.push(event)?;
             }
-            accumulator.push(event)?;
+            if printed {
+                println!();
+            }
+            Ok(accumulator.finish()?)
         }
-        if printed {
-            println!();
-        }
-        let completion = accumulator.finish()?;
+        .await;
+        let completion = match response {
+            Ok(completion) => {
+                store.record_provider_attempt(ProviderAttemptRecord {
+                    phase: ProviderAttemptPhase::Completed,
+                    ..attempt
+                })?;
+                completion
+            }
+            Err(error) => {
+                store.record_provider_attempt(ProviderAttemptRecord {
+                    phase: ProviderAttemptPhase::Failed,
+                    ..attempt
+                })?;
+                return Err(error);
+            }
+        };
         let dispatch = authorize_tool_dispatch_with_resources(
             &run,
             &completion,
@@ -298,8 +355,14 @@ pub(crate) async fn turn(
         )?
         .dispatch
         .ok_or("tool approval required")?;
-        let (next, mut action) = accept_model_turn(&state, completion, dispatch)?;
-        state = next;
+        let transition = store.accept_model_turn(
+            &state,
+            completion,
+            dispatch,
+            &format!("model:{run_id}:{}", state.loop_state.model_turns),
+        )?;
+        state = transition.state;
+        let mut action = transition.action;
         action = match action {
             ModelToolLoopAction::ExecuteTools { invocations, .. } => {
                 let mut outcome = None;
@@ -324,9 +387,13 @@ pub(crate) async fn turn(
                         parts: vec![ToolResultPart::Text { text }],
                     };
                     validate_tool_result_output(contract, &result)?;
-                    let (next, action) = submit_tool_result(&state, result)?;
-                    state = next;
-                    outcome = Some(action);
+                    let transition = store.submit_tool_result(
+                        &state,
+                        result,
+                        &format!("tool:{run_id}:{}", call.id),
+                    )?;
+                    state = transition.state;
+                    outcome = Some(transition.action);
                 }
                 outcome.ok_or("empty tool dispatch")?
             }
@@ -878,6 +945,11 @@ for line in sys.stdin:
         };
         let registry = ToolRegistry::open(&[], None).await.unwrap();
         let mut history = vec![Message::text(MessageRole::User, "2+3")];
+        let db = std::env::temp_dir().join(format!(
+            "engine-cli-loop-test-{}.sqlite3",
+            std::process::id()
+        ));
+        let mut store = SqliteModelToolLoopStore::open(&db, "test").unwrap();
         turn(
             &client,
             &config,
@@ -885,6 +957,8 @@ for line in sys.stdin:
             TurnIdentity {
                 thread_id: "session",
                 run_id: "test-run".to_owned(),
+                store: &mut store,
+                resume: false,
             },
             &mut history,
             2,
@@ -892,6 +966,16 @@ for line in sys.stdin:
         )
         .await
         .unwrap();
+        let checkpoint = store
+            .load_latest("test-run", "test-run-turn")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            checkpoint.loop_state.phase,
+            vectora_engine::harness::ModelToolLoopPhase::Completed
+        );
+        drop(store);
+        let _ = std::fs::remove_file(db);
         assert_eq!(history.len(), 4);
         assert_eq!(history[2].role, MessageRole::Tool);
         assert_eq!(history[2].tool_call_id.as_deref(), Some("call-1"));

@@ -499,7 +499,7 @@ async fn decide(
 
 fn usage() {
     eprintln!(
-        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  --version                   print the CLI version\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  session inspect <id>        inspect an active turn\n  session abandon <id> <run-id> --reconciled  release a reconciled turn\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
+        "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  --version                   print the CLI version\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  session inspect <id>         inspect an active turn\n  session continue <id>        continue from a safe checkpoint\n  session reconcile <id> <file>  record a confirmed tool result\n  session abandon <id> <run-id> --reconciled  release a reconciled turn\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
   program run <ledger.sqlite> <scope> <program.json> [config.json]  execute a durable read-only tool program
   services <command>          access optional Vectora Services
   candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
@@ -944,20 +944,47 @@ async fn execute_turn(
     session: &mut session::Session,
     prompt: &str,
 ) -> Result<(), Box<dyn Error>> {
+    session.start_turn(prompt)?;
+    drive_session_turn(client, config, registry, session, false).await
+}
+
+async fn drive_session_turn(
+    client: &ChatClient,
+    config: &Config,
+    registry: &runtime::ToolRegistry,
+    session: &mut session::Session,
+    resume: bool,
+) -> Result<(), Box<dyn Error>> {
+    let run_id = session.active_run().ok_or("turno não iniciado")?.to_owned();
+    let session_id = session.id().to_owned();
+    let mut loop_store = session.loop_store()?;
     let mut history = initial_history();
     history.extend_from_slice(session.messages());
     let start = history.len();
-    session.start_turn(prompt)?;
-    let run_id = session.active_run().ok_or("turno não iniciado")?.to_owned();
-    history.push(Message::text(MessageRole::User, prompt));
-    let session_id = session.id().to_owned();
+    if resume {
+        history.extend(loop_store.transcript(&run_id, &format!("{run_id}-turn"))?);
+        if let Some(state) = loop_store.load_latest(&run_id, &format!("{run_id}-turn"))?
+            && state.loop_state.phase == vectora_engine::harness::ModelToolLoopPhase::Completed
+        {
+            session.finish_turn(&history[start..])?;
+            return Ok(());
+        }
+    }
     let mut record_projection = |snapshot: &vectora_engine::context_window::ContextSnapshot| {
         session.record_projection(snapshot)
     };
-    tokio::select! {
-        result = runtime::turn(client, &config.chat, registry, runtime::TurnIdentity { thread_id: &session_id, run_id }, &mut history, config.max_tool_turns, &mut record_projection) => result?,
-        _ = tokio::signal::ctrl_c() => {
-            return Err("turno cancelado".into());
+    let result = tokio::select! {
+        result = runtime::turn(client, &config.chat, registry, runtime::TurnIdentity { thread_id: &session_id, run_id: run_id.clone(), store: &mut loop_store, resume }, &mut history, config.max_tool_turns, &mut record_projection) => Some(result),
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    match result {
+        Some(result) => result?,
+        None => {
+            let turn_id = format!("{run_id}-turn");
+            if let Some(state) = loop_store.load_latest(&run_id, &turn_id)? {
+                loop_store.cancel(&state, &format!("cancel:{run_id}"))?;
+            }
+            return Err("turno cancelado; verifique a sessão antes de retomá-la".into());
         }
     }
     println!();
@@ -1050,16 +1077,71 @@ async fn main() {
                     let id = args.get(2).ok_or("session abandon requires a session id")?;
                     let run = args.get(3).ok_or("session abandon requires a run id")?;
                     if args.get(4).map(String::as_str) != Some("--reconciled") {
-                        return Err("reconcile external effects first, then pass --reconciled".into());
+                        return Err(
+                            "reconcile external effects first, then pass --reconciled".into()
+                        );
                     }
                     session::Session::open(&path, Some(id))?.abandon_turn(run)?;
                 }
                 Some("inspect") => {
                     let id = args.get(2).ok_or("session inspect requires a session id")?;
                     let session = session::Session::open(&path, Some(id))?;
-                    println!("Sessão {id}\nTurno ativo: {}", session.active_run().unwrap_or("nenhum"));
+                    println!(
+                        "Sessão {id}\nTurno ativo: {}",
+                        session.active_run().unwrap_or("nenhum")
+                    );
+                    if let Some(run) = session.active_run()
+                        && let Some(state) = session
+                            .loop_store()?
+                            .load_latest(run, &format!("{run}-turn"))?
+                    {
+                        println!("{}", serde_json::to_string_pretty(&state)?);
+                    }
                 }
-                _ => return Err("use session list, session resume <id>, session inspect <id>, or session abandon <id> <run-id> --reconciled".into()),
+                Some("continue") => {
+                    let id = args
+                        .get(2)
+                        .ok_or("session continue requires a session id")?;
+                    let mut session = session::Session::open(&path, Some(id))?;
+                    let client = make_chat_client(&config.chat, &path)?;
+                    let registry =
+                        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref())
+                            .await?;
+                    let result =
+                        drive_session_turn(&client, &config, &registry, &mut session, true).await;
+                    registry.close().await;
+                    result?;
+                }
+                Some("reconcile") => {
+                    let id = args
+                        .get(2)
+                        .ok_or("session reconcile requires a session id")?;
+                    let file = args
+                        .get(3)
+                        .ok_or("session reconcile requires a tool result JSON file")?;
+                    let session = session::Session::open(&path, Some(id))?;
+                    let run = session.active_run().ok_or("nenhum turno ativo")?;
+                    let turn = format!("{run}-turn");
+                    let mut store = session.loop_store()?;
+                    let mut state = store.load_latest(run, &turn)?.ok_or("checkpoint ausente")?;
+                    if matches!(
+                        state.loop_state.phase,
+                        vectora_engine::harness::ModelToolLoopPhase::AwaitingToolResults
+                            | vectora_engine::harness::ModelToolLoopPhase::Cancelling
+                    ) {
+                        state = store.recover(&state, &format!("recover:{run}"))?.state;
+                    }
+                    let result: vectora_engine::harness::ToolResult =
+                        serde_json::from_slice(&std::fs::read(file)?)?;
+                    let operation = format!("reconcile:{run}:{}", result.call_id);
+                    let transition = store.reconcile_tool_result(&state, result, &operation)?;
+                    println!("{}", serde_json::to_string_pretty(&transition.state)?);
+                }
+                _ => {
+                    return Err(
+                        "use session list, resume, inspect, continue, reconcile, or abandon".into(),
+                    );
+                }
             },
             "decide" => {
                 let prompt = args.get(1).ok_or("decide requires a prompt")?;
