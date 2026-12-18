@@ -22,6 +22,20 @@ pub enum DelegationOperation {
         success: bool,
         result: Value,
     },
+    Charge {
+        child: String,
+        cost: u64,
+    },
+    FinishWithCost {
+        child: String,
+        success: bool,
+        result: Value,
+        cost: u64,
+    },
+    SettleCancelled {
+        child: String,
+        cost: u64,
+    },
     Cancel {
         child: String,
     },
@@ -150,6 +164,25 @@ impl SqliteDelegationStore {
                 result,
             } => {
                 state.tree.finish(child, *success, result)?;
+                Value::Null
+            }
+            DelegationOperation::Charge { child, cost } => {
+                state.tree.charge(child, *cost)?;
+                Value::Null
+            }
+            DelegationOperation::FinishWithCost {
+                child,
+                success,
+                result,
+                cost,
+            } => {
+                state
+                    .tree
+                    .finish_with_cost(child, *success, result, *cost)?;
+                Value::Null
+            }
+            DelegationOperation::SettleCancelled { child, cost } => {
+                state.tree.settle_cancelled(child, *cost)?;
                 Value::Null
             }
             DelegationOperation::Cancel { child } => json!(state.tree.cancel(child)?),

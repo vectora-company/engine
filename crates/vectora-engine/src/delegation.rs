@@ -4,6 +4,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 pub const DELEGATION_CONTRACT_VERSION: u16 = 1;
 
 /// Stable identity for a child run across retries and server restarts.
@@ -28,6 +32,13 @@ pub struct DelegatedRun {
     pub tools: BTreeSet<String>,
     pub status: DelegationStatus,
     pub result_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Total settled cost including descendants. None retains the reservation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_cost: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub own_cost: u64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,6 +90,9 @@ impl DelegationTree {
             tools,
             status: DelegationStatus::Running,
             result_digest: None,
+            result: None,
+            settled_cost: None,
+            own_cost: 0,
         };
         Ok(Self {
             contract_version: 1,
@@ -130,9 +144,13 @@ impl DelegationTree {
             .nodes
             .values()
             .filter(|n| n.parent.as_deref() == Some(parent))
-            .try_fold(0u64, |sum, n| sum.checked_add(n.budget))
+            .try_fold(0u64, |sum, n| {
+                sum.checked_add(n.settled_cost.unwrap_or(n.budget))
+            })
             .ok_or(DelegationError::Limit)?;
-        if !tools.is_subset(&p.tools) || budget > p.budget.saturating_sub(reserved) {
+        if !tools.is_subset(&p.tools)
+            || budget > p.budget.saturating_sub(reserved).saturating_sub(p.own_cost)
+        {
             return Err(DelegationError::Authority);
         }
         let depth = p.depth + 1;
@@ -146,8 +164,40 @@ impl DelegationTree {
                 tools,
                 status: DelegationStatus::Pending,
                 result_digest: None,
+                result: None,
+                settled_cost: None,
+                own_cost: 0,
             },
         );
+        self.changed();
+        Ok(())
+    }
+
+    /// Budget available for this run's own work after child reservations.
+    pub fn remaining(&self, id: &str) -> Result<u64, DelegationError> {
+        let node = self.nodes.get(id).ok_or(DelegationError::Missing)?;
+        let reserved = self
+            .nodes
+            .values()
+            .filter(|c| c.parent.as_deref() == Some(id))
+            .try_fold(node.own_cost, |sum, c| {
+                sum.checked_add(c.settled_cost.unwrap_or(c.budget))
+            })
+            .ok_or(DelegationError::Limit)?;
+        node.budget
+            .checked_sub(reserved)
+            .ok_or(DelegationError::Authority)
+    }
+
+    /// Record host-measured work before admitting further effects.
+    pub fn charge(&mut self, id: &str, cost: u64) -> Result<(), DelegationError> {
+        if self.nodes.get(id).ok_or(DelegationError::Missing)?.status != DelegationStatus::Running {
+            return Err(DelegationError::Transition);
+        }
+        if cost > self.remaining(id)? {
+            return Err(DelegationError::Authority);
+        }
+        self.nodes.get_mut(id).unwrap().own_cost += cost;
         self.changed();
         Ok(())
     }
@@ -179,6 +229,19 @@ impl DelegationTree {
         success: bool,
         result: &Value,
     ) -> Result<(), DelegationError> {
+        let budget = self.nodes.get(id).ok_or(DelegationError::Missing)?.budget;
+        self.finish_with_cost(id, success, result, budget)
+    }
+
+    /// Settle the entire subtree's actual cost. Unused reservation becomes
+    /// available to siblings; the host supplies its authenticated cost measure.
+    pub fn finish_with_cost(
+        &mut self,
+        id: &str,
+        success: bool,
+        result: &Value,
+        cost: u64,
+    ) -> Result<(), DelegationError> {
         let digest =
             blake3::hash(&serde_json::to_vec(result).map_err(|_| DelegationError::Invalid)?)
                 .to_hex()
@@ -189,8 +252,22 @@ impl DelegationTree {
             DelegationStatus::Failed
         };
         let n = self.nodes.get(id).ok_or(DelegationError::Missing)?;
-        if n.status == status && n.result_digest.as_ref() == Some(&digest) {
+        if n.status == status
+            && n.result_digest.as_ref() == Some(&digest)
+            && n.settled_cost == Some(cost)
+        {
             return Ok(());
+        }
+        let children_cost = self
+            .nodes
+            .values()
+            .filter(|c| c.parent.as_deref() == Some(id))
+            .try_fold(n.own_cost, |sum, c| {
+                sum.checked_add(c.settled_cost.unwrap_or(c.budget))
+            })
+            .ok_or(DelegationError::Limit)?;
+        if cost > n.budget || cost < children_cost {
+            return Err(DelegationError::Authority);
         }
         if n.status != DelegationStatus::Running
             || self.nodes.values().any(|c| {
@@ -206,6 +283,34 @@ impl DelegationTree {
         let n = self.nodes.get_mut(id).unwrap();
         n.status = status;
         n.result_digest = Some(digest);
+        n.result = Some(result.clone());
+        n.settled_cost = Some(cost);
+        self.changed();
+        Ok(())
+    }
+
+    /// Release a cancelled running reservation only after the host reconciles
+    /// its effects and cost. Pending children never started and settle at zero.
+    pub fn settle_cancelled(&mut self, id: &str, cost: u64) -> Result<(), DelegationError> {
+        let node = self.nodes.get(id).ok_or(DelegationError::Missing)?;
+        if node.status != DelegationStatus::Cancelled || cost > node.budget {
+            return Err(DelegationError::Transition);
+        }
+        let children_cost = self
+            .nodes
+            .values()
+            .filter(|c| c.parent.as_deref() == Some(id))
+            .try_fold(node.own_cost, |sum, c| {
+                sum.checked_add(c.settled_cost.unwrap_or(c.budget))
+            })
+            .ok_or(DelegationError::Limit)?;
+        if cost < children_cost || node.settled_cost.is_some_and(|prior| prior != cost) {
+            return Err(DelegationError::Authority);
+        }
+        if node.settled_cost == Some(cost) {
+            return Ok(());
+        }
+        self.nodes.get_mut(id).unwrap().settled_cost = Some(cost);
         self.changed();
         Ok(())
     }
@@ -228,6 +333,9 @@ impl DelegationTree {
                 n.status,
                 DelegationStatus::Pending | DelegationStatus::Running
             ) {
+                if n.status == DelegationStatus::Pending {
+                    n.settled_cost = Some(0);
+                }
                 n.status = DelegationStatus::Cancelled;
                 cancelled.push(current);
             }
@@ -242,6 +350,73 @@ impl DelegationTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settles_actual_cost_without_reusing_uncertain_reservations() {
+        let tools: BTreeSet<_> = ["read".to_owned()].into();
+        let mut tree = DelegationTree::new(
+            "root".into(),
+            tools.clone(),
+            DelegationLimits {
+                max_children_running: 2,
+                max_depth: 3,
+                total_budget: 100,
+            },
+        )
+        .unwrap();
+        tree.delegate("root", "a", 70, tools.clone()).unwrap();
+        tree.start("a").unwrap();
+        tree.charge("a", 10).unwrap();
+        tree.delegate("a", "nested", 20, tools.clone()).unwrap();
+        tree.cancel("nested").unwrap();
+        tree.finish_with_cost("a", true, &serde_json::json!({"ok":true}), 10)
+            .unwrap();
+        assert_eq!(tree.remaining("root").unwrap(), 90);
+        tree.delegate("root", "b", 90, tools.clone()).unwrap();
+        tree.start("b").unwrap();
+        tree.cancel("b").unwrap();
+        assert_eq!(tree.remaining("root").unwrap(), 0);
+        assert_eq!(
+            tree.settle_cancelled("b", 91),
+            Err(DelegationError::Transition)
+        );
+        tree.settle_cancelled("b", 25).unwrap();
+        assert_eq!(tree.remaining("root").unwrap(), 65);
+        assert_eq!(
+            tree.settle_cancelled("b", 24),
+            Err(DelegationError::Authority)
+        );
+        assert_eq!(
+            tree.delegate("root", "bad", 66, tools),
+            Err(DelegationError::Authority)
+        );
+    }
+
+    #[test]
+    fn own_cost_and_descendant_reservations_bound_settlement() {
+        let mut tree = DelegationTree::new(
+            "root".into(),
+            BTreeSet::new(),
+            DelegationLimits {
+                max_children_running: 2,
+                max_depth: 2,
+                total_budget: 10,
+            },
+        )
+        .unwrap();
+        tree.delegate("root", "a", 8, BTreeSet::new()).unwrap();
+        tree.start("a").unwrap();
+        tree.charge("a", 3).unwrap();
+        tree.delegate("a", "b", 5, BTreeSet::new()).unwrap();
+        assert_eq!(tree.charge("a", 1), Err(DelegationError::Authority));
+        assert_eq!(
+            tree.finish_with_cost("a", true, &Value::Null, 7),
+            Err(DelegationError::Authority)
+        );
+        tree.cancel("b").unwrap();
+        tree.finish_with_cost("a", true, &Value::Null, 3).unwrap();
+        assert_eq!(tree.remaining("root").unwrap(), 7);
+    }
+
     #[test]
     fn enforces_authority_and_cascades_cancel() {
         let tools: BTreeSet<_> = ["read".to_owned()].into();

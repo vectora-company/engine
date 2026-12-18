@@ -22,3 +22,24 @@ correspondente. Efeitos externos incertos exigem reconciliação.
 Após reinício, repita a solicitação com o mesmo prompt para retomar o
 acompanhamento de uma run existente. Uma run em recuperação exige intervenção
 do host. O servidor não executa ferramentas externas sem o executor do host.
+
+## Orçamento e reconciliação
+
+O orçamento do servidor é medido em tokens de saída informados pelo provedor.
+Quando a resposta não contém uso, a reserva restante é contabilizada por
+inteiro. Reservas de filhos reduzem a disponibilidade do pai. Ao concluir,
+o custo acumulado da subárvore é registrado e a parcela não utilizada volta
+ao pai. O checkpoint inclui o resultado correlacionado e seu digest.
+
+Um cancelamento de filho pendente libera a reserva. Um filho já iniciado
+mantém sua reserva até a confirmação dos efeitos. Para uma run em
+`recovery_required` ou `cancelled`, o host autenticado pode enviar
+`POST /v1/runs/{run_id}/delegation/{child}/reconcile` com
+`{"success":false,"result":{},"cost":12,"evidence":"referência da verificação"}`.
+A evidência deve identificar a verificação externa realizada pelo host.
+A operação não repete a execução. Para resultados de ferramentas pendentes,
+use também a reconciliação específica da run quando aplicável.
+
+O limite depende do provedor respeitar o máximo de tokens solicitado. Uso
+ausente ou efeitos externos incertos exigem tratamento conservador. O custo
+monetário e a verificação da evidência são responsabilidade do host.

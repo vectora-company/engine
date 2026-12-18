@@ -28,6 +28,8 @@ pub trait ChildRunExecutor: Send + Sync {
 pub enum ChildOutcome {
     Completed(Value),
     Failed(Value),
+    CompletedWithCost(Value, u64),
+    FailedWithCost(Value, u64),
     Uncertain,
 }
 
@@ -126,22 +128,88 @@ impl<E: ChildRunExecutor> DelegationSupervisor<E> {
         {
             return Err(SupervisorError::Unavailable);
         }
-        let (success, result) = match outcome {
-            ChildOutcome::Completed(value) => (true, value),
-            ChildOutcome::Failed(value) => (false, value),
+        let (success, result, cost) = match outcome {
+            ChildOutcome::Completed(value) => (true, value, None),
+            ChildOutcome::Failed(value) => (false, value, None),
+            ChildOutcome::CompletedWithCost(value, cost) => (true, value, Some(cost)),
+            ChildOutcome::FailedWithCost(value, cost) => (false, value, Some(cost)),
             ChildOutcome::Uncertain => return Err(SupervisorError::ReconciliationRequired),
+        };
+        let operation = match cost {
+            Some(cost) => DelegationOperation::FinishWithCost {
+                child: child.into(),
+                success,
+                result: result.clone(),
+                cost,
+            },
+            None => DelegationOperation::Finish {
+                child: child.into(),
+                success,
+                result: result.clone(),
+            },
         };
         store.apply(
             root,
             &format!("supervisor:finish:{child}"),
             state.sequence,
-            DelegationOperation::Finish {
-                child: child.into(),
-                success,
-                result: result.clone(),
-            },
+            operation,
         )?;
         Ok(result)
+    }
+
+    /// Record an externally verified outcome after a crash or uncertain effect.
+    /// An active executor must finish or be stopped before reconciliation.
+    pub async fn reconcile(
+        &self,
+        root: &str,
+        child: &str,
+        success: bool,
+        result: Value,
+        cost: u64,
+    ) -> Result<(), SupervisorError> {
+        let active = self.active.lock().await;
+        if active.contains_key(&(root.into(), child.into())) {
+            return Err(SupervisorError::ReconciliationRequired);
+        }
+        let mut store = self.store.lock().await;
+        let state = store.load(root)?.ok_or(SupervisorError::Unavailable)?;
+        store.apply(
+            root,
+            &format!("supervisor:finish:{child}"),
+            state.sequence,
+            DelegationOperation::FinishWithCost {
+                child: child.into(),
+                success,
+                result,
+                cost,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Release a cancelled reservation after verifying that its effects stopped.
+    pub async fn settle_cancelled(
+        &self,
+        root: &str,
+        child: &str,
+        cost: u64,
+    ) -> Result<(), SupervisorError> {
+        let active = self.active.lock().await;
+        if active.contains_key(&(root.into(), child.into())) {
+            return Err(SupervisorError::ReconciliationRequired);
+        }
+        let mut store = self.store.lock().await;
+        let state = store.load(root)?.ok_or(SupervisorError::Unavailable)?;
+        store.apply(
+            root,
+            &format!("supervisor:settle:{child}"),
+            state.sequence,
+            DelegationOperation::SettleCancelled {
+                child: child.into(),
+                cost,
+            },
+        )?;
+        Ok(())
     }
 
     pub async fn cancel(&self, root: &str, child: &str) -> Result<(), SupervisorError> {
@@ -180,6 +248,83 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             ChildOutcome::Completed(serde_json::json!({"child":child.id}))
         }
+    }
+
+    struct UncertainExecutor;
+    #[async_trait]
+    impl ChildRunExecutor for UncertainExecutor {
+        async fn execute(&self, _: DelegatedRun, _: watch::Receiver<bool>) -> ChildOutcome {
+            ChildOutcome::Uncertain
+        }
+    }
+
+    #[tokio::test]
+    async fn uncertain_execution_requires_explicit_reconciliation() {
+        let path = std::env::temp_dir().join(format!(
+            "engine-supervisor-uncertain-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut store = SqliteDelegationStore::open(&path, "scope".into()).unwrap();
+        store
+            .create(
+                "root",
+                BTreeSet::new(),
+                DelegationLimits {
+                    max_children_running: 1,
+                    max_depth: 1,
+                    total_budget: 100,
+                },
+            )
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let supervisor = DelegationSupervisor::new(store.clone(), UncertainExecutor);
+        supervisor
+            .reserve("root", "root", "child", 60, BTreeSet::new())
+            .await
+            .unwrap();
+        assert!(matches!(
+            supervisor.run("root", "child").await,
+            Err(SupervisorError::ReconciliationRequired)
+        ));
+        assert_eq!(
+            store
+                .lock()
+                .await
+                .load("root")
+                .unwrap()
+                .unwrap()
+                .tree
+                .remaining("root")
+                .unwrap(),
+            40
+        );
+        supervisor
+            .reconcile("root", "child", true, serde_json::json!({"ok":true}), 12)
+            .await
+            .unwrap();
+        supervisor
+            .reconcile("root", "child", true, serde_json::json!({"ok":true}), 12)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .lock()
+                .await
+                .load("root")
+                .unwrap()
+                .unwrap()
+                .tree
+                .remaining("root")
+                .unwrap(),
+            88
+        );
+        assert!(
+            supervisor
+                .reconcile("root", "child", false, Value::Null, 12)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
