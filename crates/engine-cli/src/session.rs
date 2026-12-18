@@ -313,8 +313,9 @@ impl Session {
 
     pub(crate) fn record_projection(
         &mut self,
-        projection: &vectora_engine::context_window::ContextProjection,
+        snapshot: &vectora_engine::context_window::ContextSnapshot,
     ) -> Result<(), Box<dyn Error>> {
+        let projection = &snapshot.projection;
         let key = format!(
             "context:{}:{}:{}:{}",
             self.id,
@@ -327,8 +328,8 @@ impl Session {
             aggregate: key.clone(),
             event_id: key.clone(),
             idempotency_key: key,
-            event_type: "context_projection.v1".into(),
-            payload: serde_json::to_value(projection)?,
+            event_type: "context_snapshot.v1".into(),
+            payload: serde_json::to_value(snapshot)?,
             expected_version: 0,
         })?;
         Ok(())
