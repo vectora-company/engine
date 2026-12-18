@@ -32,6 +32,11 @@ Esses contratos têm semânticas e limites diferentes. SQLite é a autoridade lo
 
 ### CLI e bindings
 
+**Bindings Go congelados intencionalmente.** O código existente em
+`bindings/go/` é mantido como referência histórica. O desenvolvimento de novas
+capacidades, paridade e distribuição Go está suspenso até decisão explícita dos
+mantenedores de reabrir esse trabalho. Python e TypeScript/Node seguem ativos.
+
 `engine-cli` oferece configuração de providers, chat com streaming, execução de
 prompts, sessões locais em SQLite e consultas ao Decision Model. O loop usa os
 contratos da Engine e disponibiliza calculadora, leitura opcional do workspace

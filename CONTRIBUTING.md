@@ -49,6 +49,17 @@ Use o comando mais restrito que cubra o diff, e consulte `docs/development.md` e
 
 ## Regras de implementação
 
+### Congelamento dos bindings Go
+
+Os bindings em `bindings/go/` estão congelados por decisão do projeto. Preserve
+o código existente e não amplie APIs, paridade, testes de funcionalidades ou
+distribuição Go durante mudanças no core. Registre eventuais incompatibilidades
+identificadas e consulte os mantenedores antes de retomar o desenvolvimento.
+As regras de atualização dos bindings ativos continuam valendo para Python e
+TypeScript/Node.
+
+### Regras gerais
+
 1. Mantenha a lógica compartilhada no core Rust e atualize cada binding afetado, sem criar divergência de comportamento silenciosa.
 2. Preserve compatibilidade e versionamento dos contratos. Se a alteração for incompatível, explique migração e impacto aos consumidores.
 3. Cubra casos de sucesso, erros, limites e falhas relevantes. Inclua cancelamento, retry, concorrência, restart e recuperação quando fizerem parte do contrato.
