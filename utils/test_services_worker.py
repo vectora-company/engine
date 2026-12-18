@@ -23,7 +23,12 @@ def seed_account(directory: Path) -> tuple[str, str, str, str]:
     password = secrets.token_urlsafe(32)
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100_000)
-    password_hash = "pbkdf2$100000$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(digest).decode()
+    password_hash = (
+        "pbkdf2$100000$"
+        + base64.b64encode(salt).decode()
+        + "$"
+        + base64.b64encode(digest).decode()
+    )
     for path in (directory / "v3/d1").glob("*/*.sqlite"):
         connection = sqlite3.connect(path)
         try:

@@ -190,7 +190,7 @@ impl McpRegistry {
 /// A host explicitly starts a registered connection and supplies any credential.
 pub enum RegisteredTransport {
     Http(crate::mcp::HttpTransport),
-    Stdio(crate::mcp::StdioTransport),
+    Stdio(Box<crate::mcp::StdioTransport>),
 }
 
 impl McpRegistration {
@@ -273,7 +273,7 @@ impl McpRegistration {
                     return Err(ServicesError::Invalid);
                 }
                 crate::mcp::StdioTransport::spawn(program, args)
-                    .map(RegisteredTransport::Stdio)
+                    .map(|transport| RegisteredTransport::Stdio(Box::new(transport)))
                     .map_err(|_| ServicesError::Transport)
             }
             McpConnection::Stdio { .. } => Err(ServicesError::Forbidden),
