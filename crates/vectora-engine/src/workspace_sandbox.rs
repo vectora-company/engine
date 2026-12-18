@@ -233,6 +233,7 @@ mod tests {
         assert!(matches!(result, Err(SandboxError::Denied)));
     }
     #[tokio::test]
+    #[ignore = "requires Linux bubblewrap, prlimit and user namespaces"]
     async fn runs_on_private_snapshot() {
         let root = std::env::temp_dir().join(format!("engine-sandbox-test-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
@@ -255,6 +256,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires Linux bubblewrap, prlimit and user namespaces"]
     async fn sandbox_enforces_timeout_and_output_limits() {
         let root =
             std::env::temp_dir().join(format!("engine-sandbox-limits-{}", std::process::id()));
