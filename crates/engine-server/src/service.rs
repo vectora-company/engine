@@ -799,6 +799,7 @@ fn build_router_inner(
         )
         .route("/v1/runs", post(create_run))
         .route("/v1/runs/{run_id}", get(get_run))
+        .route("/v1/runs/{run_id}/transcript", get(get_run_transcript))
         .route("/v1/runs/{run_id}/events", get(run_events))
         .route(
             "/v1/runs/{run_id}/tool-results/{tool_call_id}",
@@ -1161,6 +1162,7 @@ fn openapi_document() -> Value {
         "/health/ready":{"get":{"security":[],"responses":{"204":{"description":"Dependências locais prontas"},"503":{"description":"Store local indisponível"}}}},
         "/openapi.json":{"get":{"security":[],"responses":{"200":{"description":"Contrato OpenAPI da API v1","content":{"application/json":{"schema":{"type":"object"}}}}}}},
         "/v1/runs":{"post":{"parameters":[{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateRunRequest"}}}},"responses":{"202":{"description":"Run admitida","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunAccepted"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Chave idempotente conflitante"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Request inválido"}}}},
+        "/v1/runs/{run_id}/transcript":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Transcrição persistida da run","content":{"application/json":{"schema":{"type":"object","properties":{"messages":{"type":"array","items":{"type":"object"}}}}}}},"401":{"description":"Token ausente ou inválido"},"404":{"description":"Run não encontrada"}}}},
         "/v1/runs/{run_id}":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Snapshot de lifecycle","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunSnapshot"}}}},"401":{"description":"Token ausente ou inválido"},"404":{"description":"Run não encontrada"}}}},
         "/v1/runs/{run_id}/events":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"Last-Event-ID","in":"header","schema":{"type":"string"}}],"responses":{"200":{"description":"Eventos ordenados em SSE"},"409":{"description":"Cursor inválido ou gap"}}}},
         "/v1/runs/{run_id}/tool-results/{tool_call_id}":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}},{"name":"tool_call_id","in":"path","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ToolResultRequest"}}}},"responses":{"202":{"description":"Resultado persistido","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Resultado incompatível"},"413":{"description":"Corpo excede o limite configurado"},"422":{"description":"Resultado inválido"}}}},
@@ -2267,25 +2269,42 @@ async fn get_run(
     }))
 }
 
+async fn get_run_transcript(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let run = state
+        .runs
+        .lock()
+        .await
+        .load_latest(&run_id)
+        .map_err(map_run_error)?
+        .ok_or_else(ApiError::not_found)?;
+    let metadata = load_run_request_value(&state, &run.lifecycle.identity).await?;
+    Ok(Json(json!({"messages":metadata["transcript"]["messages"]})))
+}
+
 async fn load_run_request_value(
     state: &AppState,
     identity: &RunIdentity,
 ) -> Result<Value, ApiError> {
-    let events = state
-        .database
-        .lock()
-        .await
-        .read(
-            &state.scope,
-            &format!("server_run:{}", identity.run_id),
-            0,
-            RUN_METADATA_PAGE_SIZE,
-        )
-        .map_err(|_| ApiError::unavailable())?;
-    events
-        .last()
-        .map(|event| event.payload.clone())
-        .ok_or_else(ApiError::not_found)
+    let aggregate = format!("server_run:{}", identity.run_id);
+    let mut cursor = 0;
+    let mut latest = None;
+    let database = state.database.lock().await;
+    loop {
+        let events = database
+            .read(&state.scope, &aggregate, cursor, RUN_METADATA_PAGE_SIZE)
+            .map_err(|_| ApiError::unavailable())?;
+        if events.is_empty() {
+            break;
+        }
+        for event in events {
+            cursor = event.sequence;
+            latest = Some(event.payload);
+        }
+    }
+    latest.ok_or_else(ApiError::not_found)
 }
 
 async fn load_run_request(
