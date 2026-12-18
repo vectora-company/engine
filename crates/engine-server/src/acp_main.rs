@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{Mutex, mpsc, oneshot},
 };
 use vectora_engine::acp;
@@ -52,6 +52,7 @@ impl Bridge {
             .http
             .post(format!("{}{path}", self.base))
             .bearer_auth(&self.token)
+            .timeout(std::time::Duration::from_secs(30))
             .json(&body);
         if let Some(key) = key {
             req = req.header("Idempotency-Key", key);
@@ -62,6 +63,7 @@ impl Bridge {
         self.http
             .post(format!("{}{path}", self.base))
             .bearer_auth(&self.token)
+            .timeout(std::time::Duration::from_secs(30))
             .json(&body)
             .send()
             .await
@@ -72,24 +74,6 @@ impl Bridge {
             .await
             .ok()
     }
-    async fn append_messages(
-        &self,
-        session: &str,
-        version: u64,
-        key: &str,
-        run: &str,
-        messages: Vec<Value>,
-    ) -> Option<u64> {
-        self.post_record(
-            &format!("/v1/sessions/{session}/entries"),
-            json!({
-                "expected_version":version, "idempotency_key":key,
-                "entry":{"type":"messages","run_id":run,"messages":messages}
-            }),
-        )
-        .await?["sequence"]
-            .as_u64()
-    }
     async fn prompt(self: Arc<Self>, rpc_id: Value, p: acp::AcpPrompt, ready: oneshot::Sender<()>) {
         let text = match p.text() {
             Ok(t) => t,
@@ -99,9 +83,7 @@ impl Bridge {
             }
         };
         let run = self.id();
-        let key = self.id();
-        let mut body = self.template.clone();
-        {
+        let (version, mut messages) = {
             let mut sessions = self.sessions.lock().await;
             let Some(session) = sessions.get_mut(&p.session_id) else {
                 drop(sessions);
@@ -115,57 +97,58 @@ impl Bridge {
             }
             session.active = Some(run.clone());
             session.cancelled = false;
-            let mut messages = session.messages.clone();
-            messages.push(json!({"role":"user","content":text}));
-            body["identity"]["run_id"] = json!(run);
-            body["identity"]["turn_id"] = json!(key);
-            body["identity"]["idempotency_key"] = json!(key);
-            body["identity"]["thread_id"] = json!(p.session_id);
-            body["request"]["messages"] = json!(messages);
-        }
+            (session.version, session.messages.clone())
+        };
         let _ = ready.send(());
+        let message = json!({"role":"user","content":text});
+        let started = self
+            .post_record(
+                &format!("/v1/sessions/{}/entries", p.session_id),
+                json!({"expected_version":version,"idempotency_key":format!("{run}:start"),
+                "entry":{"type":"turn_started","run_id":run,"message":message}}),
+            )
+            .await;
+        let Some(sequence) = started.as_ref().and_then(|v| v["sequence"].as_u64()) else {
+            // The append may have succeeded. Reload the durable session before retrying.
+            self.sessions.lock().await.remove(&p.session_id);
+            self.error(rpc_id, -32000).await;
+            return;
+        };
+        messages.push(message);
+        if let Some(session) = self.sessions.lock().await.get_mut(&p.session_id) {
+            session.version = sequence;
+            session.messages = messages.clone();
+        }
+        if !self.admit(&p.session_id, &run, &messages).await {
+            // Keep the durable turn claim. session/load retries admission with
+            // the same identity and input after an uncertain response.
+            self.sessions.lock().await.remove(&p.session_id);
+            self.error(rpc_id, -32000).await;
+            return;
+        }
+        self.follow(Some(rpc_id), p.session_id, run).await;
+    }
+
+    async fn admit(&self, session: &str, run: &str, messages: &[Value]) -> bool {
+        let mut body = self.template.clone();
+        body["identity"]["run_id"] = json!(run);
+        body["identity"]["turn_id"] = json!(run);
+        body["identity"]["idempotency_key"] = json!(run);
+        body["identity"]["thread_id"] = json!(session);
+        body["request"]["messages"] = json!(messages);
+        self.post("/v1/runs", body, Some(run)).await
+    }
+
+    async fn follow(&self, rpc_id: Option<Value>, session_id: String, run: String) {
         let mut answer = String::new();
         let mut reason = None;
-        if self.post("/v1/runs", body, Some(&key)).await {
-            // Only commit the prompt after the server accepts the run.
-            let version = self
-                .sessions
-                .lock()
-                .await
-                .get(&p.session_id)
-                .map(|s| s.version);
-            let message = json!({"role":"user","content":text});
-            let persisted = match version {
-                Some(version) => {
-                    self.append_messages(
-                        &p.session_id,
-                        version,
-                        &format!("{run}:user"),
-                        &run,
-                        vec![message.clone()],
-                    )
-                    .await
-                }
-                None => None,
-            };
-            let Some(version) = persisted else {
-                self.post(&format!("/v1/runs/{run}/cancel"), json!({}), None)
-                    .await;
-                if let Some(s) = self.sessions.lock().await.get_mut(&p.session_id) {
-                    s.active = None;
-                }
-                self.error(rpc_id, -32000).await;
-                return;
-            };
-            if let Some(session) = self.sessions.lock().await.get_mut(&p.session_id) {
-                session.version = version;
-                session.messages.push(message);
-            }
+        let mut terminal = false;
+        {
             let cancelled = self
                 .sessions
                 .lock()
                 .await
-                .get(&p.session_id)
+                .get(&session_id)
                 .is_some_and(|s| s.cancelled);
             if cancelled {
                 self.post(&format!("/v1/runs/{run}/cancel"), json!({}), None)
@@ -183,16 +166,26 @@ impl Bridge {
                 if let Some((id, _)) = &cursor {
                     request = request.header("Last-Event-ID", id);
                 }
-                let response = match request.send().await {
-                    Ok(response) if response.status().is_success() => response,
-                    Ok(response) if response.status().is_client_error() => break,
-                    _ => continue,
-                };
+                let response =
+                    match tokio::time::timeout(std::time::Duration::from_secs(30), request.send())
+                        .await
+                    {
+                        Ok(Ok(response)) if response.status().is_success() => response,
+                        Ok(Ok(response)) if response.status().is_client_error() => break,
+                        _ => continue,
+                    };
                 let mut stream = response.bytes_stream();
                 let mut decoder = acp_stream::Decoder::default();
-                while let Some(chunk) = stream.next().await {
-                    let Ok(chunk) = chunk else {
-                        continue 'connections;
+                loop {
+                    let chunk = match tokio::time::timeout(
+                        std::time::Duration::from_secs(120),
+                        stream.next(),
+                    )
+                    .await
+                    {
+                        Ok(Some(Ok(chunk))) => chunk,
+                        Ok(None) => break,
+                        _ => continue 'connections,
                     };
                     let Ok(events) = decoder.push(&chunk) else {
                         break 'connections;
@@ -201,19 +194,24 @@ impl Bridge {
                         if !acp_stream::correlated(
                             &event,
                             &run,
-                            &p.session_id,
+                            &session_id,
                             cursor.as_ref().map(|(_, seq)| *seq),
                         ) {
                             break 'connections;
                         }
                         let next_cursor = (event.event_id.clone(), event.sequence);
-                        if let Some(update) = acp::session_update(&p.session_id, &event) {
+                        if let Some(update) = acp::session_update(&session_id, &event) {
                             self.send(update).await;
                         }
                         match &event.kind {
                             vectora_engine::harness::ConversationEventKind::MessageDelta {
                                 text,
                             } => answer.push_str(text),
+                            vectora_engine::harness::ConversationEventKind::ToolCallRequested {
+                                ..
+                            } => {
+                                answer.clear();
+                            }
                             vectora_engine::harness::ConversationEventKind::ApprovalRequested {
                                 approval_id,
                             } => {
@@ -222,9 +220,9 @@ impl Bridge {
                                 self.permissions
                                     .lock()
                                     .await
-                                    .insert(permission_id.clone(), (p.session_id.clone(), tx));
+                                    .insert(permission_id.clone(), (session_id.clone(), tx));
                                 self.send(json!({"jsonrpc":"2.0","id":permission_id,"method":"session/request_permission",
-                                        "params":acp::permission_request(&p.session_id, approval_id, "Tool execution")})).await;
+                                        "params":acp::permission_request(&session_id, approval_id, "Tool execution")})).await;
                                 let approved =
                                     tokio::time::timeout(std::time::Duration::from_secs(120), rx)
                                         .await
@@ -244,6 +242,7 @@ impl Bridge {
                             }
                             vectora_engine::harness::ConversationEventKind::Terminal { status } => {
                                 reason = acp::stop_reason(status);
+                                terminal = !matches!(status, vectora_engine::harness::ConversationTerminalStatus::RecoveryRequired);
                                 break 'connections;
                             }
                             _ => {}
@@ -252,52 +251,82 @@ impl Bridge {
                     }
                 }
             }
-            if reason.is_none() {
-                self.post(&format!("/v1/runs/{run}/cancel"), json!({}), None)
-                    .await;
-            }
         }
-        if reason.is_some() && !answer.is_empty() {
-            let version = self
-                .sessions
-                .lock()
-                .await
-                .get(&p.session_id)
-                .map(|s| s.version);
-            let message = json!({"role":"assistant","content":answer});
-            let persisted = match version {
-                Some(version) => {
-                    self.append_messages(
-                        &p.session_id,
-                        version,
-                        &format!("{run}:assistant"),
-                        &run,
-                        vec![message.clone()],
-                    )
+        let session = self
+            .sessions
+            .lock()
+            .await
+            .get(&session_id)
+            .map(|s| (s.version, s.messages.len()));
+        // The durable run transcript includes complete tool rounds. Store only
+        // the suffix after the admitted session input.
+        let transcript: Option<Value> = if terminal {
+            async {
+                self.http
+                    .get(format!("{}/v1/runs/{run}/transcript", self.base))
+                    .bearer_auth(&self.token)
+                    .timeout(std::time::Duration::from_secs(30))
+                    .send()
                     .await
-                }
-                None => None,
-            };
-            if let Some(version) = persisted {
-                if let Some(s) = self.sessions.lock().await.get_mut(&p.session_id) {
-                    s.version = version;
-                    s.messages.push(message);
-                }
-            } else {
-                reason = None;
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()
             }
-        }
-        {
-            let mut sessions = self.sessions.lock().await;
-            if let Some(s) = sessions.get_mut(&p.session_id) {
-                s.active = None;
-            }
-        }
-        if let Some(reason) = reason {
-            self.send(json!({"jsonrpc":"2.0","id":rpc_id,"result":{"stopReason":reason}}))
-                .await;
+            .await
         } else {
-            self.error(rpc_id, -32000).await;
+            None
+        };
+        let output = match (&transcript, session) {
+            (Some(t), Some((_, prefix))) => t["messages"]
+                .as_array()
+                .filter(|m| m.len() >= prefix)
+                .map(|m| m[prefix..].to_vec()),
+            _ => None,
+        };
+        let output = output.map(|mut messages| {
+            if !answer.is_empty() {
+                messages.push(json!({"role":"assistant","content":answer}));
+            }
+            messages
+        });
+        let version = session.map(|s| s.0);
+        let persisted = match version {
+            Some(version) if terminal && output.is_some() => {
+                self.post_record(
+                    &format!("/v1/sessions/{session_id}/entries"),
+                    json!({"expected_version":version,"idempotency_key":format!("{run}:finish"),
+                    "entry":{"type":"turn_finished","run_id":run,"messages":output,
+                        "outcome":reason.unwrap_or("failed")}}),
+                )
+                .await
+            }
+            _ => None,
+        };
+        // A broken stream leaves the turn claimed for explicit recovery.
+        let finished = terminal
+            && persisted
+                .as_ref()
+                .and_then(|v| v["sequence"].as_u64())
+                .is_some();
+        if finished {
+            if let Some(session) = self.sessions.lock().await.get_mut(&session_id) {
+                session.version = persisted.unwrap()["sequence"].as_u64().unwrap();
+                session.messages.extend(output.unwrap_or_default());
+                session.active = None;
+            }
+        } else {
+            self.sessions.lock().await.remove(&session_id);
+        }
+        if let Some(rpc_id) = rpc_id {
+            if finished && reason.is_some() {
+                self.send(json!({"jsonrpc":"2.0","id":rpc_id,"result":{"stopReason":reason}}))
+                    .await;
+            } else {
+                self.error(rpc_id, -32000).await;
+            }
         }
     }
     async fn error(&self, id: Value, code: i32) {
@@ -306,6 +335,40 @@ impl Bridge {
         )
         .await;
     }
+}
+
+fn history_updates(message: &Value) -> Vec<Value> {
+    let mut updates = Vec::new();
+    let role = message["role"].as_str().unwrap_or_default();
+    if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
+        let kind = match role {
+            "user" => Some("user_message_chunk"),
+            "assistant" => Some("agent_message_chunk"),
+            "tool" => {
+                if let Some(id) = message["tool_call_id"].as_str() {
+                    updates.push(json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+                        "status":if message["is_error"] == true {"failed"} else {"completed"},
+                        "rawOutput":text}));
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            updates.push(json!({"sessionUpdate":kind,"content":{"type":"text","text":text}}));
+        }
+    }
+    if let Some(calls) = message["tool_calls"].as_array() {
+        for call in calls {
+            if let (Some(id), Some(name)) = (call["id"].as_str(), call["name"].as_str()) {
+                updates.push(
+                    json!({"sessionUpdate":"tool_call","toolCallId":id,"title":name,
+                    "status":"pending","rawInput":call["arguments"]["value"]}),
+                );
+            }
+        }
+    }
+    updates
 }
 
 #[tokio::main]
@@ -340,14 +403,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         output,
         serial: AtomicU64::new(0),
     });
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Some(line) = lines.next_line().await? {
-        if line.len() > 2 * 1024 * 1024 {
-            continue;
+    let mut input = BufReader::new(tokio::io::stdin());
+    loop {
+        let mut line = Vec::new();
+        let count = (&mut input)
+            .take(2 * 1024 * 1024 + 1)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if count == 0 || count > 2 * 1024 * 1024 {
+            break;
         }
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        if msg["jsonrpc"] != "2.0" {
+            continue;
+        }
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let params = &msg["params"];
         match msg["method"].as_str() {
@@ -360,6 +431,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(_) => bridge.error(id, -32602).await,
             },
             Some("session/new") => {
+                if params["mcpServers"]
+                    .as_array()
+                    .is_some_and(|servers| !servers.is_empty())
+                {
+                    bridge.error(id, -32602).await;
+                    continue;
+                }
                 let session = bridge.id();
                 if bridge
                     .post_record(
@@ -386,6 +464,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .await;
             }
             Some("session/load") => {
+                if params["mcpServers"]
+                    .as_array()
+                    .is_some_and(|servers| !servers.is_empty())
+                {
+                    bridge.error(id, -32602).await;
+                    continue;
+                }
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 if session.is_empty()
                     || session.len() > 128
@@ -398,6 +483,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let mut cursor = 0u64;
                 let mut messages = Vec::new();
+                let mut active: Option<String> = None;
                 let mut valid = true;
                 loop {
                     let response = bridge
@@ -441,12 +527,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             break;
                         }
                         cursor = sequence;
-                        if row["entry"]["type"] == "messages" {
-                            let Some(batch) = row["entry"]["messages"].as_array() else {
-                                valid = false;
-                                break;
-                            };
-                            messages.extend(batch.iter().cloned());
+                        let entry = &row["entry"];
+                        match entry["type"].as_str() {
+                            Some("messages") | Some("turn_finished") => {
+                                let Some(batch) = entry["messages"].as_array() else {
+                                    valid = false;
+                                    break;
+                                };
+                                messages.extend(batch.iter().cloned());
+                                if entry["type"] == "turn_finished" {
+                                    active = None;
+                                }
+                            }
+                            Some("turn_started") => {
+                                let Some(run) = entry["run_id"].as_str() else {
+                                    valid = false;
+                                    break;
+                                };
+                                active = Some(run.into());
+                                messages.push(entry["message"].clone());
+                            }
+                            Some("run_started") => {
+                                active = entry["run_id"].as_str().map(str::to_owned)
+                            }
+                            Some("run_finished") => active = None,
+                            _ => {}
                         }
                     }
                     if !valid {
@@ -469,26 +574,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Session {
                             messages: messages.clone(),
                             version: cursor,
-                            active: None,
+                            active: active.clone(),
                             cancelled: false,
                         },
                     );
                 }
-                for message in messages {
-                    let update = match message["role"].as_str() {
-                        Some("user") => "user_message_chunk",
-                        Some("assistant") => "agent_message_chunk",
-                        _ => continue,
-                    };
-                    if let Some(text) = message["content"].as_str() {
-                        bridge.send(json!({"jsonrpc":"2.0","method":"session/update","params":{
-                            "sessionId":session,"update":{"sessionUpdate":update,"content":{"type":"text","text":text}}
-                        }})).await;
+                for message in messages.clone() {
+                    for update in history_updates(&message) {
+                        bridge
+                            .send(json!({"jsonrpc":"2.0","method":"session/update",
+                            "params":{"sessionId":session,"update":update}}))
+                            .await;
                     }
                 }
                 bridge
                     .send(json!({"jsonrpc":"2.0","id":id,"result":{}}))
                     .await;
+                if let Some(run) = active {
+                    let bridge = bridge.clone();
+                    let session = session.to_owned();
+                    tokio::spawn(async move {
+                        if bridge.admit(&session, &run, &messages).await {
+                            bridge.follow(None, session, run).await;
+                        } else {
+                            bridge.sessions.lock().await.remove(&session);
+                        }
+                    });
+                }
             }
             Some("session/prompt") => {
                 match serde_json::from_value::<acp::AcpPrompt>(params.clone()) {
@@ -554,4 +666,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(bridge);
     let _ = writer.await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replays_tool_rounds_and_messages_without_losing_correlation() {
+        let call = json!({"role":"assistant","content":"","tool_calls":[
+            {"id":"c1","name":"lookup","arguments":{"state":"object","value":{"q":"x"}}}]});
+        let updates = history_updates(&call);
+        assert_eq!(updates[0]["toolCallId"], "c1");
+        assert_eq!(updates[0]["rawInput"]["q"], "x");
+        let result = history_updates(&json!({"role":"tool","content":"found","tool_call_id":"c1"}));
+        assert_eq!(result[0]["toolCallId"], "c1");
+        assert_eq!(result[0]["status"], "completed");
+        assert_eq!(
+            history_updates(&json!({"role":"user","content":"hello"}))[0]["sessionUpdate"],
+            "user_message_chunk"
+        );
+    }
 }
