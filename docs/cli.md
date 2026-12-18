@@ -67,3 +67,21 @@ engine-cli candle local-model modelo.gguf tokenizer.json "Olá"
 
 Esse comando executa um prompt por vez na CPU. O adapter Candle atual aceita
 uma mensagem de usuário e não oferece tool calls ou histórico conversacional.
+
+## Workspace e testes
+
+Configure `workspace` com a raiz do projeto. Por padrão, as ferramentas do
+modelo têm acesso de leitura. `workspace_writes: true` habilita prévia e edição
+com confirmação interativa. A edição exige o SHA-256 atual ou `null` para criar
+um arquivo. O modelo recebe o diff e o digest pela prévia.
+
+`workspace_executables` habilita testes com uma lista de caminhos absolutos
+em `/usr/bin`. O comando roda em uma cópia dos arquivos selecionados, com
+bubblewrap, rede isolada e limites de tempo, memória e saída. Alterações no
+sandbox são descartadas. Sem as dependências Linux necessárias, a execução
+falha fechada.
+
+O acesso a arquivos usa resolução Linux por descritores, sem seguir links.
+As edições são atômicas e serializadas entre escritores que usam a Engine.
+Escritores externos que ignoram o bloqueio não participam da comparação por
+digest e podem substituir arquivos durante a edição.

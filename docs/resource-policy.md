@@ -21,3 +21,8 @@ A CLI exige aprovação interativa para MCP. O executor continua responsável po
 aplicar limites reais de arquivos, rede e tempo. Regras de origem verificam
 URLs e portas, mas o executor deve controlar DNS e redirecionamentos. Uma
 declaração de leitura de um servidor MCP não garante ausência de efeitos.
+
+O servidor oferece `/v1/workspace/read`, `/list`, `/preview`, `/replace`
+e `/test` sob o prefixo `/v1/workspace`. A raiz é configurada pelo operador.
+Escritas exigem `workspace_writes` e confirmação. Testes exigem confirmação
+e um executável presente em `workspace_executables`.

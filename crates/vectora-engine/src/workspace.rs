@@ -22,6 +22,15 @@ pub struct Workspace {
     root: rustix::fd::OwnedFd,
 }
 
+/// A complete replacement guarded by the digest of the version reviewed.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceEdit {
+    pub path: std::path::PathBuf,
+    pub expected_sha256: Option<String>,
+    pub content: String,
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn permitted(path: &Path) -> bool {
     path.components().all(|component| match component {
@@ -39,6 +48,22 @@ fn permitted(path: &Path) -> bool {
 }
 
 impl Workspace {
+    /// The host must confirm this exact edit before calling.
+    pub fn apply_edit(
+        &self,
+        edit: &WorkspaceEdit,
+        confirmed: bool,
+    ) -> Result<String, &'static str> {
+        if !confirmed {
+            return Err("edit requires confirmation");
+        }
+        if edit.expected_sha256.as_deref().is_some_and(|digest| {
+            digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err("invalid file digest");
+        }
+        self.replace(&edit.path, edit.expected_sha256.as_deref(), &edit.content)
+    }
     /// Produce a unified diff and the digest required for a subsequent edit.
     pub fn preview(
         &self,
@@ -285,7 +310,47 @@ impl Workspace {
 }
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, "workspace_read" | "workspace_list")
+    matches!(
+        name,
+        "workspace_read"
+            | "workspace_list"
+            | "workspace_preview"
+            | "workspace_edit"
+            | "workspace_test"
+    )
+}
+
+/// Additional contracts are exposed only when the host enables them.
+pub fn editing_contracts() -> Vec<ToolContract> {
+    [
+        ("workspace_preview", "Preview a replacement and its current digest.", ToolEffect::ReadOnly,
+            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false})),
+        ("workspace_edit", "Replace a file after confirmation and digest verification.", ToolEffect::ExternalEffect,
+            json!({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"expected_sha256":{"type":["string","null"]}},"required":["path","content","expected_sha256"],"additionalProperties":false})),
+    ].into_iter().map(|(name, description, effect, input_schema)| ToolContract {
+        contract_version: TOOL_CONTRACT_VERSION, schema_version: "1".into(),
+        name: name.into(), description: Some(description.into()), input_schema,
+        output_schema: None, required_capability: "workspace.edit".into(), timeout_ms: 5_000,
+        effect, idempotency: ToolIdempotency::NotGuaranteed,
+    }).collect()
+}
+
+pub fn test_contract() -> ToolContract {
+    ToolContract {
+        contract_version: TOOL_CONTRACT_VERSION,
+        schema_version: "1".into(),
+        name: "workspace_test".into(),
+        description: Some("Run an allowlisted command on an isolated snapshot.".into()),
+        input_schema: json!({"type":"object","properties":{
+            "executable":{"type":"string"},"arguments":{"type":"array","items":{"type":"string"}},
+            "files":{"type":"array","items":{"type":"string"}}},
+            "required":["executable","arguments","files"],"additionalProperties":false}),
+        output_schema: None,
+        required_capability: "workspace.test".into(),
+        timeout_ms: 60_000,
+        effect: ToolEffect::ExternalEffect,
+        idempotency: ToolIdempotency::NotGuaranteed,
+    }
 }
 
 pub fn contracts() -> Vec<ToolContract> {
@@ -350,6 +415,93 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read_to_string(root.join("file.txt")).unwrap(), "second");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn competing_edits_serialize_and_reject_stale_digests() {
+        let root = std::env::temp_dir().join(format!(
+            "engine-workspace-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        let digest = workspace
+            .replace(Path::new("file"), None, "initial")
+            .unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let tasks: Vec<_> = ["one", "two"]
+                .into_iter()
+                .map(|content| {
+                    let workspace = &workspace;
+                    let digest = &digest;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        workspace
+                            .replace(Path::new("file"), Some(digest), content)
+                            .is_ok()
+                    })
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .filter(|success| *success)
+                .count()
+        });
+        assert_eq!(results, 1);
+        let edit = WorkspaceEdit {
+            path: "file".into(),
+            expected_sha256: None,
+            content: "denied".into(),
+        };
+        assert!(workspace.apply_edit(&edit, false).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symlink_swaps_never_read_outside_the_root() {
+        let root = std::env::temp_dir().join(format!(
+            "engine-workspace-links-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let inside = root.join("inside");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(root.join("secret"), "outside").unwrap();
+        fs::write(inside.join("file"), "inside").unwrap();
+        let workspace = Workspace::open(&inside).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..500 {
+                    std::os::unix::fs::symlink(root.join("secret"), inside.join("swap")).unwrap();
+                    fs::rename(inside.join("swap"), inside.join("file")).unwrap();
+                    fs::write(inside.join("swap"), "inside").unwrap();
+                    fs::rename(inside.join("swap"), inside.join("file")).unwrap();
+                }
+            });
+            for _ in 0..1000 {
+                let call = ToolCall {
+                    id: "read".into(),
+                    name: "workspace_read".into(),
+                    arguments: ToolArguments::from_json(r#"{"path":"file"}"#),
+                };
+                if let Ok(content) = workspace.execute(&call) {
+                    assert_eq!(content, "inside");
+                }
+            }
+        });
         fs::remove_dir_all(root).unwrap();
     }
 

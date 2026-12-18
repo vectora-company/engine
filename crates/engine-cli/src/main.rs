@@ -101,6 +101,10 @@ struct Config {
     mcp: Vec<McpServerConfig>,
     #[serde(default)]
     workspace: Option<PathBuf>,
+    #[serde(default)]
+    workspace_writes: bool,
+    #[serde(default)]
+    workspace_executables: std::collections::BTreeSet<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decision: Option<DecisionConfig>,
     #[serde(default = "default_tool_turns")]
@@ -116,6 +120,8 @@ impl Default for Config {
         Self {
             mcp: Vec::new(),
             workspace: None,
+            workspace_writes: false,
+            workspace_executables: Default::default(),
             chat: ChatConfig {
                 backend: ChatBackend::LlamaServer,
                 profile: None,
@@ -668,6 +674,8 @@ fn setup_wizard(path: &Path) -> Result<Config, Box<dyn Error>> {
     let config = Config {
         mcp: Vec::new(),
         workspace: None,
+        workspace_writes: false,
+        workspace_executables: Default::default(),
         chat: ChatConfig {
             backend,
             profile,
@@ -878,8 +886,7 @@ async fn run_chat(
     resume: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     let client = make_chat_client(&config.chat, config_path)?;
-    let mut registry =
-        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+    let mut registry = runtime::ToolRegistry::for_config(config).await?;
     let mut editor = DefaultEditor::new()?;
     let mut session = session::Session::open(config_path, resume)?;
     println!("Sessão {}. Use /help para comandos.", session.id());
@@ -922,9 +929,7 @@ async fn run_chat(
                     eprintln!("engine-cli: {error}");
                     // A cancelled MCP exchange may leave unread protocol frames.
                     registry.close().await;
-                    registry =
-                        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref())
-                            .await?;
+                    registry = runtime::ToolRegistry::for_config(config).await?;
                 }
             }
             Err(ReadlineError::Interrupted | ReadlineError::Eof) => break,
@@ -1053,8 +1058,7 @@ async fn main() {
                     .filter(|s| !s.trim().is_empty())
                     .ok_or("run requires a prompt")?;
                 let client = make_chat_client(&config.chat, &path)?;
-                let registry =
-                    runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+                let registry = runtime::ToolRegistry::for_config(&config).await?;
                 let mut session = session::Session::open(&path, None)?;
                 let result = execute_turn(&client, &config, &registry, &mut session, prompt).await;
                 registry.close().await;
@@ -1102,9 +1106,7 @@ async fn main() {
                         .ok_or("session continue requires a session id")?;
                     let mut session = session::Session::open(&path, Some(id))?;
                     let client = make_chat_client(&config.chat, &path)?;
-                    let registry =
-                        runtime::ToolRegistry::open(&config.mcp, config.workspace.as_deref())
-                            .await?;
+                    let registry = runtime::ToolRegistry::for_config(&config).await?;
                     let result =
                         drive_session_turn(&client, &config, &registry, &mut session, true).await;
                     registry.close().await;
