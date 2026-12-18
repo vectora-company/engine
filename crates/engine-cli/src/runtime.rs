@@ -118,7 +118,8 @@ impl ToolRegistry {
                 let program = config.program.clone();
                 let args = config.args.clone();
                 Box::new(move || {
-                    StdioTransport::spawn(&program, &args).map(RegisteredTransport::Stdio)
+                    StdioTransport::spawn(&program, &args)
+                        .map(|transport| RegisteredTransport::Stdio(Box::new(transport)))
                 })
             };
             let client = ReconnectingMcpClient::open(connect, Duration::from_secs(30)).await?;
