@@ -100,6 +100,9 @@ pub struct ServerConfig {
     /// Sources authenticated by the host and permitted to install skills.
     #[serde(default)]
     pub trusted_skill_sources: BTreeSet<String>,
+    /// Optional Ed25519 publisher keys, encoded as base64url without padding.
+    #[serde(default)]
+    pub trusted_skill_signers: BTreeMap<String, String>,
     /// Explicit opt-in for models using byte-based token bounds.
     #[serde(default)]
     pub context_budgets: BTreeMap<String, vectora_engine::context_window::ContextBudget>,
@@ -269,6 +272,15 @@ impl ServerConfig {
     }
 
     pub fn validate(&self) -> Result<(), ServerError> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        if self.trusted_skill_signers.iter().any(|(source, key)| {
+            !self.trusted_skill_sources.contains(source)
+                || URL_SAFE_NO_PAD
+                    .decode(key)
+                    .map_or(true, |bytes| bytes.len() != 32)
+        }) {
+            return Err(ServerError::InvalidConfiguration);
+        }
         let registry = vectora_engine::harness::ToolRegistry::new(self.trusted_tools.clone())
             .map_err(|_| ServerError::InvalidConfiguration)?;
         if !self.tool_owners.is_empty() && self.tool_owners != registry.owners() {
@@ -452,7 +464,8 @@ where
         let mut store = SqliteSkillStore::open(
             &state.config.sqlite_path,
             state.config.trusted_skill_sources.clone(),
-        )?;
+        )?
+        .with_trusted_signers(state.config.trusted_skill_signers.clone());
         operation(&mut store, &state.scope)
     })
     .await
@@ -1196,10 +1209,12 @@ async fn create_run(
     let _create_guard = create_lock.lock().await;
     let path = state.config.sqlite_path.clone();
     let sources = state.config.trusted_skill_sources.clone();
+    let signers = state.config.trusted_skill_signers.clone();
     let scope = state.scope.clone();
     let run_id = input.identity.run_id.clone();
     let skill_snapshot = tokio::task::spawn_blocking(move || {
         vectora_engine::skill_store::SqliteSkillStore::open(&path, sources)?
+            .with_trusted_signers(signers)
             .find_snapshot(&scope, &run_id)
     })
     .await
@@ -3429,6 +3444,7 @@ mod tests {
             workspace_executables: BTreeSet::new(),
             service_token_file: None,
             trusted_skill_sources: BTreeSet::new(),
+            trusted_skill_signers: BTreeMap::new(),
             context_budgets: BTreeMap::new(),
             resource_policy: None,
             tool_owners: BTreeMap::new(),
@@ -3553,6 +3569,7 @@ mod tests {
             origin: SkillOrigin {
                 source: "unknown".into(),
                 revision: "r1".into(),
+                signature: None,
             },
         };
         let response = app
