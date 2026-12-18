@@ -1573,11 +1573,12 @@ async fn drive_model(
 ) -> Result<(), ApiError> {
     request.tools = tool_chat_definitions(&tools).map_err(|_| ApiError::bad_request())?;
     if let Some(budget) = state.config.context_budgets.get(&request.model).copied() {
+        let source = request.messages.clone();
         let projection =
             vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)
                 .map_err(|_| ApiError::bad_request())?;
         let aggregate = format!(
-            "context_projection:{}:{}:{}:{}",
+            "context_snapshot:{}:{}:{}:{}",
             identity.run_id,
             projection.source_digest,
             budget.window_tokens,
@@ -1592,8 +1593,12 @@ async fn drive_model(
                 aggregate: aggregate.clone(),
                 event_id: aggregate.clone(),
                 idempotency_key: aggregate,
-                event_type: "context_projection.v1".into(),
-                payload: serde_json::to_value(projection).map_err(|_| ApiError::unavailable())?,
+                event_type: "context_snapshot.v1".into(),
+                payload: serde_json::to_value(vectora_engine::context_window::ContextSnapshot {
+                    projection,
+                    source,
+                })
+                .map_err(|_| ApiError::unavailable())?,
                 expected_version: 0,
             })
             .map_err(|_| ApiError::unavailable())?;

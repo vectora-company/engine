@@ -950,17 +950,17 @@ async fn execute_turn(
     session.start_turn(prompt)?;
     let run_id = session.active_run().ok_or("turno não iniciado")?.to_owned();
     history.push(Message::text(MessageRole::User, prompt));
-    let mut projections = Vec::new();
+    let session_id = session.id().to_owned();
+    let mut record_projection = |snapshot: &vectora_engine::context_window::ContextSnapshot| {
+        session.record_projection(snapshot)
+    };
     tokio::select! {
-        result = runtime::turn(client, &config.chat, registry, runtime::TurnIdentity { thread_id: session.id(), run_id }, &mut history, config.max_tool_turns, &mut projections) => result?,
+        result = runtime::turn(client, &config.chat, registry, runtime::TurnIdentity { thread_id: &session_id, run_id }, &mut history, config.max_tool_turns, &mut record_projection) => result?,
         _ = tokio::signal::ctrl_c() => {
             return Err("turno cancelado".into());
         }
     }
     println!();
-    for projection in &projections {
-        session.record_projection(projection)?;
-    }
     session.finish_turn(&history[start + 1..])?;
     Ok(())
 }
