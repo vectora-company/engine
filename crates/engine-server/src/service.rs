@@ -3401,6 +3401,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_turns_survive_server_restart_and_reject_competing_writers() {
+        let config = config("session-restart");
+        let app = build_router_with_completions(config.clone(), vec![]).unwrap();
+        let create = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/sessions",
+                json!({"session_id":"shared","title":""}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::OK);
+        let start = json!({"expected_version":1,"idempotency_key":"start-r",
+            "entry":{"type":"turn_started","run_id":"r","message":{"role":"user","content":"hello"}}});
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request(
+                    "POST",
+                    "/v1/sessions/shared/entries",
+                    start.clone(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let competing = json!({"expected_version":2,"idempotency_key":"start-other",
+            "entry":{"type":"turn_started","run_id":"other","message":{"role":"user","content":"interrupt"}}});
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/sessions/shared/entries",
+                competing,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        drop(app);
+        let app = build_router_with_completions(config.clone(), vec![]).unwrap();
+        let finish = json!({"expected_version":2,"idempotency_key":"finish-r",
+            "entry":{"type":"turn_finished","run_id":"r","messages":[{"role":"assistant","content":"done"}],"outcome":"completed"}});
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/sessions/shared/entries",
+                finish,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app
+            .oneshot(authorized_json_request(
+                "GET",
+                "/v1/sessions/shared/entries",
+                Value::Null,
+            ))
+            .await
+            .unwrap();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+        assert_eq!(body.as_array().unwrap().len(), 3);
+        assert_eq!(body[1]["entry"]["run_id"], "r");
+        assert_eq!(body[2]["entry"]["messages"][0]["content"], "done");
+        let _ = std::fs::remove_file(config.sqlite_path);
+    }
+
+    #[tokio::test]
     async fn session_routes_reject_stale_versions_and_replay_idempotently() {
         let app = build_router_with_completions(config("sessions"), vec![]).unwrap();
         let response = app
