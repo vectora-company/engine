@@ -6,16 +6,95 @@ use vectora_engine::{
 };
 
 pub(super) fn routes() -> Router<AppState> {
-    Router::new().route(
-        "/v1/runs/{run_id}/delegation/{child}/execute",
-        post(execute),
-    )
+    Router::new()
+        .route(
+            "/v1/runs/{run_id}/delegation/{child}/execute",
+            post(execute),
+        )
+        .route(
+            "/v1/runs/{run_id}/delegation/{child}/reconcile",
+            post(reconcile),
+        )
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct DelegationBinding {
+    pub root: String,
+    pub child: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExecuteChild {
     prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReconcileChild {
+    success: bool,
+    result: Value,
+    cost: u64,
+    evidence: String,
+}
+
+/// The authenticated host confirms external effects before releasing a reservation.
+async fn reconcile(
+    State(state): State<AppState>,
+    AxumPath((root, child)): AxumPath<(String, String)>,
+    Json(input): Json<ReconcileChild>,
+) -> Result<impl IntoResponse, ApiError> {
+    if input.evidence.trim().is_empty() || input.evidence.len() > 4096 {
+        return Err(ApiError::bad_request());
+    }
+    let lock = run_lock(&state, &root).await;
+    let _guard = lock.lock().await;
+    let id = child_run_id(&root, &child);
+    let run = state
+        .runs
+        .lock()
+        .await
+        .load_latest(&id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?;
+    if !matches!(
+        run.lifecycle.status,
+        RunStatus::RecoveryRequired | RunStatus::Cancelled
+    ) {
+        return Err(ApiError::conflict());
+    }
+    let mut store = state.delegations.lock().await;
+    let checkpoint = store
+        .load(&root)
+        .map_err(delegation_error)?
+        .ok_or_else(ApiError::not_found)?;
+    let node = checkpoint
+        .tree
+        .node(&child)
+        .ok_or_else(ApiError::not_found)?;
+    let operation = match node.status {
+        DelegationStatus::Running => DelegationOperation::FinishWithCost {
+            child: child.clone(),
+            success: input.success,
+            cost: input.cost,
+            result: json!({"run_id":id,"result":input.result,"evidence":input.evidence}),
+        },
+        DelegationStatus::Cancelled => DelegationOperation::SettleCancelled {
+            child: child.clone(),
+            cost: input.cost,
+        },
+        _ => return Err(ApiError::conflict()),
+    };
+    let key = child_run_id(&root, &child);
+    let (checkpoint, _, _) = store
+        .apply(
+            &root,
+            &format!("system:reconcile:{key}"),
+            checkpoint.sequence,
+            operation,
+        )
+        .map_err(delegation_error)?;
+    Ok(Json(json!(checkpoint)))
 }
 
 async fn execute(
@@ -128,7 +207,8 @@ async fn execute(
     let mut request = original.clone();
     // Keep trusted system instructions and pass the parent transcript as user data.
     request.messages.retain(|m| m.role == MessageRole::System);
-    let context = serde_json::to_string(&original.messages).map_err(|_| ApiError::unavailable())?;
+    let context =
+        serde_json::to_string(&metadata["transcript"]).map_err(|_| ApiError::unavailable())?;
     request.messages.push(Message::text(
         MessageRole::User,
         format!(
@@ -154,6 +234,10 @@ async fn execute(
         tools,
         policy: Some(policy),
         context: None,
+        delegation: Some(DelegationBinding {
+            root: root.clone(),
+            child: child.clone(),
+        }),
     };
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -226,13 +310,20 @@ fn monitor(state: AppState, root: String, child: String, id: String) {
             {
                 return;
             }
+            let Some(node) = checkpoint.tree.node(&child) else {
+                return;
+            };
+            let cost = node
+                .budget
+                .saturating_sub(checkpoint.tree.remaining(&child).unwrap_or(0));
             let _ = store.apply(
                 &root,
                 &format!("system:finish:{child}"),
                 checkpoint.sequence,
-                DelegationOperation::Finish {
+                DelegationOperation::FinishWithCost {
                     child: child.clone(),
                     success: status == RunStatus::Completed,
+                    cost,
                     result: json!({"run_id":id,"status":status,
                         "content":completion.get("content"),
                         "usage":completion.get("usage")}),
