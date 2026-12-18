@@ -233,7 +233,6 @@ mod tests {
         assert!(matches!(result, Err(SandboxError::Denied)));
     }
     #[tokio::test]
-    #[ignore = "requires Linux bubblewrap, prlimit and user namespaces"]
     async fn runs_on_private_snapshot() {
         let root = std::env::temp_dir().join(format!("engine-sandbox-test-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
@@ -252,6 +251,43 @@ mod tests {
             .unwrap();
         assert_eq!(result.exit_code, Some(0));
         assert_eq!(result.stdout, b"hello");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sandbox_enforces_timeout_and_output_limits() {
+        let root =
+            std::env::temp_dir().join(format!("engine-sandbox-limits-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("input"), "more than ten bytes").unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        let mut limits = policy();
+        limits.executables.insert("/usr/bin/sleep".into());
+        limits.timeout_ms = 100;
+        let result = workspace
+            .run_sandbox(
+                SandboxRequest {
+                    executable: "/usr/bin/sleep".into(),
+                    arguments: vec!["5".into()],
+                    files: vec![],
+                },
+                &limits,
+            )
+            .await;
+        assert!(matches!(result, Err(SandboxError::Timeout)));
+        limits.timeout_ms = 5000;
+        limits.output_bytes = 4;
+        let result = workspace
+            .run_sandbox(
+                SandboxRequest {
+                    executable: "/usr/bin/cat".into(),
+                    arguments: vec!["input".into()],
+                    files: vec!["input".into()],
+                },
+                &limits,
+            )
+            .await;
+        assert!(matches!(result, Err(SandboxError::OutputLimit)));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
