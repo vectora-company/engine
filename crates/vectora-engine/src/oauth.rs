@@ -34,7 +34,7 @@ pub struct CredentialScope {
 }
 
 impl CredentialScope {
-    fn validate(&self) -> Result<(), OAuthError> {
+    pub(crate) fn validate(&self) -> Result<(), OAuthError> {
         if [&self.user, &self.integration]
             .iter()
             .any(|s| s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control))

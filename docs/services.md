@@ -10,14 +10,22 @@ Os fluxos locais de OAuth, skills, MCP e armazenamento funcionam sem conta Servi
 
 ## Conta, catálogo e instalação
 
-O cliente consulta organizações e provedores OAuth. `start_oauth` gera um
-state aleatório e devolve a URL de autorização. O host deve associar o state à
-conta e ao dispositivo antes de abrir a URL. A recuperação de resultados exige
-um broker confidencial autorizado pelo Services. Para o fluxo de dispositivo,
-use `begin_broker_oauth` com `BrokerConsent::Allow`, mantenha a transação
-privada e consulte `store_broker_result` até concluir ou expirar.
-`refresh_broker_credential` coordena a renovação no armazenamento local.
-O segredo do broker permanece no servidor.
+O cliente autenticado consulta organizações e provedores OAuth. Para conectar
+uma integração sem conta Vectora, crie `IntegrationOAuthClient` com a URL do
+Services. Consulte `providers`, inicie com `begin` e consentimento explícito,
+abra `authorization_url` no navegador e mantenha a transação privada. Consulte
+`store_result` até concluir ou expirar. O escopo local deve identificar o usuário
+e o ID do provedor. O resultado é entregue uma única vez mediante prova de posse.
+Se a resposta se perder após o consumo, inicie nova autorização.
+
+`refresh_credential` mantém a exclusão mútua do armazenamento e grava uma
+barreira antes da renovação. Uma troca de resultado incerto exige reconciliação
+ou nova autorização. Uma renovação sem novo refresh token preserva o anterior.
+
+Para credenciais vinculadas à conta e ao dispositivo, use
+`ServicesClient::begin_broker_oauth` com `BrokerConsent::Allow` e consulte
+`store_broker_result`. `refresh_broker_credential` coordena a renovação no
+armazenamento local. Os segredos dos aplicativos OAuth permanecem no servidor.
 
 `LibraryStore` guarda artefatos por escopo, valida tamanho e SHA-256 e publica
 o diretório somente após a gravação dos arquivos. Os arquivos são mantidos como

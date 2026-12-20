@@ -19,6 +19,7 @@ mod library_store;
 mod mcp_registry;
 mod memory_bucket;
 mod oauth_broker;
+mod oauth_integrations;
 mod reconciliation;
 mod resource_sync;
 mod session;
@@ -34,6 +35,7 @@ pub use library_store::{InstalledArtifact, LibraryStore};
 pub use mcp_registry::{McpConnection, McpRegistration, McpRegistry, RegisteredTransport};
 pub use memory_bucket::{BucketRecord, ImportedBucket, MemoryBucket};
 pub use oauth_broker::{BrokerConsent, BrokerTransaction};
+pub use oauth_integrations::{IntegrationOAuthClient, IntegrationTransaction};
 pub use reconciliation::{
     LocalSyncStore, ResourceKey, SyncAction, SyncBase, SyncReport, reconcile_resources,
 };
@@ -56,6 +58,12 @@ pub enum ServicesError {
     NotFound,
     #[error("Services rate limit exceeded")]
     RateLimited,
+    #[error("OAuth authorization was denied or failed")]
+    OAuthDenied,
+    #[error("OAuth refresh was revoked; authorize again")]
+    RefreshRevoked,
+    #[error("OAuth exchange outcome is uncertain; reconcile before retrying")]
+    ExchangeUncertain,
     #[error("Services request failed")]
     Transport,
     #[error("Services response is invalid or too large")]
@@ -152,14 +160,6 @@ struct Organizations {
 #[derive(Deserialize)]
 struct OAuthProviders {
     providers: Vec<String>,
-}
-
-/// The host must persist this transaction with the account and device before
-/// opening the authorization URL. Results require a confidential broker.
-pub struct ServiceOAuthStart {
-    pub provider: String,
-    pub state: String,
-    pub authorization_url: Url,
 }
 
 /// The gateway returns this secret only on registration. Store it in a
@@ -424,65 +424,6 @@ impl ServicesClient {
         let result: OAuthProviders =
             serde_json::from_slice(&bytes).map_err(|_| ServicesError::Response)?;
         Ok(result.providers)
-    }
-
-    pub async fn start_oauth(
-        &self,
-        provider: &str,
-        return_to: &str,
-    ) -> Result<ServiceOAuthStart, ServicesError> {
-        if !matches!(provider, "github" | "gitlab" | "google") {
-            return Err(ServicesError::Invalid);
-        }
-        let target = Url::parse(return_to).map_err(|_| ServicesError::Invalid)?;
-        let host = target.host_str().ok_or(ServicesError::Invalid)?;
-        if target.scheme() != "https"
-            || !(host == "vectora.chat" || host.ends_with(".vectora.chat"))
-            || !target.username().is_empty()
-            || target.password().is_some()
-            || target.fragment().is_some()
-        {
-            return Err(ServicesError::Invalid);
-        }
-        let mut random = [0u8; 32];
-        getrandom::fill(&mut random).map_err(|_| ServicesError::Transport)?;
-        let state =
-            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, random);
-        let mut url = self.endpoint(&["oauth", "integrations", provider, "start"])?;
-        url.query_pairs_mut()
-            .append_pair("state", &state)
-            .append_pair("return_to", return_to);
-        let response = self
-            .http
-            .get(url)
-            .header("X-Vectora-Token", &self.token)
-            .send()
-            .await
-            .map_err(|_| ServicesError::Transport)?;
-        if response.status() != StatusCode::FOUND {
-            Self::read_response(response).await?;
-            return Err(ServicesError::Response);
-        }
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .ok_or(ServicesError::Response)?;
-        let authorization_url = Url::parse(location).map_err(|_| ServicesError::Response)?;
-        if authorization_url.scheme() != "https"
-            || !authorization_url.username().is_empty()
-            || authorization_url.password().is_some()
-            || !authorization_url
-                .query_pairs()
-                .any(|(key, value)| key == "state" && value == state)
-        {
-            return Err(ServicesError::Response);
-        }
-        Ok(ServiceOAuthStart {
-            provider: provider.into(),
-            state,
-            authorization_url,
-        })
     }
 
     /// Call on a client configured with the gateway origin. Registration
@@ -773,31 +714,5 @@ mod tests {
         let queued: GatewayMessage =
             serde_json::from_value(serde_json::json!({"type":"queued","items":[]})).unwrap();
         assert!(matches!(queued, GatewayMessage::Queued { items } if items.is_empty()));
-    }
-
-    #[tokio::test]
-    async fn rejects_untrusted_oauth_return_targets_before_network() {
-        let client = ServicesClient::new(
-            "https://example.com",
-            "token".into(),
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        for target in [
-            "http://vectora.chat/callback",
-            "https://vectora.chat.evil/callback",
-            "https://evil@vectora.chat/callback",
-        ] {
-            assert!(matches!(
-                client.start_oauth("github", target).await,
-                Err(ServicesError::Invalid)
-            ));
-        }
-        assert!(matches!(
-            client
-                .start_oauth("../other", "https://vectora.chat/callback")
-                .await,
-            Err(ServicesError::Invalid)
-        ));
     }
 }
