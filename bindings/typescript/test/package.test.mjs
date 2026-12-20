@@ -2268,3 +2268,14 @@ test("imports skill markdown through the Rust contract", async () => {
   assert.equal(packageValue.integrity.length, 64);
   assert.throws(() => importSkillMarkdown(document.replace("1.0.0", "bad")));
 });
+
+test("imports Vectora OAuth variables through the Rust contract", async () => {
+  const { importVectoraOAuthVariables } = await import("../dist/index.js");
+  assert.deepEqual(importVectoraOAuthVariables("GOOGLE_ACCESS_TOKEN", {
+    GOOGLE_ACCESS_TOKEN: "access",
+    GOOGLE_REFRESH_TOKEN: "refresh",
+    GOOGLE_TOKEN_EXPIRES_AT: "1700000000.25",
+  }), { access_token: "access", refresh_token: "refresh", expires_at_ms: 1700000000250 });
+  assert.equal(importVectoraOAuthVariables("OTHER_TOKEN", {}), null);
+  assert.throws(() => importVectoraOAuthVariables("../TOKEN", {}));
+});
