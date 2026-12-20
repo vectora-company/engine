@@ -40,7 +40,7 @@ struct Tokens {
 }
 
 fn valid_provider(provider: &str) -> bool {
-    matches!(provider, "github" | "gitlab" | "google")
+    super::oauth_integrations::authorization_host(provider).is_some()
 }
 fn valid_state(state: &str) -> bool {
     state.len() == 64
@@ -311,6 +311,16 @@ mod tests {
             Err(ServicesError::Invalid)
         ));
     }
+    #[test]
+    fn broker_uses_the_shared_provider_catalog() {
+        for provider in ["github", "google-calendar", "slack", "notion", "figma"] {
+            assert!(valid_provider(provider), "{provider}");
+        }
+        for provider in ["", "unknown", "../github", "github.example.com"] {
+            assert!(!valid_provider(provider), "{provider}");
+        }
+    }
+
     #[test]
     fn rejects_empty_tokens() {
         let token = Tokens {
