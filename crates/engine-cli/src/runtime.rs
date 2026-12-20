@@ -895,6 +895,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn workspace_editing_is_opt_in_and_checks_digests() {
         let root =
@@ -938,6 +939,16 @@ mod tests {
             "hello"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn workspace_access_is_rejected_when_platform_is_unsupported() {
+        let config = super::super::Config {
+            workspace: Some(std::env::temp_dir()),
+            ..Default::default()
+        };
+        assert!(ToolRegistry::for_config(&config).await.is_err());
     }
 
     #[tokio::test]
