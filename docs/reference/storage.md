@@ -31,3 +31,31 @@ FalkorDB oferece property graph e extensão Cypher parametrizada. A extensão se
 ## Relatório de capabilities
 
 storage_capabilities descreve implementações e lacunas estaticamente. Não conecta nem faz health check. A disponibilidade efetiva depende da configuração e estado do serviço.
+
+## Conformidade com serviços locais
+
+Em Linux, `python3 tests/run_storage_conformance.py` inicia PostgreSQL, Redis,
+NATS com JetStream e Qdrant em diretórios temporários e portas de loopback.
+Requer `initdb`, `postgres`, `redis-server`, `nats-server` e `qdrant` no PATH,
+além do toolchain Rust. O PostgreSQL exige execução como usuário sem privilégios.
+Os processos iniciados pelo script são encerrados ao final. As variáveis
+`VECTORA_TEST_*` herdadas são removidas para evitar uso de serviços externos.
+
+A suíte executa contratos de mensageria, ledger resiliente e vetores. O teste
+`projection_recovers_after_network_outage` interrompe um proxy pertencente ao
+teste, verifica o commit local e drena a outbox após a reconexão. Os testes
+específicos de reinício por Podman permanecem condicionais e não são exercidos
+por esse script. Para executá-los, configure os serviços e as variáveis descritos
+nos respectivos testes em um ambiente isolado.
+
+| Operação | Backend | Limite |
+| --- | --- | --- |
+| Ledger durável e recuperação | SQLite + PostgreSQL | SQLite é a autoridade; a projeção pode ficar pendente |
+| KV e filas | Redis, NATS JetStream | Watch Redis exige notificações; retenção limita replay |
+| Pub/sub | Redis, NATS Core | Entrega efêmera |
+| Vetores | LanceDB, Qdrant | Similaridade e filtros conforme o contrato; sem paridade de índices |
+| Graph | FalkorDB | Cypher limitado ao dialeto suportado; fora desta bateria |
+
+A execução local de referência usou PostgreSQL 17.12, Redis 7.4.2, NATS
+2.11.8 e Qdrant 1.15.5. A disponibilidade desses serviços no ambiente do
+consumidor ainda deve ser validada.
