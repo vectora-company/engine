@@ -18,12 +18,45 @@ pub struct OAuthToken {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at_ms: Option<u64>,
+    /// Durable barrier written before a rotating refresh is sent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refresh_pending: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct CredentialScope {
     pub user: String,
     pub integration: String,
+}
+
+impl CredentialScope {
+    fn validate(&self) -> Result<(), OAuthError> {
+        if [&self.user, &self.integration]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control))
+        {
+            return Err(OAuthError::Config);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevocationPolicy {
+    LocalOnly,
+    RemoteRequired,
+    LocalEvenIfRemoteFails,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteRevocation {
+    NotRequested,
+    Revoked,
+    Failed,
 }
 
 /// Stable isolation dimensions for credentials shared across host devices.
@@ -342,9 +375,7 @@ impl<S: TokenStore> OAuthManager<S> {
     }
 
     pub async fn authorize(&self, scope: CredentialScope) -> Result<Url, OAuthError> {
-        if scope.user.is_empty() || scope.integration.is_empty() {
-            return Err(OAuthError::Config);
-        }
+        scope.validate()?;
         let (state, challenge) = self.pending.lock().await.begin(scope, now())?;
         let mut url = self.config.authorization_endpoint.clone();
         url.query_pairs_mut()
@@ -364,6 +395,7 @@ impl<S: TokenStore> OAuthManager<S> {
         state: &str,
         code: &str,
     ) -> Result<(), OAuthError> {
+        scope.validate()?;
         if code.is_empty() {
             return Err(OAuthError::State);
         }
@@ -450,6 +482,7 @@ impl<S: TokenStore> OAuthManager<S> {
             return Err(OAuthError::Provider);
         }
         Ok(OAuthToken {
+            refresh_pending: false,
             access_token: response.access_token,
             refresh_token: response.refresh_token,
             expires_at_ms: response
@@ -459,41 +492,61 @@ impl<S: TokenStore> OAuthManager<S> {
     }
 
     pub async fn credential(&self, scope: &CredentialScope) -> Result<OAuthToken, OAuthError> {
+        scope.validate()?;
         let _lease = self.store.acquire(scope).await?;
         let old = self.store.load(scope).await?.ok_or(OAuthError::NoRefresh)?;
+        if old.refresh_pending {
+            return Err(OAuthError::ExchangeUncertain);
+        }
         if old
             .expires_at_ms
             .is_none_or(|t| t > now().saturating_add(30_000))
         {
             return Ok(old);
         }
-        let refresh = old.refresh_token.as_deref().ok_or(OAuthError::NoRefresh)?;
-        let mut token = self
-            .exchange(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])
-            .await?;
-        if token.refresh_token.is_none() {
-            token.refresh_token = old.refresh_token;
-        }
-        persist_credential(self.store.as_ref(), scope, &token).await?;
-        Ok(token)
+        self.refresh_locked(scope, old).await
     }
 
-    /// Refresh a credential rejected by a resource server. The lease prevents
-    /// concurrent callers from rotating the same refresh token twice.
+    /// Refresh a rejected credential without rotating twice across processes.
     pub async fn refresh_rejected(
         &self,
         scope: &CredentialScope,
         rejected: &str,
     ) -> Result<OAuthToken, OAuthError> {
+        scope.validate()?;
         let _lease = self.store.acquire(scope).await?;
         let old = self.store.load(scope).await?.ok_or(OAuthError::NoRefresh)?;
+        if old.refresh_pending {
+            return Err(OAuthError::ExchangeUncertain);
+        }
         if old.access_token != rejected {
             return Ok(old);
         }
+        self.refresh_locked(scope, old).await
+    }
+
+    // The caller holds the scope lease through the durable barrier, exchange
+    // and save. A crash or ambiguous response requires host recovery.
+    async fn refresh_locked(
+        &self,
+        scope: &CredentialScope,
+        old: OAuthToken,
+    ) -> Result<OAuthToken, OAuthError> {
         let refresh = old.refresh_token.as_deref().ok_or(OAuthError::NoRefresh)?;
-        let mut token = self
+        let mut pending = old.clone();
+        pending.refresh_pending = true;
+        self.store.save(scope, &pending).await?;
+        let mut token = match self
             .exchange(&[("grant_type", "refresh_token"), ("refresh_token", refresh)])
-            .await?;
+            .await
+        {
+            Ok(token) => token,
+            Err(OAuthError::Connection) => {
+                self.store.save(scope, &old).await?;
+                return Err(OAuthError::Connection);
+            }
+            Err(error) => return Err(error),
+        };
         if token.refresh_token.is_none() {
             token.refresh_token = old.refresh_token;
         }
@@ -501,27 +554,102 @@ impl<S: TokenStore> OAuthManager<S> {
         Ok(token)
     }
 
+    /// Validate the actual redirect destination before consuming state.
+    pub async fn callback_url(
+        &self,
+        scope: &CredentialScope,
+        callback: &Url,
+    ) -> Result<(), OAuthError> {
+        let mut destination = callback.clone();
+        destination.set_query(None);
+        destination.set_fragment(None);
+        if destination != self.config.redirect_uri || callback.fragment().is_some() {
+            return Err(OAuthError::State);
+        }
+        let mut state = None;
+        let mut code = None;
+        for (key, value) in callback.query_pairs() {
+            match key.as_ref() {
+                "state" if state.is_none() => state = Some(value.into_owned()),
+                "code" if code.is_none() => code = Some(value.into_owned()),
+                "state" | "code" | "error" => return Err(OAuthError::State),
+                _ => {}
+            }
+        }
+        self.callback(
+            scope,
+            state.as_deref().ok_or(OAuthError::State)?,
+            code.as_deref().ok_or(OAuthError::State)?,
+        )
+        .await
+    }
+
+    /// Persist a credential recovered by the host after a failed save.
+    pub async fn recover_credential(
+        &self,
+        credential: UnpersistedCredential,
+    ) -> Result<(), OAuthError> {
+        credential.scope.validate()?;
+        let _lease = self.store.acquire(&credential.scope).await?;
+        let current = self.store.load(&credential.scope).await?;
+        if current
+            .as_ref()
+            .is_some_and(|t| !t.refresh_pending && t != &credential.token)
+        {
+            return Err(OAuthError::State);
+        }
+        persist_credential(self.store.as_ref(), &credential.scope, &credential.token).await
+    }
+
     pub async fn revoke(&self, scope: &CredentialScope) -> Result<(), OAuthError> {
+        let policy = if self.config.revocation_endpoint.is_some() {
+            RevocationPolicy::RemoteRequired
+        } else {
+            RevocationPolicy::LocalOnly
+        };
+        self.revoke_with_policy(scope, policy).await.map(|_| ())
+    }
+
+    pub async fn revoke_with_policy(
+        &self,
+        scope: &CredentialScope,
+        policy: RevocationPolicy,
+    ) -> Result<RemoteRevocation, OAuthError> {
+        scope.validate()?;
         let _lease = self.store.acquire(scope).await?;
         let token = self.store.load(scope).await?;
-        if let (Some(token), Some(endpoint)) = (token, &self.config.revocation_endpoint) {
-            let mut form = vec![
-                ("token", token.access_token.as_str()),
-                ("client_id", self.config.client_id.as_str()),
-            ];
-            if let Some(secret) = &self.config.client_secret {
-                form.push(("client_secret", secret));
+        let mut outcome = RemoteRevocation::NotRequested;
+        if policy != RevocationPolicy::LocalOnly
+            && let Some(token) = token
+        {
+            let success = if let Some(endpoint) = &self.config.revocation_endpoint {
+                let mut form = vec![
+                    ("token", token.access_token.as_str()),
+                    ("client_id", self.config.client_id.as_str()),
+                ];
+                if let Some(secret) = &self.config.client_secret {
+                    form.push(("client_secret", secret));
+                }
+                self.http
+                    .post(endpoint.clone())
+                    .form(&form)
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status().is_success())
+            } else {
+                false
+            };
+            outcome = if success {
+                RemoteRevocation::Revoked
+            } else {
+                RemoteRevocation::Failed
+            };
+            if !success && policy == RevocationPolicy::RemoteRequired {
+                return Err(OAuthError::Provider);
             }
-            self.http
-                .post(endpoint.clone())
-                .form(&form)
-                .send()
-                .await
-                .map_err(|_| OAuthError::Provider)?
-                .error_for_status()
-                .map_err(|_| OAuthError::Provider)?;
         }
-        self.store.delete(scope).await
+        self.store.delete(scope).await?;
+        Ok(outcome)
     }
 }
 
@@ -591,6 +719,7 @@ mod tests {
             integration: "provider".into(),
         };
         let token = OAuthToken {
+            refresh_pending: false,
             access_token: "private-access".into(),
             refresh_token: Some("private-refresh".into()),
             expires_at_ms: None,
@@ -741,6 +870,7 @@ mod tests {
             std::env::temp_dir().join(format!("engine-refresh-test-{}", random().unwrap()));
         std::fs::create_dir(&directory).unwrap();
         let initial = OAuthToken {
+            refresh_pending: false,
             access_token: "expired".into(),
             refresh_token: Some("old-refresh".into()),
             expires_at_ms: Some(0),
@@ -838,6 +968,135 @@ mod tests {
             manager.callback(&scope, &state, "code").await,
             Err(OAuthError::State)
         );
+    }
+
+    fn test_manager(store: Arc<Store>, endpoint: &str) -> OAuthManager<Store> {
+        OAuthManager::new(
+            OAuthConfig {
+                authorization_endpoint: "https://example.org/auth".parse().unwrap(),
+                token_endpoint: endpoint.parse().unwrap(),
+                revocation_endpoint: None,
+                client_id: "client".into(),
+                client_secret: None,
+                redirect_uri: "http://localhost/callback".parse().unwrap(),
+                scopes: vec!["read".into()],
+            },
+            store,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ambiguous_refresh_is_durable_and_never_repeated() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = [0; 4096];
+            assert!(socket.read(&mut data).await.unwrap() > 0);
+        });
+        let store = Arc::new(Store::default());
+        let scope = CredentialScope {
+            user: "user".into(),
+            integration: "integration".into(),
+        };
+        store
+            .save(
+                &scope,
+                &OAuthToken {
+                    access_token: "old".into(),
+                    refresh_token: Some("rotating".into()),
+                    expires_at_ms: Some(0),
+                    refresh_pending: false,
+                },
+            )
+            .await
+            .unwrap();
+        let manager = test_manager(store.clone(), &endpoint);
+        assert!(matches!(
+            manager.credential(&scope).await,
+            Err(OAuthError::ExchangeUncertain)
+        ));
+        server.await.unwrap();
+        assert!(store.load(&scope).await.unwrap().unwrap().refresh_pending);
+        assert!(matches!(
+            manager.credential(&scope).await,
+            Err(OAuthError::ExchangeUncertain)
+        ));
+        assert!(matches!(
+            manager.refresh_rejected(&scope, "old").await,
+            Err(OAuthError::ExchangeUncertain)
+        ));
+    }
+
+    #[tokio::test]
+    async fn redirect_validation_preserves_state_and_revocation_policy_is_explicit() {
+        let store = Arc::new(Store::default());
+        let manager = test_manager(store.clone(), "http://127.0.0.1:1/token");
+        let scope = CredentialScope {
+            user: "user".into(),
+            integration: "integration".into(),
+        };
+        let url = manager.authorize(scope.clone()).await.unwrap();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "code_challenge_method" && v == "S256")
+        );
+        let wrong: Url = format!("http://localhost/other?state={state}&code=x")
+            .parse()
+            .unwrap();
+        assert_eq!(
+            manager.callback_url(&scope, &wrong).await,
+            Err(OAuthError::State)
+        );
+        let duplicate: Url = format!("http://localhost/callback?state={state}&state=x&code=x")
+            .parse()
+            .unwrap();
+        assert_eq!(
+            manager.callback_url(&scope, &duplicate).await,
+            Err(OAuthError::State)
+        );
+        let valid: Url = format!("http://localhost/callback?state={state}&code=x")
+            .parse()
+            .unwrap();
+        assert_eq!(
+            manager.callback_url(&scope, &valid).await,
+            Err(OAuthError::Connection)
+        );
+        store
+            .save(
+                &scope,
+                &OAuthToken {
+                    access_token: "a".into(),
+                    refresh_token: None,
+                    expires_at_ms: None,
+                    refresh_pending: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .revoke_with_policy(&scope, RevocationPolicy::RemoteRequired)
+                .await,
+            Err(OAuthError::Provider)
+        );
+        assert!(store.load(&scope).await.unwrap().is_some());
+        assert_eq!(
+            manager
+                .revoke_with_policy(&scope, RevocationPolicy::LocalEvenIfRemoteFails)
+                .await
+                .unwrap(),
+            RemoteRevocation::Failed
+        );
+        assert!(store.load(&scope).await.unwrap().is_none());
     }
 
     #[tokio::test]
