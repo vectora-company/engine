@@ -4172,3 +4172,18 @@ def test_shared_media_contract() -> None:
             prepare_chat_content("openai", "fixture-model", [case["part"]], assets)
         )
         assert prepared["decisions"][0]["mode"] == case["mode"], case["name"]
+
+
+def test_import_skill_markdown_contract() -> None:
+    from vectora_engine import import_skill_markdown
+
+    document = (
+        "---\nname: review\ndescription: Review\nversion: '1.0.0'\n---\nReview code."
+    )
+    package = import_skill_markdown(document)
+    assert package["name"] == "review"
+    assert package["kind"] == "skill"
+    assert package["instructions"] == "Review code."
+    assert len(package["integrity"]) == 64
+    with pytest.raises(Exception):
+        import_skill_markdown(document.replace("1.0.0", "bad"))

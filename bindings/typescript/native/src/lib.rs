@@ -499,6 +499,15 @@ pub fn transcription_contract_version() -> u32 {
 }
 
 #[napi]
+pub fn import_skill_markdown_json(document: String, kind: String) -> Result<String> {
+    let kind = serde_json::from_value(serde_json::json!(kind))
+        .map_err(|_| Error::from_reason("invalid skill kind"))?;
+    let package = vectora_engine::skills::SkillPackage::from_markdown(&document, kind)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    encode_json(&package)
+}
+
+#[napi]
 pub fn validate_installed_skills_json(candidates_json: String) -> Result<String> {
     let candidates = serde_json::from_str(&candidates_json)
         .map_err(|_| Error::from_reason("invalid skill candidates"))?;

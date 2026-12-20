@@ -788,6 +788,13 @@ def assemble_turn(
     return json.loads(result)
 
 
+def import_skill_markdown(
+    document: str, kind: Literal["skill", "recipe"] = "skill"
+) -> dict[str, Any]:
+    """Convert a SKILL.md document into a validated Engine package."""
+    return dict(json.loads(_native.import_skill_markdown_json(document, kind)))
+
+
 def validate_installed_skills(
     candidates: Mapping[str, tuple[str, Mapping[str, str]]],
 ) -> list[str]:
@@ -1887,6 +1894,7 @@ __all__ = [
     "tool_result_contract_version",
     "tool_result_to_chat_message",
     "transition_run",
+    "import_skill_markdown",
     "validate_installed_skills",
     "validate_storage_selection",
     "validate_tool_result_output",

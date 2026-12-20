@@ -1131,6 +1131,7 @@ interface NativeBinding {
     scope: string,
     aggregate: string,
   ): Promise<string>;
+  importSkillMarkdownJson(document: string, kind: string): string;
   validateInstalledSkillsJson(candidatesJson: string): string;
   runContractVersion(): number;
   evidenceGateContractVersion(): number;
@@ -2404,6 +2405,24 @@ export async function sqliteLedgerRestore(
   return JSON.parse(
     await native.sqliteLedgerRestore(backup, destination, replace),
   ) as LedgerBackupReport;
+}
+
+export type SkillPackage = {
+  contract_version: number;
+  name: string;
+  version: string;
+  kind: "skill" | "recipe";
+  instructions: string;
+  dependencies: Record<string, string>;
+  integrity: string;
+};
+
+/** Convert a SKILL.md document into a validated Engine package. */
+export function importSkillMarkdown(
+  document: string,
+  kind: "skill" | "recipe" = "skill",
+): SkillPackage {
+  return JSON.parse(native.importSkillMarkdownJson(document, kind)) as SkillPackage;
 }
 
 /** Validate installed skill dependencies and return dependency order. */
