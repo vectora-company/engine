@@ -1079,6 +1079,104 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    // The proxy is owned by the test, so an outage never stops an operator's database.
+    async fn forward_postgres(
+        listener: std::sync::Arc<tokio::net::TcpListener>,
+        host: String,
+        port: u16,
+    ) {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (mut client, _) = accepted.unwrap();
+                    let host = host.clone();
+                    connections.spawn(async move {
+                        if let Ok(mut server) = tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                        }
+                    });
+                }
+                _ = connections.join_next(), if !connections.is_empty() => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn projection_recovers_after_network_outage() {
+        let Ok(url) = std::env::var("VECTORA_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let mut endpoint = url::Url::parse(&url).unwrap();
+        let host = endpoint.host_str().unwrap().to_owned();
+        let port = endpoint.port().unwrap_or(5432);
+        let listener =
+            std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+        endpoint.set_host(Some("127.0.0.1")).unwrap();
+        endpoint
+            .set_port(Some(listener.local_addr().unwrap().port()))
+            .unwrap();
+        let proxy = tokio::spawn(forward_postgres(listener.clone(), host.clone(), port));
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scope = format!("network-outage-{suffix}");
+        let draft = |n: u64| EventDraft {
+            scope: scope.clone(),
+            aggregate: "thread".into(),
+            event_id: format!("event-{n}"),
+            idempotency_key: format!("idem-{n}"),
+            event_type: "step".into(),
+            payload: json!({"n": n}),
+            expected_version: n - 1,
+        };
+        let path = db_path();
+        let mut ledger = ResilientLedger::open(&path, Some(endpoint.to_string())).unwrap();
+        assert_eq!(
+            ledger.append(draft(1)).await.unwrap().mirror,
+            MirrorState::Synchronized
+        );
+        proxy.abort();
+        let _ = proxy.await;
+        // Reject new connections during the outage and close existing forwarding tasks.
+        let reject = tokio::spawn({
+            let listener = listener.clone();
+            async move {
+                loop {
+                    drop(listener.accept().await.unwrap());
+                }
+            }
+        });
+        let appended = ledger.append(draft(2)).await.unwrap();
+        assert_eq!(appended.mirror, MirrorState::Pending);
+        assert_eq!(ledger.pending_count().unwrap(), 1);
+        assert_eq!(ledger.read_local(&scope, "thread", 0, 10).unwrap().len(), 2);
+        reject.abort();
+        let _ = reject.await;
+        let proxy = tokio::spawn(forward_postgres(listener, host, port));
+        let mut recovered = false;
+        for _ in 0..40 {
+            if ledger.flush_outbox(100).await.is_ok() && ledger.pending_count().unwrap() == 0 {
+                recovered = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert!(recovered, "outbox must drain after the network returns");
+        let pg = PostgresLedger::connect(&url, 2).await.unwrap();
+        let events = pg.read(&scope, "thread", 0, 10).await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1], appended.event);
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        delete_postgres_scope(&pool, &scope).await;
+        drop(ledger);
+        drop(pg);
+        proxy.abort();
+        let _ = proxy.await;
+        std::fs::remove_file(path).unwrap();
+    }
+
     fn podman(action: &str, container: &str) {
         let status = std::process::Command::new("podman")
             .args([action, container])
