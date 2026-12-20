@@ -3441,18 +3441,6 @@ mod tests {
 
     /// Restarts a local test container. Enabled only when the operator sets
     /// `VECTORA_TEST_PODMAN_RESTART`, because it interrupts the service.
-    fn restart_test_container(name: &str) -> bool {
-        if std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err() {
-            return false;
-        }
-        let status = std::process::Command::new("podman")
-            .args(["restart", "-t", "5", name])
-            .status()
-            .expect("podman is required for service restart tests");
-        assert!(status.success(), "podman restart {name} failed");
-        true
-    }
-
     /// Retries until the adapter works again after a restart, so the test
     /// measures recovery and not how quickly the service listens.
     async fn eventually<T, F, Fut>(what: &str, mut operation: F) -> T
@@ -3498,7 +3486,7 @@ mod tests {
         .unwrap();
         store.put("kept", b"value".to_vec(), None).await.unwrap();
         queue.enqueue(b"job".to_vec()).await.unwrap();
-        if !restart_test_container("vectora-engine-redis") {
+        if !super::super::restart_test_service("redis", "vectora-engine-redis").await {
             return;
         }
         let kept = eventually("redis kv get", || store.get("kept")).await;
@@ -3541,7 +3529,7 @@ mod tests {
         .unwrap();
         store.put("kept", b"value".to_vec(), None).await.unwrap();
         queue.enqueue(b"job".to_vec()).await.unwrap();
-        if !restart_test_container("vectora-engine-nats") {
+        if !super::super::restart_test_service("nats", "vectora-engine-nats").await {
             return;
         }
         let kept = eventually("nats kv get", || store.get("kept")).await;

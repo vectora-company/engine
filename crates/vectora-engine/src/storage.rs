@@ -113,6 +113,35 @@ impl StorageScope {
     }
 }
 
+/// Restart only services explicitly owned by the local conformance runner.
+#[cfg(test)]
+async fn restart_test_service(name: &str, container: &str) -> bool {
+    if let Ok(control) = std::env::var("VECTORA_TEST_RESTART_CONTROL") {
+        let token = std::env::var("VECTORA_TEST_RESTART_TOKEN").expect("restart token required");
+        let response = reqwest::Client::new()
+            .post(format!("{control}/restart/{name}"))
+            .header("x-test-control-token", token)
+            .timeout(std::time::Duration::from_secs(40))
+            .send()
+            .await
+            .expect("local service restart failed");
+        assert!(
+            response.status().is_success(),
+            "local service restart rejected"
+        );
+        return true;
+    }
+    if std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err() {
+        return false;
+    }
+    let status = std::process::Command::new("podman")
+        .args(["restart", "-t", "5", container])
+        .status()
+        .expect("podman is required for service restart tests");
+    assert!(status.success(), "podman restart {container} failed");
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
