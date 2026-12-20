@@ -41,20 +41,24 @@ pub enum DecisionFailurePolicy {
     RequireHuman,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "protocol", content = "settings", rename_all = "snake_case")]
 pub enum DecisionClientConfig {
     Laya(LayaSettings),
     LlamaServer(LlamaServerSettings),
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionProviderConfig {
     /// Explicit operator classification. Private-network endpoints may be remote.
     #[serde(default = "remote_default")]
     pub remote: bool,
     pub client: DecisionClientConfig,
+}
+
+fn default_positive_threshold() -> f64 {
+    0.5
 }
 
 fn remote_default() -> bool {
@@ -68,17 +72,35 @@ pub struct DecisionRule {
     pub model: Option<String>,
     pub mode: DecisionMode,
     pub min_confidence: f64,
+    #[serde(default = "default_positive_threshold")]
+    pub positive_threshold: f64,
     pub timeout_ms: u64,
     #[serde(default)]
     pub allow_remote: bool,
     pub on_failure: DecisionFailurePolicy,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionConfig {
+    #[serde(default = "default_run_timeout_ms")]
+    pub run_timeout_ms: u64,
     pub providers: BTreeMap<String, DecisionProviderConfig>,
     pub rules: BTreeMap<DecisionPurpose, DecisionRule>,
+}
+
+fn default_run_timeout_ms() -> u64 {
+    60_000
+}
+
+impl Default for DecisionConfig {
+    fn default() -> Self {
+        Self {
+            run_timeout_ms: default_run_timeout_ms(),
+            providers: BTreeMap::new(),
+            rules: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -181,10 +203,20 @@ pub struct DecisionProvider {
 pub struct DecisionCoordinator {
     providers: BTreeMap<String, DecisionProvider>,
     rules: BTreeMap<DecisionPurpose, DecisionRule>,
+    configuration_fingerprint: String,
+    run_timeout_ms: u64,
 }
 
 impl DecisionCoordinator {
     pub fn new(config: DecisionConfig) -> Result<Self, DecisionConfigError> {
+        if config.run_timeout_ms == 0 || config.run_timeout_ms > 1_800_000 {
+            return Err(DecisionConfigError::Invalid);
+        }
+        let run_timeout_ms = config.run_timeout_ms;
+        // Only the digest is retained; credentials never enter the audit.
+        let fingerprint = crate::chat::sha256_hex(
+            &serde_json::to_vec(&config).map_err(|_| DecisionConfigError::Invalid)?,
+        );
         let mut providers = BTreeMap::new();
         for (name, provider) in config.providers {
             let backend: Box<dyn DecisionBackend> = match provider.client {
@@ -203,7 +235,10 @@ impl DecisionCoordinator {
                 },
             );
         }
-        Self::with_backends(providers, config.rules)
+        let mut coordinator = Self::with_backends(providers, config.rules)?;
+        coordinator.configuration_fingerprint = fingerprint;
+        coordinator.run_timeout_ms = run_timeout_ms;
+        Ok(coordinator)
     }
 
     pub fn with_backends(
@@ -213,6 +248,8 @@ impl DecisionCoordinator {
         if providers.keys().any(|name| name.trim().is_empty())
             || rules.values().any(|r| {
                 !providers.contains_key(&r.provider)
+                    || !r.positive_threshold.is_finite()
+                    || !(0.0..=1.0).contains(&r.positive_threshold)
                     || !r.min_confidence.is_finite()
                     || !(0.0..=1.0).contains(&r.min_confidence)
                     || r.timeout_ms == 0
@@ -222,7 +259,37 @@ impl DecisionCoordinator {
         {
             return Err(DecisionConfigError::Invalid);
         }
-        Ok(Self { providers, rules })
+        // Custom backends have no serializable configuration. Invalidate their
+        // cached decisions on each coordinator construction.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| DecisionConfigError::Invalid)?
+            .as_nanos();
+        let configuration_fingerprint = crate::chat::sha256_hex(
+            &serde_json::to_vec(&(std::process::id(), nonce, &rules))
+                .map_err(|_| DecisionConfigError::Invalid)?,
+        );
+        Ok(Self {
+            providers,
+            rules,
+            configuration_fingerprint,
+            run_timeout_ms: default_run_timeout_ms(),
+        })
+    }
+
+    pub fn run_timeout_ms(&self) -> u64 {
+        self.run_timeout_ms
+    }
+
+    /// Changes whenever the provider configuration or any rule changes.
+    pub fn configuration_fingerprint(&self) -> &str {
+        &self.configuration_fingerprint
+    }
+
+    pub fn positive_threshold(&self, purpose: DecisionPurpose) -> f64 {
+        self.rules
+            .get(&purpose)
+            .map_or(0.5, |rule| rule.positive_threshold)
     }
 
     pub fn configured(&self, purpose: DecisionPurpose) -> bool {
@@ -292,6 +359,9 @@ impl DecisionCoordinator {
                         audit.confidence = confidence;
                         if confidence.is_none_or(|c| c < rule.min_confidence) {
                             audit.status = DecisionStatus::LowConfidence;
+                            if rule.mode == DecisionMode::Shadow {
+                                observed_answers = Some(values);
+                            }
                         } else {
                             audit.status = match rule.mode {
                                 DecisionMode::Shadow => DecisionStatus::Observed,
@@ -466,6 +536,7 @@ mod tests {
                 model: None,
                 mode,
                 min_confidence: 0.7,
+                positive_threshold: 0.5,
                 timeout_ms: 20,
                 allow_remote,
                 on_failure: DecisionFailurePolicy::RequireHuman,
@@ -513,6 +584,22 @@ mod tests {
         assert_eq!(r.audit.status, DecisionStatus::RemoteDenied);
         assert!(r.audit.require_human);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn shadow_preserves_low_confidence_observations() {
+        let (coordinator, _) =
+            coordinator(DecisionMode::Shadow, false, false, 0, json!({"noul":0.5}));
+        let result = coordinator
+            .evaluate(
+                DecisionPurpose::ToolRisk,
+                noul_request(json!(null), "safe?"),
+            )
+            .await;
+        assert_eq!(result.audit.status, DecisionStatus::LowConfidence);
+        assert!(result.answers.is_none());
+        assert!(result.observed_answers.is_some());
+        assert!(!result.audit.require_human);
     }
 
     #[tokio::test]
@@ -569,12 +656,34 @@ mod tests {
     }
 
     #[test]
+    fn configuration_fingerprint_changes_with_policy() {
+        let first = DecisionCoordinator::new(DecisionConfig::default()).unwrap();
+        let second = DecisionCoordinator::new(DecisionConfig {
+            run_timeout_ms: 1000,
+            ..DecisionConfig::default()
+        })
+        .unwrap();
+        assert_ne!(
+            first.configuration_fingerprint(),
+            second.configuration_fingerprint()
+        );
+        assert!(
+            DecisionCoordinator::new(DecisionConfig {
+                run_timeout_ms: 0,
+                ..DecisionConfig::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn rejects_invalid_configuration() {
         let rule = DecisionRule {
             provider: "missing".into(),
             model: None,
             mode: DecisionMode::Enforced,
             min_confidence: 0.7,
+            positive_threshold: 0.5,
             timeout_ms: 1000,
             allow_remote: false,
             on_failure: DecisionFailurePolicy::RequireHuman,

@@ -16,6 +16,7 @@ repository = "https://github.com/vectora-company/engine"
 rust-version = "1.95"
 
 [workspace.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
 async-trait = "0.1.92"
 async-stream = "0.3.6"
 base64 = "0.23"

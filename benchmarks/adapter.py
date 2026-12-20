@@ -8,14 +8,17 @@ import sys
 agent, mode, endpoint, prompt = sys.argv[1:]
 if mode == "common":
     endpoint = endpoint.removesuffix("/v1") + "/common/v1"
-env = os.environ.copy()
+# External agents receive only the environment required to run the benchmark.
+env = {key: value for key, value in os.environ.items()
+       if key in {"PATH", "LANG", "TERM", "TMPDIR", "SYSTEMROOT"} or key.startswith("LC_")}
+
 # Keep agent state and credentials isolated for every attempt.
 home = pathlib.Path.cwd() / ".benchmark-home"
 home.mkdir(exist_ok=True)
 env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
            XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
            OPENCODE_DISABLE_AUTOUPDATE="1")
-model = env["BENCH_MODEL"]
+model = os.environ["BENCH_MODEL"]
 env["ENGINE_API_KEY"] = "benchmark-proxy"
 env["OPENAI_API_KEY"] = "benchmark-proxy"
 if agent == "engine":

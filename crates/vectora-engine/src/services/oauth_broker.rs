@@ -92,6 +92,16 @@ impl ServicesClient {
         if !valid_provider(provider) || !super::devices::valid_id(device) {
             return Err(ServicesError::Invalid);
         }
+        // The shared catalogue validates destinations. Services determines
+        // which integrations are actually configured for this deployment.
+        if !self
+            .oauth_providers()
+            .await?
+            .iter()
+            .any(|id| id == provider)
+        {
+            return Err(ServicesError::Invalid);
+        }
         let mut random = [0u8; 32];
         getrandom::fill(&mut random).map_err(|_| ServicesError::Transport)?;
         let verifier = URL_SAFE_NO_PAD.encode(random);
@@ -110,25 +120,13 @@ impl ServicesClient {
         let start: Start = serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
         let authorization_url =
             Url::parse(&start.authorization_url).map_err(|_| ServicesError::Response)?;
-        let expected_host = super::oauth_integrations::authorization_host(provider)
-            .ok_or(ServicesError::Invalid)?;
         let states: Vec<_> = authorization_url
             .query_pairs()
             .filter(|(k, _)| k == "state")
             .collect();
-        let challenges: Vec<_> = authorization_url
-            .query_pairs()
-            .filter(|(k, _)| k == "code_challenge_method")
-            .collect();
         if !valid_state(&start.state)
             || start.expires_ms <= now()?
-            || authorization_url.scheme() != "https"
-            || authorization_url.host_str() != Some(expected_host)
-            || authorization_url.port().is_some()
-            || !authorization_url.username().is_empty()
-            || authorization_url.password().is_some()
-            || authorization_url.fragment().is_some()
-            || (!challenges.is_empty() && (challenges.len() != 1 || challenges[0].1 != "S256"))
+            || !super::oauth_integrations::valid_authorization_url(&authorization_url, provider)
             || states.len() != 1
             || states[0].1 != start.state
         {
@@ -318,7 +316,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let mut claim_hash = String::new();
-            for step in 0..3 {
+            for step in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
@@ -337,18 +335,26 @@ mod tests {
                 }
                 let mut body = vec![0; length];
                 std::io::Read::read_exact(&mut reader, &mut body).unwrap();
-                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let body: serde_json::Value = if body.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::from_slice(&body).unwrap()
+                };
                 let response = match step {
                     0 => {
+                        assert!(request.contains("/oauth/integrations/providers"));
+                        serde_json::json!({"providers":["slack"]})
+                    }
+                    1 => {
                         assert!(request.contains("/engine-oauth/slack/start"));
                         claim_hash = body["claimHash"].as_str().unwrap().into();
                         serde_json::json!({
                             "state": "a".repeat(64),
-                            "authorizationUrl": format!("https://slack.com/oauth/v2/authorize?state={}&code_challenge_method=S256", "a".repeat(64)),
+                            "authorizationUrl": format!("https://slack.com/oauth/v2/authorize?state={}", "a".repeat(64)),
                             "expiresMs": now().unwrap() + 60_000
                         })
                     }
-                    1 => {
+                    2 => {
                         assert!(request.contains("/engine-oauth/slack/result/"));
                         let verifier = body["verifier"].as_str().unwrap();
                         let digest = Sha256::digest(verifier.as_bytes()).iter()

@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// Trusted host configuration. Arguments from a program are passed as one
-/// JSON argument, after the fixed arguments and the idempotency key.
+/// Trusted host configuration. The process receives a JSON envelope on stdin
+/// containing the idempotency key and the program arguments.
 pub struct SandboxTool {
     pub executable: PathBuf,
     pub arguments: Vec<String>,
@@ -37,7 +37,7 @@ pub struct SandboxProgramEffects<A> {
 impl<A: SandboxAuthorizer> ProgramEffects for SandboxProgramEffects<A> {
     async fn authorize(&self, tool: &str, arguments: &Value) -> bool {
         self.tools.contains_key(tool)
-            && encoded_size(arguments, 64 * 1024).is_ok()
+            && encoded_size(arguments, 16 * 1024 * 1024 - 512).is_ok()
             && self.authorizer.permits(tool, arguments).await
     }
 
@@ -54,25 +54,27 @@ impl<A: SandboxAuthorizer> ProgramEffects for SandboxProgramEffects<A> {
             return Err(ProgramError::Denied);
         }
         let config = self.tools.get(tool).ok_or(ProgramError::Denied)?;
-        let mut args = config.arguments.clone();
-        args.push(idempotency_key.into());
-        args.push(serde_json::to_string(&arguments).map_err(|_| ProgramError::Invalid)?);
+        let input = serde_json::to_vec(&serde_json::json!({
+            "idempotency_key": idempotency_key, "arguments": arguments
+        }))
+        .map_err(|_| ProgramError::Invalid)?;
         let result = self
             .workspace
-            .run_sandbox(
+            .run_sandbox_with_input(
                 SandboxRequest {
                     executable: config.executable.clone(),
-                    arguments: args,
+                    arguments: config.arguments.clone(),
                     files: config.files.clone(),
                 },
                 &config.policy,
+                Some(input),
             )
             .await
-            .map_err(|_| ProgramError::Recording)?;
+            .map_err(|_| ProgramError::Execution)?;
         if result.exit_code != Some(0) {
-            return Err(ProgramError::Recording);
+            return Err(ProgramError::Execution);
         }
-        serde_json::from_slice(&result.stdout).map_err(|_| ProgramError::Recording)
+        serde_json::from_slice(&result.stdout).map_err(|_| ProgramError::Execution)
     }
 }
 
@@ -120,7 +122,7 @@ mod tests {
                 "echo".into(),
                 SandboxTool {
                     executable: executable.clone(),
-                    arguments: vec!["-c".into(), "printf '%s' \"$2\"".into(), "tool".into()],
+                    arguments: vec!["-c".into(), "cat".into()],
                     files: vec![],
                     policy: SandboxPolicy {
                         executables: [executable].into(),
@@ -138,6 +140,7 @@ mod tests {
             .invoke("echo", serde_json::json!({"ok": true}), "key")
             .await
             .unwrap();
-        assert_eq!(result, serde_json::json!({"ok": true}));
+        assert_eq!(result["arguments"], serde_json::json!({"ok": true}));
+        assert_eq!(result["idempotency_key"], "key");
     }
 }

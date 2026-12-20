@@ -103,6 +103,108 @@ pub(super) fn authorization_host(provider: &str) -> Option<&'static str> {
     })
 }
 
+/// Authorization endpoints mirror the Services provider definitions. Host and
+/// path are both checked before returning a URL to the browser.
+pub(super) fn authorization_path_allowed(host: &str, path: &str) -> bool {
+    match host {
+        "accounts.google.com" => matches!(path, "/o/oauth2/v2/auth"),
+        "accounts.spotify.com" => matches!(path, "/authorize"),
+        "airtable.com" => matches!(path, "/oauth2/v1/authorize"),
+        "api.notion.com" => matches!(path, "/v1/oauth/authorize"),
+        "app.asana.com" => matches!(path, "/-/oauth_authorize"),
+        "app.clickup.com" => matches!(path, "/api"),
+        "app.hubspot.com" => matches!(path, "/oauth/authorize"),
+        "app.todoist.com" => matches!(path, "/oauth/authorize"),
+        "auth.atlassian.com" => matches!(path, "/authorize"),
+        "auth.monday.com" => matches!(path, "/oauth2/authorize"),
+        "bitbucket.org" => matches!(path, "/site/oauth2/authorize"),
+        "discord.com" => matches!(path, "/oauth2/authorize"),
+        "github.com" => matches!(path, "/login/oauth/authorize"),
+        "gitlab.com" => matches!(path, "/oauth/authorize"),
+        "id.twitch.tv" => matches!(path, "/oauth2/authorize"),
+        "linear.app" => matches!(path, "/oauth/authorize"),
+        "login.mailchimp.com" => matches!(path, "/oauth2/authorize"),
+        "login.microsoftonline.com" => matches!(path, "/common/oauth2/v2.0/authorize"),
+        "oauth.pipedrive.com" => matches!(path, "/oauth/authorize"),
+        "slack.com" => matches!(path, "/oauth/v2/authorize"),
+        "threads.net" => matches!(path, "/oauth/authorize"),
+        "www.canva.com" => matches!(path, "/api/oauth/authorize"),
+        "www.dropbox.com" => matches!(path, "/oauth2/authorize"),
+        "www.facebook.com" => matches!(path, "/v23.0/dialog/oauth"),
+        "www.figma.com" => matches!(path, "/oauth"),
+        "www.instagram.com" => matches!(path, "/oauth/authorize"),
+        "www.linkedin.com" => matches!(path, "/oauth/v2/authorization"),
+        "www.pinterest.com" => matches!(path, "/oauth/"),
+        "www.reddit.com" => matches!(path, "/api/v1/authorize"),
+        "www.tiktok.com" => matches!(path, "/v2/auth/authorize/"),
+        "x.com" => matches!(path, "/i/oauth2/authorize"),
+        "zoom.us" => matches!(path, "/oauth/authorize"),
+        _ => false,
+    }
+}
+
+/// Services enables PKCE for these providers. Other integrations may
+/// explicitly omit it in their provider configuration.
+pub(super) fn requires_pkce(provider: &str) -> bool {
+    matches!(
+        provider,
+        "github"
+            | "gitlab"
+            | "google"
+            | "youtube"
+            | "outlook-mail"
+            | "outlook-calendar"
+            | "onedrive"
+            | "sharepoint"
+            | "excel"
+            | "microsoft-todo"
+            | "microsoft-teams"
+            | "x"
+            | "linear"
+            | "asana"
+            | "dropbox"
+            | "figma"
+            | "airtable"
+            | "todoist"
+            | "canva"
+    ) || provider.starts_with("google-")
+}
+
+pub(super) fn valid_authorization_url(url: &Url, provider: &str) -> bool {
+    let Some(host) = authorization_host(provider) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some(host)
+        || !authorization_path_allowed(host, url.path())
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let methods: Vec<_> = url
+        .query_pairs()
+        .filter(|(k, _)| k == "code_challenge_method")
+        .collect();
+    let challenges: Vec<_> = url
+        .query_pairs()
+        .filter(|(k, _)| k == "code_challenge")
+        .collect();
+    if methods.is_empty() && challenges.is_empty() {
+        return !requires_pkce(provider);
+    }
+    methods.len() == 1
+        && methods[0].1 == "S256"
+        && challenges.len() == 1
+        && challenges[0].1.len() == 43
+        && challenges[0]
+            .1
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn valid_state(state: &str) -> bool {
     state.len() == 64
         && state
@@ -196,7 +298,7 @@ impl IntegrationOAuthClient {
         if consent != BrokerConsent::Allow {
             return Err(ServicesError::Forbidden);
         }
-        let host = authorization_host(provider).ok_or(ServicesError::Invalid)?;
+        authorization_host(provider).ok_or(ServicesError::Invalid)?;
         let mut random = [0u8; 32];
         getrandom::fill(&mut random).map_err(|_| ServicesError::Transport)?;
         let verifier = URL_SAFE_NO_PAD.encode(random);
@@ -216,12 +318,7 @@ impl IntegrationOAuthClient {
         let url = Url::parse(&start.authorization_url).map_err(|_| ServicesError::Response)?;
         let states: Vec<_> = url.query_pairs().filter(|(k, _)| k == "state").collect();
         if !valid_state(&start.state)
-            || url.scheme() != "https"
-            || url.host_str() != Some(host)
-            || url.port().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
+            || !valid_authorization_url(&url, provider)
             || states.len() != 1
             || states[0].1 != start.state
         {
@@ -434,6 +531,35 @@ mod tests {
     }
 
     #[test]
+    fn authorization_requires_expected_path_and_pkce() {
+        let valid = format!(
+            "https://github.com/login/oauth/authorize?code_challenge_method=S256&code_challenge={}",
+            "a".repeat(43)
+        );
+        assert!(valid_authorization_url(
+            &Url::parse(&valid).unwrap(),
+            "github"
+        ));
+        for invalid in [
+            "https://github.com/login/oauth/authorize".to_owned(),
+            valid.replace("S256", "plain"),
+            valid.replace("/login/oauth/authorize", "/other"),
+            valid.replace("github.com", "github.com.evil.test"),
+            valid.replace("code_challenge=", "missing="),
+            format!("{valid}&code_challenge_method=S256"),
+        ] {
+            assert!(!valid_authorization_url(
+                &Url::parse(&invalid).unwrap(),
+                "github"
+            ));
+        }
+        assert!(valid_authorization_url(
+            &Url::parse("https://slack.com/oauth/v2/authorize").unwrap(),
+            "slack"
+        ));
+    }
+
+    #[test]
     fn provider_hosts_are_exact_and_unknown_providers_are_rejected() {
         assert_eq!(
             authorization_host("google-calendar"),
@@ -472,7 +598,7 @@ mod tests {
                         assert!(valid_state(&claim));
                         (
                             "200 OK",
-                            serde_json::json!({"state":state,"authorizationUrl":format!("https://www.figma.com/oauth?state={state}")}),
+                            serde_json::json!({"state":state,"authorizationUrl":format!("https://www.figma.com/oauth?state={state}&code_challenge_method=S256&code_challenge={}", "b".repeat(43))}),
                         )
                     }
                     2 | 3 => {

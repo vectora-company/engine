@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 import secrets
 import signal
 import socket
@@ -14,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--services", type=Path, required=True)
+    parser.add_argument("--test-binary", type=Path,
+                        help="Executável de testes Rust já compilado para esta revisão")
     args = parser.parse_args()
     services = args.services.resolve()
     wrangler = services / "node_modules/.bin/wrangler"
@@ -37,12 +39,18 @@ def main():
             f"VECTORA_OAUTH_SECRET={secrets.token_hex(32)}\n"
         )
         (root / ".dev.vars").chmod(0o600)
-        env = dict(os.environ, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV="false",
+        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=services, check=True,
+                                  capture_output=True, text=True, timeout=10).stdout.strip()
+        print(f"Services: {revision}", flush=True)
+        env = {key: value for key, value in os.environ.items()
+               if key in {"PATH", "HOME", "TMPDIR", "LANG", "RUSTUP_HOME", "CARGO_HOME", "LD_LIBRARY_PATH"}
+               or key.startswith("LC_")}
+        env.update(CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV="false",
                    CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0", CARGO_BUILD_JOBS="2")
         state = root / "state"
         def wrangle(*command):
             subprocess.run([str(wrangler), *command, "--local", "--persist-to", str(state)],
-                           cwd=root, env=env, check=True, stdout=subprocess.DEVNULL)
+                           cwd=root, env=env, check=True, stdout=subprocess.DEVNULL, timeout=120)
 
         wrangle("d1", "migrations", "apply", "DB")
         account, device = str(uuid.uuid4()), str(uuid.uuid4())
@@ -81,7 +89,7 @@ def main():
                     raise RuntimeError("Worker local não iniciou")
                 jwk = json.loads(subprocess.check_output(
                     ["node", "-e", "const c=require('node:crypto'); const k=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey.export({format:'jwk'}); process.stdout.write(JSON.stringify(k));"],
-                    cwd=root, env=env))
+                    cwd=root, env=env, timeout=30))
                 # Only the public coordinates belong to the Services enrollment contract.
                 jwk = {key: jwk[key] for key in ("kty", "crv", "x", "y")}
                 request = urllib.request.Request(url + "/engine-devices", method="POST",
@@ -100,9 +108,12 @@ def main():
                     "services::oauth_broker::live_tests::broker_start_and_pending_against_services",
                     "services::credential_sync::tests::restores_encrypted_credential_on_another_device",
                 ):
-                    result = subprocess.run(["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
-                                             test, "--", "--ignored", "--exact", "--test-threads=1"],
-                                            cwd=ROOT, env=test_env, capture_output=True, text=True)
+                    command = ([str(args.test_binary.resolve()), test, "--ignored", "--exact", "--test-threads=1"]
+                               if args.test_binary else
+                               ["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
+                                test, "--", "--ignored", "--exact", "--test-threads=1"])
+                    result = subprocess.run(command,
+                                            cwd=ROOT, env=test_env, capture_output=True, text=True, timeout=1800)
                     print(result.stdout, end="", flush=True)
                     if result.returncode or "1 passed; 0 failed" not in result.stdout:
                         raise RuntimeError(f"Falha em {test}: {result.stderr}")

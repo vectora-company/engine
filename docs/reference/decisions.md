@@ -7,6 +7,9 @@ A Engine usa Laya ou o endpoint de decisões do llama-server para perguntas tipa
 Acrescente ao TOML do servidor um provider e as regras desejadas. O exemplo usa um Laya acessível na rede privada. Ajuste o endereço e classifique a fronteira de rede conforme sua política.
 
 ```toml
+[decisions]
+run_timeout_ms = 60000
+
 [decisions.providers.laya]
 remote = true
 
@@ -21,6 +24,7 @@ api_key = "${LAYA_API_KEY}"
 provider = "laya"
 mode = "shadow"
 min_confidence = 0.7
+positive_threshold = 0.5
 timeout_ms = 5000
 allow_remote = true
 on_failure = "abstain"
@@ -30,7 +34,7 @@ O servidor resolve referências `${VARIAVEL}` no startup. O provider `llama_serv
 
 | Finalidade | Uso no servidor |
 | --- | --- |
-| `tool_risk` | Avalia o efeito e o nome da ferramenta por escala ordinal. Em modo enforced, níveis high e critical bloqueiam a chamada. A política de autorização da ferramenta continua obrigatória. |
+| `tool_risk` | Avalia o efeito, o nome e um resumo limitado dos argumentos por escala ordinal. Somente campos de caminho são enviados como texto; os demais são representados pelo tipo. Em modo enforced, níveis high e critical bloqueiam a chamada. A política de autorização da ferramenta continua obrigatória. |
 | `task_routing` | Com `route_with_decision` na criação da run, escolhe entre os pares de provider e modelo da allowlist. |
 | `subagent_routing` | Aplica a seleção aos filhos quando há regra configurada. |
 | `goal_progress` | Verifica se a resposta final atende ao objetivo original. Uma resposta negativa em modo enforced interrompe a conclusão. |
@@ -71,3 +75,15 @@ Python usa `await decision_evaluate(config, "goal_progress", request)`. TypeScri
 ## Validação
 
 Os testes Rust cobrem validação, limites, privacidade, timeout e modos. Os testes HTTP locais exercitam o bloqueio e a observação no loop do servidor. Os testes de integração com dispositivos dependem de configuração explícita de Laya ou llama-server. Qualidade e calibração das probabilidades dependem do checkpoint e dos dados da aplicação. Avalie em shadow antes de aplicar gates a operações reais.
+
+O prazo `run_timeout_ms` começa na primeira decisão persistida da run e inclui
+o tempo entre decisões. Após o prazo, novas decisões falham com conflito.
+`positive_threshold` define o limiar das decisões booleanas por finalidade.
+A consulta ao histórico aceita os cursores `evaluation` e `consumption`
+retornados nos campos `next_evaluation` e `next_consumption`.
+Em shadow, previsões válidas de baixa confiança também são preservadas.
+
+O prazo de decisão é independente do prazo da chamada ao provider principal.
+A configuração e as credenciais do provider de decisão participam de um
+digest de identidade. Reutilizar uma chave com configuração diferente produz
+conflito e exige uma nova identidade de operação.

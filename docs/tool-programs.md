@@ -65,9 +65,14 @@ ferramenta define executável, argumentos fixos, arquivos permitidos e limites
 de CPU, memória, tempo e saída. A autorização é verificada novamente antes
 da execução. O verificador deve ser repetível e não consumir aprovações.
 
-A chave de idempotência e os argumentos JSON são passados como os dois
-últimos argumentos do processo. A saída padrão deve conter um único valor
-JSON. Falhas de execução exigem reconciliação no diário. O sandbox requer
-bubblewrap, prlimit e namespaces disponíveis. A execução falha se o ambiente
-não oferecer isolamento. Configure apenas comandos confiáveis e evite dados
-sensíveis nos argumentos de processo, que podem ser visíveis ao sistema.
+A entrada padrão recebe um objeto JSON com `idempotency_key` e `arguments`.
+Os argumentos fixos do executável permanecem na linha de comando. A saída
+padrão deve conter um único valor JSON. Falhas de execução exigem reconciliação
+no diário. O sandbox requer bubblewrap, prlimit e namespaces disponíveis.
+A execução falha se o ambiente não oferecer isolamento.
+
+O prazo cobre autorização, efeito e gravação normal. Após um efeito de
+resultado incerto, o diário pode tentar registrar a incerteza por até mais um
+segundo. A queda do emissor do canal de cancelamento interrompe o programa
+por segurança. A execução direta do sandbox distingue falha de execução de
+falha de gravação do diário.

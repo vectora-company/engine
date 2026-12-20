@@ -1,13 +1,13 @@
 name: Stacked PR CI
 
-# This workflow is loaded from the default branch. Keep it free of PR checkouts
-# and commands; the reusable CI runs PR code with contents:read only.
+# Run stacked pull requests with the same read-only CI as main.
 on:
-  pull_request_target:
+  pull_request:
     branches-ignore: [main]
     types: [opened, reopened, synchronize, edited]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: stacked-pr-ci-${{ github.event.pull_request.number }}

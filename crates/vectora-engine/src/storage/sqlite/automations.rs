@@ -581,7 +581,12 @@ impl AutomationHooks {
             .iter()
             .map(|hook| (hook.priority(), hook.id()))
             .collect();
-        let aggregate = format!("automation-hooks:{}", job.id);
+        let revision_id = blake3::hash(
+            &serde_json::to_vec(&(&job.id, &job.recipe.revision))
+                .map_err(|_| LedgerError::InvalidInput)?,
+        )
+        .to_hex();
+        let aggregate = format!("automation-hooks:{revision_id}");
         let payload = serde_json::to_value((
             &job.recipe.revision,
             self.timeout.as_nanos().to_string(),
@@ -616,12 +621,16 @@ impl AutomationHooks {
         context: &AutomationHookContext<'_>,
         claim: &str,
         result: Option<&Value>,
+        deadline: tokio::time::Instant,
     ) -> Result<bool, LedgerError> {
         let phase = if result.is_some() { "after" } else { "before" };
         // Before hooks are evaluated per claim. After hooks are tied to the
         // completed action and survive a later claim.
         let generation = if result.is_some() { "completed" } else { claim };
         for hook in &self.hooks {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
             let digest = blake3::hash(
                 &serde_json::to_vec(&(
                     context.scope,
@@ -642,7 +651,9 @@ impl AutomationHooks {
                 serde_json::from_value::<HookDecision>(event.payload["decision"].clone())
                     .map_err(|_| LedgerError::Storage)?
             } else {
-                let decision = tokio::time::timeout(self.timeout, async {
+                let started = tokio::time::Instant::now();
+                let hook_deadline = deadline.min(started + self.timeout);
+                let decision = tokio::time::timeout_at(hook_deadline, async {
                     match result {
                         Some(result) => hook.after(context, result).await,
                         None => hook.before(context).await,
@@ -650,12 +661,22 @@ impl AutomationHooks {
                 })
                 .await
                 .unwrap_or(HookDecision::Failed);
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let timestamp_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64;
                 ledger.lock().await.append(EventDraft {
                     scope: context.scope.into(), aggregate: aggregate.clone(),
                     event_id: aggregate.clone(), idempotency_key: aggregate,
                     event_type: "automation_hook.v1".into(),
                     payload: serde_json::json!({"job":context.job,"revision":context.recipe_revision,
-                        "index":context.index,"phase":phase,"hook":hook.id(),"decision":decision}),
+                        "index":context.index,"phase":phase,"hook":hook.id(),"decision":decision,
+                        "elapsed_ms":elapsed_ms,"timestamp_ms":timestamp_ms}),
                     expected_version: 0,
                 })?;
                 decision
@@ -815,7 +836,10 @@ pub async fn execute_automation_with_hooks<E: AutomationExecutor>(
             action: &action,
         };
         if let Some(ActionCheckpoint::Completed { result }) = state.job.checkpoints.get(&index) {
-            if !hooks.run(ledger, &context, claim, Some(result)).await? {
+            if !hooks
+                .run(ledger, &context, claim, Some(result), deadline)
+                .await?
+            {
                 return ledger.lock().await.finish_automation(
                     scope,
                     id,
@@ -847,10 +871,12 @@ pub async fn execute_automation_with_hooks<E: AutomationExecutor>(
                 id,
                 state.version,
                 claim,
-                AutomationFinish::Failed(serde_json::json!({"code":"hook_denied"})),
+                AutomationFinish::Failed(
+                    serde_json::json!({"code":"executor_authorization_denied"}),
+                ),
             );
         }
-        if !hooks.run(ledger, &context, claim, None).await? {
+        if !hooks.run(ledger, &context, claim, None, deadline).await? {
             return ledger.lock().await.finish_automation(
                 scope,
                 id,
@@ -903,7 +929,10 @@ pub async fn execute_automation_with_hooks<E: AutomationExecutor>(
                         .await
                         .cancel_automation(scope, id, state.version);
                 }
-                if !hooks.run(ledger, &context, claim, Some(&result)).await? {
+                if !hooks
+                    .run(ledger, &context, claim, Some(&result), deadline)
+                    .await?
+                {
                     return ledger.lock().await.finish_automation(
                         scope,
                         id,

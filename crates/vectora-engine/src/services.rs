@@ -344,6 +344,16 @@ impl ServicesClient {
         Ok(url)
     }
 
+    fn retry_delay(attempt: u32) -> Duration {
+        let mut random = [0u8; 1];
+        let jitter = if getrandom::fill(&mut random).is_ok() {
+            u64::from(random[0]) % 51
+        } else {
+            0
+        };
+        Duration::from_millis(100 * (1_u64 << attempt.min(2)) + jitter)
+    }
+
     async fn get(&self, url: Url) -> Result<Vec<u8>, ServicesError> {
         // Only reads are retried. Mutations may have reached the server even
         // when the response is lost and must be reconciled by the caller.
@@ -369,7 +379,7 @@ impl ServicesClient {
                                         _ => return Self::read_response(response).await,
                                     }
                                 }
-                                None => Duration::from_millis(100 * (1 << attempt)),
+                                None => Self::retry_delay(attempt),
                             };
                             drop(response);
                             tokio::time::sleep(delay).await;
@@ -378,7 +388,7 @@ impl ServicesClient {
                         return Self::read_response(response).await;
                     }
                     Err(_) if attempt < 2 => {
-                        tokio::time::sleep(Duration::from_millis(100 * (1 << attempt))).await;
+                        tokio::time::sleep(Self::retry_delay(attempt)).await;
                     }
                     Err(_) => return Err(ServicesError::Transport),
                 }

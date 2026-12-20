@@ -51,11 +51,15 @@ pub(super) struct ServerMetrics {
 
 impl ServerMetrics {
     pub(super) fn start(&self, run: &str, operation: &str) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry((run.into(), operation.into()))
-            .or_insert_with(Instant::now);
+        const MAX_PENDING: usize = 8192;
+        let now = Instant::now();
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|_, started| {
+            now.duration_since(*started) < std::time::Duration::from_secs(3600)
+        });
+        if run.len() <= 256 && operation.len() <= 512 && pending.len() < MAX_PENDING {
+            pending.entry((run.into(), operation.into())).or_insert(now);
+        }
     }
 
     pub(super) fn finish(&self, run: &str, operation: &str, metric: &DurationMetric) {
@@ -114,6 +118,7 @@ impl ServerMetrics {
             "tool":self.tool.snapshot(), "approval":self.approval.snapshot(),
             "input_tokens":self.input_tokens.load(Ordering::Relaxed),
             "output_tokens":self.output_tokens.load(Ordering::Relaxed),
+            "reported_cost_unit":"provider_defined",
             "reported_cost_samples":self.reported_cost_samples.load(Ordering::Relaxed),
             "reported_cost":f64::from_bits(self.cost_bits.load(Ordering::Relaxed))
         })

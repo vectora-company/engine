@@ -107,7 +107,10 @@ do cliente foi 11.664 KiB. A medição do servidor não foi coletada.
 A tentativa contra o celular configurado expirou. O peer Tailscale estava
 offline. Repita a suíte com o celular conectado para validar esse ambiente.
 
-Uma capacidade verificada exige uma referência de evidência não vazia no perfil.
+Uma capacidade marcada como `Verified` exige referência de evidência não vazia
+mesmo quando `require_verified` é falso. Nesse modo, `Declared` pode ser aceita
+como declaração explícita do host. Um registro `Verified` sem evidência é inválido
+para roteamento.
 ### Revalidação do crate completo
 
 Na revisão `1afd7c3`, o teste opt-in com os pesos e tokenizer de referência
@@ -131,3 +134,14 @@ estava inacessível durante esta execução.
 
 Para repetir, inicie o llama-server com o modelo e uma chave local, configure
 `AI_BASE_URL`, `AI_MODEL` e `AI_API_KEY` e execute os comandos acima.
+
+
+Para repetir a referência remota com o ambiente configurado:
+
+```sh
+set -a
+source .env
+set +a
+cargo run -p vectora-engine --example llama_device_reference --locked
+cargo test -p vectora-engine --test llama_server_device --locked -- --ignored --test-threads=1
+```
