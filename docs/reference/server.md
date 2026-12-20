@@ -111,3 +111,30 @@ SSE desconectado não cancela a run. Os eventos v2 preservam envelope, sequênci
 ## Limites da primeira versão
 
 O bearer é uma credencial de serviço compartilhada, não identidade de produto, RBAC ou isolamento por usuário. Providers configurados são protocolos individuais; fallback entre providers não é automático. O servidor não promete exactly-once, não afirma que o cancelamento local parou uma geração remota e exige reconciliação explícita quando o estado de efeito é incerto. Providers reais são necessários para uma integração externa; testes de rota devem usar stores temporários e não dependem de rede pública.
+
+## Operação e observabilidade
+
+`GET /health/live` verifica o processo HTTP. `GET /health/ready` verifica o SQLite local e os probes marcados como obrigatórios. Os probes são opcionais, executam GET com timeout, não seguem redirecionamentos e têm cache de cinco segundos. Sem probes, readiness depende apenas do SQLite. Configure somente endpoints confiáveis, sem credenciais na URL.
+
+```toml
+observe_provider_stream = true
+
+[readiness_probes.model]
+url = "http://127.0.0.1:8080/health"
+timeout_ms = 1000
+required = false
+```
+
+As rotas abaixo exigem o bearer de serviço.
+
+| Rota | Conteúdo |
+| --- | --- |
+| `GET /v1/operations/status` | Contadores e duração agregada de admissão, provider, ferramentas e aprovações, tokens, custo informado pelo provider e recuperações. |
+| `GET /v1/operations/dependencies` | Estado dos probes por nome, duração e obrigatoriedade. |
+| `GET /v1/runs/{run_id}/operations` | Identidade da run, escopo, política, versão, flags e seleções de modelo persistidas. |
+
+As métricas são locais ao processo e reiniciam com ele. Admissão é imediata, sem fila interna. Rejeições por capacidade são contadas separadamente. A duração de ferramenta e aprovação é medida enquanto o processo permanece ativo, portanto um reinício pode perder a amostra. Custo só é somado quando o provider informa um valor válido, na unidade fornecida por ele.
+
+Com `observe_provider_stream`, providers OpenAI-compatible e nativos usam streaming interno para medir o primeiro conteúdo observável, incluindo texto, raciocínio ou chamada de ferramenta. O evento de saída observada é persistido antes de continuar a leitura. Candle e chamadas não streaming não fornecem essa medida. A resposta da run continua seguindo o contrato existente.
+
+O token de serviço autoriza o host para um escopo configurado. O host deve autenticar o usuário e fornecer a identidade e a política confiáveis. Execute uma instância e credenciais por escopo. Para acesso remoto, termine TLS em um proxy confiável e restrinja acesso de rede. Um arquivo `service_token_file` permite rotação atômica sem reiniciar o servidor. Evite colocar prompts, tokens e dados pessoais em identificadores, nomes de probes e nomes de modelo.
