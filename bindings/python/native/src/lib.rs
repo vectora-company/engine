@@ -481,6 +481,18 @@ fn import_skill_markdown_json(document: &str, kind: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
+fn import_vectora_oauth_variables_json(
+    token_variable: &str,
+    variables_json: &str,
+) -> PyResult<String> {
+    let variables =
+        serde_json::from_str(variables_json).map_err(|_| py_error("invalid OAuth variables"))?;
+    let token = vectora_engine::oauth::import_vectora_oauth_variables(token_variable, &variables)
+        .map_err(py_error)?;
+    encode_json(&token)
+}
+
+#[pyfunction]
 fn validate_installed_skills_json(candidates_json: &str) -> PyResult<String> {
     let candidates =
         serde_json::from_str(candidates_json).map_err(|_| py_error("invalid skill candidates"))?;
@@ -3407,6 +3419,10 @@ fn fallback_chat_stream_start_ephemeral<'py>(
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOAuthStates>()?;
     module.add_function(wrap_pyfunction!(import_skill_markdown_json, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        import_vectora_oauth_variables_json,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(validate_installed_skills_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_contract_version, module)?)?;
     module.add_function(wrap_pyfunction!(evidence_gate_contract_version, module)?)?;
