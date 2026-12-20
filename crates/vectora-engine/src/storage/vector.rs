@@ -1423,22 +1423,20 @@ mod tests {
 
     #[tokio::test]
     async fn qdrant_collection_and_records_survive_service_restart() {
-        let (Ok(endpoint), Ok(container)) = (
-            std::env::var("VECTORA_TEST_QDRANT_URL"),
-            std::env::var("VECTORA_TEST_QDRANT_CONTAINER"),
-        ) else {
+        let Ok(endpoint) = std::env::var("VECTORA_TEST_QDRANT_URL") else {
             return;
         };
-        if std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err() {
-            return;
-        }
-        assert!(
-            !container.is_empty()
-                && container
+        let container = std::env::var("VECTORA_TEST_QDRANT_CONTAINER").unwrap_or_default();
+        if std::env::var("VECTORA_TEST_RESTART_CONTROL").is_err() {
+            if std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err() || container.is_empty() {
+                return;
+            }
+            assert!(
+                container
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'),
-            "test container name must be a plain Podman identifier"
-        );
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            );
+        }
         let store = QdrantStore::new(&endpoint, None).unwrap();
         let collection = format!(
             "restart_{}_{}",
@@ -1456,11 +1454,7 @@ mod tests {
             .await
             .unwrap();
 
-        let status = std::process::Command::new("podman")
-            .args(["restart", "-t", "5", &container])
-            .status()
-            .expect("podman is required for the opt-in Qdrant restart test");
-        assert!(status.success(), "podman restart {container} failed");
+        assert!(super::super::restart_test_service("qdrant", &container).await);
 
         let mut recovered = false;
         for _ in 0..60 {
