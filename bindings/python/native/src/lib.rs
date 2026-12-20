@@ -472,6 +472,15 @@ impl PyOAuthStates {
 }
 
 #[pyfunction]
+fn import_skill_markdown_json(document: &str, kind: &str) -> PyResult<String> {
+    let kind = serde_json::from_value(serde_json::json!(kind))
+        .map_err(|_| py_error("invalid skill kind"))?;
+    let package =
+        vectora_engine::skills::SkillPackage::from_markdown(document, kind).map_err(py_error)?;
+    encode_json(&package)
+}
+
+#[pyfunction]
 fn validate_installed_skills_json(candidates_json: &str) -> PyResult<String> {
     let candidates =
         serde_json::from_str(candidates_json).map_err(|_| py_error("invalid skill candidates"))?;
@@ -3397,6 +3406,7 @@ fn fallback_chat_stream_start_ephemeral<'py>(
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyOAuthStates>()?;
+    module.add_function(wrap_pyfunction!(import_skill_markdown_json, module)?)?;
     module.add_function(wrap_pyfunction!(validate_installed_skills_json, module)?)?;
     module.add_function(wrap_pyfunction!(run_contract_version, module)?)?;
     module.add_function(wrap_pyfunction!(evidence_gate_contract_version, module)?)?;

@@ -2257,3 +2257,14 @@ test("shared media contract checks digest", async () => {
     assert.equal(prepared.decisions[0].mode, entry.mode, entry.name);
   }
 });
+
+
+test("imports skill markdown through the Rust contract", async () => {
+  const { importSkillMarkdown } = await import("../dist/index.js");
+  const document = "---\nname: review\ndescription: Review\nversion: '1.0.0'\n---\nReview code.";
+  const packageValue = importSkillMarkdown(document);
+  assert.equal(packageValue.name, "review");
+  assert.equal(packageValue.kind, "skill");
+  assert.equal(packageValue.integrity.length, 64);
+  assert.throws(() => importSkillMarkdown(document.replace("1.0.0", "bad")));
+});
