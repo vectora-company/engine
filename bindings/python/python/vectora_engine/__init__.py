@@ -1332,6 +1332,19 @@ async def laya_health(settings: JsonObject) -> dict[str, Any]:
     )
 
 
+async def decision_evaluate(
+    config: JsonObject, purpose: str, request: JsonObject
+) -> dict[str, Any]:
+    """Evaluate a decision using the shared Engine policy."""
+    return json.loads(
+        await _native.decision_evaluate(
+            json.dumps(config, separators=(",", ":")),
+            json.dumps(purpose),
+            json.dumps(request, separators=(",", ":")),
+        )
+    )
+
+
 async def laya_decide(settings: JsonObject, request: JsonObject) -> dict[str, Any]:
     """Run a typed text decision through Laya's native `/v1/systemone` API."""
     return json.loads(
@@ -1775,6 +1788,7 @@ __all__ = [
     "chat_stream_ephemeral",
     "conversation_store_contract_version",
     "create_run",
+    "decision_evaluate",
     "embed",
     "embedding_contract_version",
     "evaluate_verification",

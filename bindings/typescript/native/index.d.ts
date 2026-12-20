@@ -186,6 +186,7 @@ export declare function kvWatchReceive(
   timeoutMs: number,
 ): Promise<string>;
 
+export declare function decisionEvaluate(configJson: string, purposeJson: string, requestJson: string): Promise<string>
 export declare function layaDecide(
   settingsJson: string,
   requestJson: string,

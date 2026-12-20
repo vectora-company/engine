@@ -15,6 +15,7 @@ Este diretório documenta a implementação presente no checkout e organiza refe
 | [Bindings](reference/bindings.md)            | Superfícies Python e TypeScript/Node, build e limites de equivalência.                            |
 | [CLI](reference/cli.md)                      | `engine-cli`, comandos, providers do wizard e tratamento local da configuração.                   |
 | [Servidor](reference/server.md)              | `vectora-engine-server`, configuração segura, API HTTP v1, runs, SSE, tools e recuperação.         |
+| [Modelos de decisão](reference/decisions.md) | Políticas SystemOne, integração ao runtime e contratos de auditoria. |
 | [Desenvolvimento](development.md)            | Requisitos, SCons, build, lint, testes, CI e serviços condicionais.                               |
 
 ## Documentos de trabalho consolidados

@@ -30,6 +30,7 @@ from vectora_engine import (
     conversation_event_contract_version,
     conversation_store_contract_version,
     create_run,
+    decision_evaluate,
     embed,
     embedding_contract_version,
     evaluate_verification,
@@ -4172,3 +4173,16 @@ def test_shared_media_contract() -> None:
             prepare_chat_content("openai", "fixture-model", [case["part"]], assets)
         )
         assert prepared["decisions"][0]["mode"] == case["mode"], case["name"]
+
+
+def test_governed_decision_binding_without_configured_rule() -> None:
+    result = asyncio.run(
+        decision_evaluate(
+            {"providers": {}, "rules": {}},
+            "tool_risk",
+            {"state": "private", "questions": {"decision": {"type": "noul"}}},
+        )
+    )
+    assert result["audit"]["status"] == "not_configured"
+    assert result["answers"] is None
+    assert "private" not in json.dumps(result)
