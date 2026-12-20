@@ -76,6 +76,18 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(report["reported_usage"]["cached_input_tokens"], 4)
         self.assertIsNone(report["cost_per_approved"])
 
+    def test_concurrent_attempts_have_independent_proxies(self):
+        from concurrent.futures import ThreadPoolExecutor
+        task = {"id": "test", "prompt": "", "pattern": "391"}
+        command = ["python3", "-c", "print(391)"]
+        def attempt(index):
+            return compare.run_attempt("http://127.0.0.1:1", "", {}, pathlib.Path("."),
+                                       "common", "engine", command, task, index)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rows = list(pool.map(attempt, range(5)))
+        self.assertTrue(all(row["approved"] and not row["requests"] for row in rows))
+        self.assertEqual([row["repetition"] for row in rows], list(range(5)))
+
     def test_example_configuration(self):
         config = json.loads(pathlib.Path(__file__).with_name("example.json").read_text())
         self.assertEqual(set(config["agents"]), {"engine", "goose", "opencode"})
