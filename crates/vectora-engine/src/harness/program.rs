@@ -71,6 +71,31 @@ pub enum ProgramError {
     Uncertain(usize),
 }
 
+/// Count encoded bytes without allocating a second copy of potentially large values.
+pub(crate) fn encoded_size<T: Serialize + ?Sized>(
+    value: &T,
+    limit: usize,
+) -> Result<usize, ProgramError> {
+    struct Counter {
+        remaining: usize,
+    }
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len())
+                .ok_or_else(|| std::io::Error::other("size limit"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter { remaining: limit };
+    serde_json::to_writer(&mut counter, value).map_err(|_| ProgramError::Limit)?;
+    Ok(limit - counter.remaining)
+}
+
 /// Implementations must check current identity, resource policy and approval for
 /// each invocation. The host durably records Started before allowing an effect,
 /// and reconciles unfinished records before resuming a program.
@@ -109,10 +134,7 @@ pub async fn execute_tool_program<H: ProgramHost>(
         || limits.timeout_ms > 1_800_000
         || program.steps.is_empty()
         || program.steps.len() > limits.max_steps
-        || serde_json::to_vec(program)
-            .map_err(|_| ProgramError::Invalid)?
-            .len()
-            > limits.max_bytes
+        || encoded_size(program, limits.max_bytes).is_err()
     {
         return Err(ProgramError::Invalid);
     }
@@ -138,19 +160,13 @@ pub async fn execute_tool_program<H: ProgramHost>(
             return Err(ProgramError::Cancelled);
         }
         let mut arguments = step.arguments.clone();
-        let mut argument_bytes = serde_json::to_vec(&arguments)
-            .map_err(|_| ProgramError::Invalid)?
-            .len();
+        let mut argument_bytes = encoded_size(&arguments, limits.max_bytes)?;
         for input in &step.inputs {
             let value = results[input.step]
                 .pointer(&input.pointer)
                 .ok_or(ProgramError::Invalid)?;
             argument_bytes = argument_bytes
-                .checked_add(
-                    serde_json::to_vec(value)
-                        .map_err(|_| ProgramError::Limit)?
-                        .len(),
-                )
+                .checked_add(encoded_size(value, limits.max_bytes)?)
                 .ok_or(ProgramError::Limit)?;
             if argument_bytes > limits.max_bytes {
                 return Err(ProgramError::Limit);
@@ -176,41 +192,59 @@ pub async fn execute_tool_program<H: ProgramHost>(
             return Err(ProgramError::Denied);
         }
         let key = format!("{}:{index}", program.id);
-        host.record(
-            &program.id,
-            ProgramRecord::Started {
-                index,
-                idempotency_key: key.clone(),
-            },
-        )
-        .await?;
+        // A timed-out write may have committed. Never invoke after an
+        // unconfirmed Started record.
+        let started = tokio::select! {
+            biased;
+            _ = cancelled.changed() => false,
+            _ = tokio::time::sleep_until(deadline) => false,
+            result = host.record(&program.id, ProgramRecord::Started {
+                index, idempotency_key: key.clone(),
+            }) => { result?; true },
+        };
+        if !started {
+            return Err(ProgramError::Uncertain(index));
+        }
+        if *cancelled.borrow() || tokio::time::Instant::now() >= deadline {
+            return Err(ProgramError::Uncertain(index));
+        }
         let outcome = tokio::select! {
             _ = cancelled.changed() => None,
             _ = tokio::time::sleep_until(deadline) => None,
             result = host.invoke(&step.tool, arguments, &key) => result.ok(),
         };
         let Some(result) = outcome else {
-            host.record(&program.id, ProgramRecord::Uncertain { index })
-                .await?;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                host.record(&program.id, ProgramRecord::Uncertain { index }),
+            )
+            .await;
             return Err(ProgramError::Uncertain(index));
         };
-        let size = serde_json::to_vec(&result)
-            .map_err(|_| ProgramError::Limit)?
-            .len();
-        used = used.checked_add(size).ok_or(ProgramError::Limit)?;
-        if used > limits.max_bytes {
-            host.record(&program.id, ProgramRecord::Uncertain { index })
-                .await?;
+        let size = match encoded_size(&result, limits.max_bytes - used) {
+            Ok(size) => size,
+            Err(_) => {
+                // Started remains durable even if recording the uncertainty fails.
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    host.record(&program.id, ProgramRecord::Uncertain { index }),
+                )
+                .await;
+                return Err(ProgramError::Uncertain(index));
+            }
+        };
+        used += size;
+        let completed = tokio::select! {
+            biased;
+            _ = cancelled.changed() => false,
+            _ = tokio::time::sleep_until(deadline) => false,
+            result = host.record(&program.id, ProgramRecord::Completed {
+                index, result: result.clone(),
+            }) => result.is_ok(),
+        };
+        if !completed {
             return Err(ProgramError::Uncertain(index));
         }
-        host.record(
-            &program.id,
-            ProgramRecord::Completed {
-                index,
-                result: result.clone(),
-            },
-        )
-        .await?;
         results.push(result);
     }
     Ok(results)
@@ -312,6 +346,42 @@ mod tests {
         assert!(matches!(
             execute_tool_program(&p, limits(), &host, rx).await,
             Err(ProgramError::Invalid)
+        ));
+    }
+    struct SlowHost;
+    #[async_trait::async_trait]
+    impl ProgramHost for SlowHost {
+        async fn authorize(&self, _: &str, _: &Value) -> bool {
+            true
+        }
+        async fn record(&self, _: &str, _: ProgramRecord) -> Result<(), ProgramError> {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok(())
+        }
+        async fn invoke(&self, _: &str, _: Value, _: &str) -> Result<Value, ProgramError> {
+            panic!("effect must not run before durable recording")
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_record_never_starts_an_effect() {
+        let (_cancel, rx) = watch::channel(false);
+        let mut limits = limits();
+        limits.timeout_ms = 20;
+        assert!(matches!(
+            execute_tool_program(&program(&["write"]), limits, &SlowHost, rx).await,
+            Err(ProgramError::Uncertain(0))
+        ));
+    }
+
+    #[test]
+    fn encoded_size_enforces_exact_limit() {
+        let value = json!({"x":"abc"});
+        let len = serde_json::to_vec(&value).unwrap().len();
+        assert_eq!(encoded_size(&value, len).unwrap(), len);
+        assert!(matches!(
+            encoded_size(&value, len - 1),
+            Err(ProgramError::Limit)
         ));
     }
 }

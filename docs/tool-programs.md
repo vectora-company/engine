@@ -37,3 +37,22 @@ A CLI usa a mesma lista de ferramentas de leitura da conversa. Reexecutar
 o mesmo programa e escopo reutiliza os resultados concluídos. Uma alteração
 de conteúdo exige outro ID. A CLI interrompe a execução se houver um efeito
 incerto. A reconciliação é feita pelo host Rust.
+
+## Limites de execução
+
+O interpretador aceita no máximo 1.024 passos, 16 MiB de JSON e 30 minutos.
+A política fornecida pelo host pode reduzir esses limites. A quantidade de
+passos limita o trabalho do interpretador, que não executa laços ou código
+arbitrário. O limite de bytes é aplicado também aos resultados acumulados e
+aos argumentos resolvidos, usando contagem durante a serialização.
+
+O prazo cobre autorização, registro e invocação assíncronos. Uma gravação
+interrompida pode ter sido efetivada. O host deve consultar o diário antes de
+retomar. Um efeito iniciado sem confirmação final exige reconciliação.
+
+Os limites de CPU e memória do processo que executa uma ferramenta são
+responsabilidade do adaptador confiável. Ferramentas externas não confiáveis
+devem executar em processo isolado com limites do sistema operacional.
+O sandbox Linux de workspace oferece limites de CPU, memória, tempo e saída
+para comandos explicitamente autorizados. A disponibilidade depende de
+bubblewrap e dos namespaces do sistema.

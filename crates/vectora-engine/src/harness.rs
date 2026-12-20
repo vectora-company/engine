@@ -39,6 +39,7 @@ pub use policy::{
 pub use policy::{
     ResourcePolicy, ResourceRule, ResourceToolRule, authorize_tool_dispatch_with_resources,
 };
+pub(crate) use program::encoded_size;
 pub use program::{
     ProgramError, ProgramHost, ProgramInput, ProgramLimits, ProgramRecord, ProgramStep,
     TOOL_PROGRAM_VERSION, ToolProgram, execute_tool_program,
