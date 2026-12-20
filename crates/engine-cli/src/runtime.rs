@@ -153,6 +153,9 @@ pub(crate) struct TurnIdentity<'a> {
     pub run_id: String,
 }
 
+type ProjectionRecorder<'a> =
+    dyn FnMut(&vectora_engine::context_window::ContextSnapshot) -> Result<(), Box<dyn Error>> + 'a;
+
 pub(crate) async fn turn(
     client: &ChatClient,
     config: &ChatConfig,
@@ -160,7 +163,7 @@ pub(crate) async fn turn(
     identity: TurnIdentity<'_>,
     history: &mut Vec<Message>,
     max_tool_turns: usize,
-    projections: &mut Vec<vectora_engine::context_window::ContextProjection>,
+    record_projection: &mut ProjectionRecorder<'_>,
 ) -> Result<(), Box<dyn Error>> {
     let TurnIdentity { thread_id, run_id } = identity;
     let turn_id = format!("{run_id}-turn");
@@ -258,9 +261,13 @@ pub(crate) async fn turn(
         request.messages.splice(0..0, skill_messages.clone());
         request.tools = definitions.clone();
         if let Some(budget) = context_budget {
-            projections.push(
-                vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)?,
-            );
+            let source = request.messages.clone();
+            let projection =
+                vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)?;
+            record_projection(&vectora_engine::context_window::ContextSnapshot {
+                projection,
+                source,
+            })?;
         }
         let mut stream = client.stream(request).await?;
         let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&turn_id))?;
@@ -881,7 +888,7 @@ for line in sys.stdin:
             },
             &mut history,
             2,
-            &mut Vec::new(),
+            &mut |_| Ok(()),
         )
         .await
         .unwrap();
