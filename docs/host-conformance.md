@@ -15,6 +15,16 @@ em Go cobre versão, sequência e correlações, e o runtime Rust continua respo
 pelas demais invariantes do payload. A disponibilidade de operações de
 persistência e mídia depende do host e do backend configurado.
 
-Execute `go test ./...` em `bindings/go`. Os testes de bindings nativos
-requerem seus ambientes de desenvolvimento e os comandos documentados em
-`bindings/python/README.md` e `bindings/typescript/README.md`.
+Os bindings Go estão congelados por decisão do projeto. A coluna Go descreve
+o contrato existente e fica fora da validação ativa.
+
+Com as extensões nativas Python e TypeScript compiladas e instaladas, execute
+
+```sh
+python tests/run_active_host_conformance.py
+```
+
+O comando usa o Python do ambiente ativo, executa os testes Rust, Python e
+TypeScript e retorna falha se qualquer host falhar. Os testes usam fixtures e
+servidores HTTP locais. Migração de dados e validação dos produtos completos
+exigem testes próprios nos repositórios consumidores.
