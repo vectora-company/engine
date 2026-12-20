@@ -1,0 +1,24 @@
+{
+  "platform": "Linux",
+  "kernel": "7.3.9-arch1-1",
+  "clock_ticks": 100,
+  "repetitions": 5,
+  "concurrency": 3,
+  "agents": [
+    "engine",
+    "goose",
+    "opencode"
+  ],
+  "tasks": [
+    "arithmetic",
+    "reasoning",
+    "merge-intervals",
+    "normalize-tags"
+  ],
+  "versions": {
+    "engine": "engine-cli 0.0.1",
+    "goose": "1.63.0",
+    "opencode": "opencode v2.5.1"
+  },
+  "model": "qwen-local"
+}
