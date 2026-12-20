@@ -106,3 +106,5 @@ referência passou nos quatro testes HTTP. O exemplo registrou 616 ms totais,
 do cliente foi 11.664 KiB. A medição do servidor não foi coletada.
 A tentativa contra o celular configurado expirou. O peer Tailscale estava
 offline. Repita a suíte com o celular conectado para validar esse ambiente.
+
+Uma capacidade verificada exige uma referência de evidência não vazia no perfil.
