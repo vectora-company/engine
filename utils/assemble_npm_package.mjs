@@ -15,8 +15,19 @@ const platforms = [
 ];
 const native = join(destination, "native");
 await mkdir(native, { recursive: true });
+const manifest = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
+const packageName = manifest.name;
+if (!packageName || !manifest.version) throw new Error("Package name and version are required");
 let exports;
 const binaries = {};
+const optionalDependencies = {};
+const targets = {
+  "linux-x64-gnu": { os: "linux", cpu: "x64", libc: "glibc" },
+  "linux-arm64-gnu": { os: "linux", cpu: "arm64", libc: "glibc" },
+  "win32-x64-msvc": { os: "win32", cpu: "x64" },
+  "darwin-x64": { os: "darwin", cpu: "x64" },
+  "darwin-arm64": { os: "darwin", cpu: "arm64" },
+};
 for (const platform of platforms) {
   const source = join(artifacts, `npm-${platform}`);
   const files = await readdir(join(source, "native"));
@@ -32,10 +43,20 @@ for (const platform of platforms) {
   if (!names.length || new Set(names).size !== names.length) throw new Error(`Invalid exports for ${platform}`);
   if (exports && names.join("\n") !== exports.join("\n")) throw new Error(`Native exports differ on ${platform}`);
   exports = names;
-  await copyFile(join(source, "native", binary), join(native, binary));
+  const platformPackage = packageName + "-" + platform;
+  const platformDir = join(destination, "platforms", platform);
+  await mkdir(platformDir, { recursive: true });
+  await copyFile(join(source, "native", binary), join(platformDir, binary));
+  const target = targets[platform];
+  await writeFile(join(platformDir, "package.json"), JSON.stringify({
+    name: platformPackage, version: manifest.version, license: manifest.license,
+    main: binary, files: [binary], os: [target.os], cpu: [target.cpu],
+    ...(target.libc ? { libc: [target.libc] } : {}),
+  }, null, 2) + "\n");
+  optionalDependencies[platformPackage] = manifest.version;
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(join(native, binary))) hash.update(chunk);
-  binaries[platform] = { file: binary, sha256: hash.digest("hex") };
+  for await (const chunk of createReadStream(join(platformDir, binary))) hash.update(chunk);
+  binaries[platform] = { file: binary, package: platformPackage, sha256: hash.digest("hex") };
   if (platform === platforms[0]) {
     await cp(join(source, "dist"), join(destination, "dist"), { recursive: true });
     await copyFile(join(source, "native", "index.d.ts"), join(native, "index.d.ts"));
@@ -56,11 +77,12 @@ const target = targets[process.platform + ":" + process.arch];
 if (!target || (process.platform === "linux" && !process.report?.getReport().header.glibcVersionRuntime)) {
   throw new Error("Unsupported Vectora Engine platform: " + process.platform + "/" + process.arch);
 }
-const binding = createRequire(import.meta.url)("./vectora_engine." + target + ".node");
+const binding = createRequire(import.meta.url)("${packageName}-" + target);
 `;
 await writeFile(join(native, "index.js"), loader + 'export const __napiBindingTarget = "native";\n' + exports.map((name) =>
   `export const ${name} = binding.${name};\n`).join(""));
-const manifest = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
+manifest.optionalDependencies = optionalDependencies;
+await writeFile(join(destination, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 await writeFile(join(native, "manifest.json"), JSON.stringify({
   schema_version: 1, package_version: manifest.version, binaries,
 }, null, 2) + "\n");

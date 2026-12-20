@@ -11,7 +11,7 @@ const platforms = ["linux-x64-gnu", "linux-arm64-gnu", "win32-x64-msvc", "darwin
 async function fixture(root) {
   const destination = join(root, "package");
   await mkdir(destination);
-  await writeFile(join(destination, "package.json"), '{"version":"1.2.3"}');
+  await writeFile(join(destination, "package.json"), '{"name":"@vectora/engine","version":"1.2.3"}');
   for (const target of platforms) {
     const dir = join(root, "artifacts", "npm-" + target);
     await mkdir(join(dir, "native"), { recursive: true });
@@ -43,7 +43,7 @@ test("assembled loader selects each supported native target and verifies manifes
         createRequire: () => (path) => ({ path, chatContractVersion: () => 1 }),
       });
       assert.equal(selected.target, platforms[index]);
-      assert.equal(selected.binding.path, "./vectora_engine." + platforms[index] + ".node");
+      assert.equal(selected.binding.path, "@vectora/engine-" + platforms[index]);
     }
     assert.throws(() => runInNewContext(loader, {
       process: { platform: "linux", arch: "x64", report: { getReport: () => ({ header: {} }) } },
@@ -52,6 +52,9 @@ test("assembled loader selects each supported native target and verifies manifes
     const manifest = JSON.parse(await readFile(join(destination, "native/manifest.json"), "utf8"));
     assert.equal(manifest.package_version, "1.2.3");
     for (const target of platforms) {
+      const platform = JSON.parse(await readFile(join(destination, "platforms", target, "package.json"), "utf8"));
+      assert.equal(platform.name, "@vectora/engine-" + target);
+      assert.equal(manifest.binaries[target].package, platform.name);
       assert.equal(manifest.binaries[target].sha256, createHash("sha256").update(target).digest("hex"));
     }
   } finally {

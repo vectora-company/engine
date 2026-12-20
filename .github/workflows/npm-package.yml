@@ -86,6 +86,13 @@ jobs:
         run: node utils/assemble_npm_package.mjs artifacts bindings/typescript
       - name: Verify isolated npm publication
         run: node utils/verify_npm_registry.mjs bindings/typescript
+      - name: Pack platform packages
+        working-directory: bindings/typescript
+        shell: bash
+        run: |
+          for platform in linux-x64-gnu linux-arm64-gnu win32-x64-msvc darwin-x64 darwin-arm64; do
+            npm pack "./platforms/$platform" --pack-destination .
+          done
       - name: Verify tarball and installation
         working-directory: bindings/typescript
         shell: bash
@@ -126,5 +133,6 @@ jobs:
         run: |
           mkdir smoke
           cd smoke
-          npm install --ignore-scripts --no-audit --no-fund ../artifacts/*.tgz
+          platform="$(node -p '({"linux:x64":"linux-x64-gnu","linux:arm64":"linux-arm64-gnu","win32:x64":"win32-x64-msvc","darwin:x64":"darwin-x64","darwin:arm64":"darwin-arm64"})[process.platform + ":" + process.arch]')"
+          npm install --ignore-scripts --omit=optional --no-audit --no-fund ../artifacts/vectora-engine-[0-9]*.tgz "../artifacts/vectora-engine-${platform}-"*.tgz
           node ../utils/smoke_npm_package.mjs

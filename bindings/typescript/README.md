@@ -68,26 +68,28 @@ Dados sensíveis de respostas do provider são redigidos. Repetições de opera�
 
 ## Versão e distribuição
 
-O manifest deste checkout declara `@vectora/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote (`dist`, loaders/declarations nativos e binários `.node`). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.
+O manifest deste checkout declara `@vectora/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote principal (`dist` e loaders e declarações nativos). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.
 
 ## Distribuição npm
 
-O pacote `@vectora/engine` contém o JavaScript, as declarações TypeScript e
-addons N-API para Linux glibc x64/ARM64, Windows x64 e macOS x64/ARM64.
+O pacote `@vectora/engine` contém o JavaScript e as declarações TypeScript.
+Os addons N-API são distribuídos em pacotes opcionais por plataforma para
+Linux glibc x64/ARM64, Windows x64 e macOS x64/ARM64.
 A versão do pacote é independente da versão do workspace Rust. A compatibilidade
 dos contratos é verificada pelos testes da binding. Node.js 22.13 ou superior
 é exigido pelo pacote.
 
 O workflow `npm package verification` constrói e testa cada addon na plataforma
 correspondente, monta o tarball e verifica a instalação em um projeto isolado.
-A montagem gera um loader por plataforma e `native/manifest.json` com a versão
+A montagem gera um loader que seleciona o pacote da plataforma e
+`native/manifest.json` com a versão
 do pacote e SHA-256 de cada addon. O CI instala o tarball final em cada alvo,
 confere o digest do addon local e carrega os exports nativos. Os digests
 detectam alterações nos arquivos e não autenticam a origem do pacote.
 A etapa `node utils/verify_npm_registry.mjs bindings/typescript`, executada na
 raiz após montar os addons, publica e instala o pacote em um registro descartável
 de loopback, verifica a importação e chama contratos nativos. O workflow também
-executa `npm publish --dry-run`. A publicação de produção exige um
-release autorizado e credenciais da organização npm. Em plataformas sem addon
+executa `npm publish --dry-run`. A publicação de produção exige publicar primeiro os pacotes de plataforma e
+depois o pacote principal, com credenciais da organização npm. Em plataformas sem addon
 compatível, compile a binding a partir do código-fonte com Rust e as dependências
 de desenvolvimento do repositório.

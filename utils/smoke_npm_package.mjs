@@ -20,7 +20,9 @@ if (manifest.schema_version !== 1 || !target || !manifest.binaries[target]) {
 const binary = manifest.binaries[target];
 if (binary.file !== "vectora_engine." + target + ".node") throw new Error("Invalid native manifest path");
 const hash = createHash("sha256");
-for await (const chunk of createReadStream(join(root, "native", binary.file))) hash.update(chunk);
+if (binary.package !== "@vectora/engine-" + target) throw new Error("Invalid native package");
+const binaryPath = createRequire(entry).resolve(binary.package);
+for await (const chunk of createReadStream(binaryPath)) hash.update(chunk);
 if (hash.digest("hex") !== binary.sha256) throw new Error("Native addon checksum mismatch");
 const engine = await import(pathToFileURL(entry).href);
 const native = await import(pathToFileURL(join(root, "native", "index.js")).href);
