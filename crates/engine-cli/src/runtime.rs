@@ -148,17 +148,21 @@ impl ToolRegistry {
     }
 }
 
+pub(crate) struct TurnIdentity<'a> {
+    pub thread_id: &'a str,
+    pub run_id: String,
+}
+
 pub(crate) async fn turn(
     client: &ChatClient,
     config: &ChatConfig,
     registry: &ToolRegistry,
-    thread_id: &str,
+    identity: TurnIdentity<'_>,
     history: &mut Vec<Message>,
     max_tool_turns: usize,
     projections: &mut Vec<vectora_engine::context_window::ContextProjection>,
 ) -> Result<(), Box<dyn Error>> {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let run_id = format!("cli-{}-{nonce:x}", std::process::id());
+    let TurnIdentity { thread_id, run_id } = identity;
     let turn_id = format!("{run_id}-turn");
     let identity = RunIdentity {
         contract_version: RUN_CONTRACT_VERSION,
@@ -871,7 +875,10 @@ for line in sys.stdin:
             &client,
             &config,
             &registry,
-            "session",
+            TurnIdentity {
+                thread_id: "session",
+                run_id: "test-run".to_owned(),
+            },
             &mut history,
             2,
             &mut Vec::new(),

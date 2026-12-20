@@ -1,18 +1,55 @@
 # Sessões duráveis
 
-O armazenamento `storage::sqlite::sessions` usa o ledger SQLite por escopo.
-Cada sessão começa com metadados e recebe entradas ordenadas de mensagens,
-início e término de runs. Escritas exigem a versão esperada e uma chave de
-idempotência. Uma run ativa impede a abertura de outra e mensagens externas
-à run. Após reiniciar, o host deve consultar o histórico e reconciliar a run
-ativa com o armazenamento de runs antes de registrar seu término.
+CLI e engine-server usam `storage::sqlite::sessions` sobre o ledger SQLite.
+Cada sessão tem escopo, identidade, histórico ordenado e versão. Escritas usam
+versão esperada e chave de idempotência. Uma sessão aceita um turno ativo por
+vez. Repetir a mesma chave e conteúdo recupera a escrita original.
 
-A CLI importa os lotes das sessões antigas com chaves estáveis e preserva
-os eventos originais. A importação pode ser retomada após interrupção.
+## Compartilhar sessões
+
+A CLI usa `sessions.sqlite3` ao lado de sua configuração por padrão. Para
+compartilhar com o servidor, configure o mesmo arquivo e o mesmo escopo nos
+dois processos. No servidor, use `sqlite_path` e `scope_id` na configuração.
+Na CLI, por exemplo
+
+```sh
+export ENGINE_SESSION_DB=/caminho/privado/engine.sqlite3
+export ENGINE_SESSION_SCOPE=meu-escopo
+engine-cli session list
+engine-cli session resume <id>
+```
+
+O escopo padrão da CLI é `engine-cli`. Proteja o arquivo e seus diretórios
+com permissões locais. O acesso direto ao SQLite concede acesso aos dados do
+arquivo. O servidor usa seu escopo configurado e autentica suas rotas.
+
+A CLI importa sessões antigas de `sessions/<id>.sqlite3` ao listar ou
+retomar no escopo padrão. A importação preserva as entradas e usa chaves
+estáveis para permitir repetição após interrupção. Os arquivos antigos ficam
+no lugar. A importação automática não cruza escopos.
+
+## Turnos e recuperação
+
+O início do turno e a mensagem do usuário são gravados juntos antes de chamar
+o modelo. A conclusão grava as mensagens, inclusive chamadas e resultados de
+ferramentas, e libera a sessão em uma única entrada. Falha ou interrupção
+deixa o turno ativo. Nenhum efeito externo é repetido automaticamente.
+
+```sh
+engine-cli session inspect <id>
+# Depois de verificar e reconciliar os efeitos externos do turno
+engine-cli session abandon <id> <run-id> --reconciled
+```
+
+O abandono preserva o histórico. Se houver resultados recuperáveis, o host
+pode registrá-los com as entradas do turno antes de encerrá-lo.
+
+## Servidor
 
 O engine-server oferece `GET/POST /v1/sessions` e
 `GET/POST /v1/sessions/{session_id}/entries`. A leitura aceita `after`
 como sequência exclusiva. A escrita recebe `expected_version`,
-`idempotency_key` e `entry`. O escopo vem da configuração autenticada
-do servidor. A associação entre sessão e execução é registrada pelo host
-com entradas `run_started` e `run_finished`.
+`idempotency_key` e `entry`. O host registra `turn_started` com `run_id`
+e mensagem, e `turn_finished` com o mesmo identificador, mensagens e
+resultado. Os contratos anteriores `run_started`, `run_finished` e
+`messages` continuam disponíveis.
