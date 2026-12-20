@@ -37,6 +37,7 @@ rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "io-util"] }

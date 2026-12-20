@@ -67,3 +67,26 @@ origem atual. Repetir a mesma seleção para uma run já capturada devolve a
 captura original, mesmo após atualização ou remoção. Uma seleção diferente
 para o mesmo identificador retorna conflito. Capturas antigas sem a lista de
 seleção podem ser consultadas por replay.
+
+## Importação de SKILL.md
+
+`SkillPackage::from_markdown` converte o frontmatter YAML e o corpo de um
+`SKILL.md` em um pacote validado. Informe `PackageKind::Skill` ou
+`PackageKind::Recipe`. O cabeçalho exige `name`, `description` e
+`version` semântica. `requires_skills` aceita um mapa de nomes para
+restrições ou uma lista de objetos com `id` e `version` ou `constraint`.
+`category` e `tags` são aceitos como metadados de entrada e não fazem parte
+do contrato de execução.
+
+```rust
+use vectora_engine::skills::{PackageKind, SkillPackage};
+
+let document = "---\nname: review\ndescription: Revisão\nversion: '1.0.0'\n---\nRevise o código.";
+let package = SkillPackage::from_markdown(document, PackageKind::Skill)?;
+# Ok::<(), vectora_engine::skills::SkillError>(())
+```
+
+A conversão não lê arquivos ou executa scripts auxiliares. O host deve limitar
+a leitura, verificar a origem e fornecer `SkillOrigin` ao instalar no store.
+O digest calculado verifica integridade do pacote convertido e não autentica
+seu publicador. A instalação conjunta valida dependências e ciclos.
