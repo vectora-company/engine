@@ -1294,6 +1294,7 @@ interface NativeBinding {
     requestJson: string,
   ): Promise<string>;
   layaHealth(settingsJson: string): Promise<string>;
+  decisionEvaluate(configJson: string, purposeJson: string, requestJson: string): Promise<string>;
   layaDecide(settingsJson: string, requestJson: string): Promise<string>;
   llamaServerSynthesize(
     settingsJson: string,
@@ -3136,6 +3137,43 @@ export async function layaHealth(settings: LayaSettings): Promise<LayaHealth> {
   return JSON.parse(
     await native.layaHealth(JSON.stringify(settings)),
   ) as LayaHealth;
+}
+
+export type DecisionPurpose = "tool_risk" | "task_routing" | "subagent_routing" |
+  "goal_progress" | "context_retention" | "evidence_support" | "retry_disposition";
+export type DecisionMode = "shadow" | "advisory" | "enforced";
+export interface DecisionRule {
+  provider: string;
+  model?: string | null;
+  mode: DecisionMode;
+  min_confidence: number;
+  timeout_ms: number;
+  allow_remote?: boolean;
+  on_failure: "abstain" | "require_human";
+}
+export interface DecisionConfig {
+  providers: Record<string, { remote?: boolean; client: {
+    protocol: "laya" | "llama_server"; settings: LayaSettings | LlamaServerSettings;
+  } }>;
+  rules: Partial<Record<DecisionPurpose, DecisionRule>>;
+}
+export type DecisionValue =
+  | { kind: "choice"; choice: string; confidence: number; probabilities: Record<string, number> }
+  | { kind: "score"; score: number; confidence: number; probabilities: number[] }
+  | { kind: "noul"; probability: number };
+export interface DecisionEvaluation {
+  audit: {
+    purpose: DecisionPurpose; provider: string | null; model: string | null;
+    mode: DecisionMode | null; status: string; confidence: number | null;
+    elapsed_ms: number; require_human: boolean;
+  };
+  answers: Record<string, DecisionValue> | null;
+  observed_answers: Record<string, DecisionValue> | null;
+}
+export async function decisionEvaluate(config: DecisionConfig, purpose: DecisionPurpose,
+  request: DecisionRequest): Promise<DecisionEvaluation> {
+  return JSON.parse(await native.decisionEvaluate(JSON.stringify(config),
+    JSON.stringify(purpose), JSON.stringify(request))) as DecisionEvaluation;
 }
 
 /** Send a typed decision to Laya's native, text-only `/v1/systemone` API. */

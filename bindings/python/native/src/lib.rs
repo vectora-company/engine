@@ -2650,6 +2650,27 @@ fn laya_health<'py>(py: Python<'py>, settings_json: String) -> PyResult<Bound<'p
 }
 
 #[pyfunction]
+fn decision_evaluate<'py>(
+    py: Python<'py>,
+    config_json: String,
+    purpose_json: String,
+    request_json: String,
+) -> PyResult<Bound<'py, PyAny>> {
+    future_into_py(py, async move {
+        let config = serde_json::from_str(&config_json)
+            .map_err(|_| py_error("invalid decision configuration"))?;
+        let purpose = serde_json::from_str(&purpose_json)
+            .map_err(|_| py_error("invalid decision purpose"))?;
+        let request = serde_json::from_str(&request_json)
+            .map_err(|_| py_error("invalid decision request"))?;
+        let coordinator =
+            vectora_engine::decisions::DecisionCoordinator::new(config).map_err(py_error)?;
+        let result = coordinator.evaluate(purpose, request).await;
+        serde_json::to_string(&result).map_err(|_| py_error("could not encode decision"))
+    })
+}
+
+#[pyfunction]
 fn laya_decide<'py>(
     py: Python<'py>,
     settings_json: String,
@@ -3532,6 +3553,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(llama_server_decide, module)?)?;
     module.add_function(wrap_pyfunction!(llama_server_decide_ephemeral, module)?)?;
     module.add_function(wrap_pyfunction!(laya_health, module)?)?;
+    module.add_function(wrap_pyfunction!(decision_evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(laya_decide, module)?)?;
     module.add_function(wrap_pyfunction!(llama_server_synthesize, module)?)?;
     module.add_function(wrap_pyfunction!(llama_server_synthesize_native, module)?)?;
