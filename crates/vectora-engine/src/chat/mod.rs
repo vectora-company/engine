@@ -4,6 +4,7 @@
 mod candle;
 mod capabilities;
 mod decision_model;
+pub(crate) use decision_model::answer_matches as decision_answer_matches;
 mod error;
 mod fallback;
 mod laya;

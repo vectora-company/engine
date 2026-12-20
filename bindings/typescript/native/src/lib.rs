@@ -2490,6 +2490,23 @@ pub async fn laya_health(settings_json: String) -> Result<String> {
 }
 
 #[napi]
+pub async fn decision_evaluate(
+    config_json: String,
+    purpose_json: String,
+    request_json: String,
+) -> Result<String> {
+    let config = serde_json::from_str(&config_json)
+        .map_err(|_| Error::from_reason("invalid decision configuration"))?;
+    let purpose = serde_json::from_str(&purpose_json)
+        .map_err(|_| Error::from_reason("invalid decision purpose"))?;
+    let request = serde_json::from_str(&request_json)
+        .map_err(|_| Error::from_reason("invalid decision request"))?;
+    let coordinator = vectora_engine::decisions::DecisionCoordinator::new(config)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    encode_json(&coordinator.evaluate(purpose, request).await)
+}
+
+#[napi]
 pub async fn laya_decide(settings_json: String, request_json: String) -> Result<String> {
     let settings: LayaSettings = serde_json::from_str(&settings_json)
         .map_err(|_| Error::from_reason("invalid Laya settings"))?;

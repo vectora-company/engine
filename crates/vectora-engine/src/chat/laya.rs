@@ -18,7 +18,7 @@ const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
 /// Settings for the standalone Laya HTTP server (`laya-serve`).
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayaSettings {
     pub base_url: String,

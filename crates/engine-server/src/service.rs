@@ -12,6 +12,9 @@ use std::{
 #[cfg(test)]
 use std::collections::VecDeque;
 
+#[cfg(test)]
+type MockProvider = Arc<Mutex<VecDeque<Result<ChatCompletion, vectora_engine::chat::ChatError>>>>;
+
 use async_stream::stream;
 use axum::{
     Json, Router,
@@ -54,6 +57,8 @@ use vectora_engine::{
 
 #[path = "service_automations.rs"]
 mod automation_api;
+#[path = "service_decisions.rs"]
+mod decision_api;
 #[path = "service_delegation.rs"]
 mod delegation_api;
 #[path = "service_services.rs"]
@@ -87,6 +92,9 @@ pub struct ServerConfig {
     pub service_token: Option<String>,
     #[serde(default)]
     pub services: Option<ServicesConfig>,
+    /// Optional SystemOne providers and purpose-specific rules.
+    #[serde(default)]
+    pub decisions: Option<Value>,
     #[serde(default)]
     pub workspace_root: Option<PathBuf>,
     #[serde(default)]
@@ -200,6 +208,9 @@ impl ServerConfig {
             toml::from_str::<Self>("version = 1\nsqlite_path = \"engine-server.sqlite3\"\n")
                 .map_err(|_| ServerError::InvalidConfiguration)?
         };
+        if let Some(decisions) = &mut config.decisions {
+            resolve_environment_values(decisions)?;
+        }
         for provider in config.providers.values_mut() {
             match &mut provider.client {
                 ProviderClientConfig::OpenAiCompatible(settings)
@@ -412,6 +423,7 @@ pub enum ServerError {
 #[derive(Clone)]
 struct AppState {
     config: Arc<ServerConfig>,
+    decisions: Arc<vectora_engine::decisions::DecisionCoordinator>,
     scope: String,
     gate: Arc<Semaphore>,
     database: Arc<Mutex<SqliteLedger>>,
@@ -426,7 +438,7 @@ struct AppState {
     #[cfg(feature = "candle")]
     candle: Arc<HashMap<String, vectora_engine::chat::CandleClient>>,
     #[cfg(test)]
-    mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
+    mock_provider: Option<MockProvider>,
 }
 
 #[derive(Default)]
@@ -580,6 +592,11 @@ pub struct CreateRunRequest {
     pub policy: Option<RunPolicyInput>,
     #[serde(default)]
     pub context: Option<vectora_engine::harness::RunContext>,
+    /// Opt in to selecting among the server allowlisted models.
+    #[serde(default)]
+    pub route_with_decision: bool,
+    #[serde(skip)]
+    routing_purpose: Option<vectora_engine::decisions::DecisionPurpose>,
     #[serde(skip)]
     delegation: Option<delegation_api::DelegationBinding>,
 }
@@ -740,12 +757,17 @@ fn build_router_with_completions(
     config: ServerConfig,
     completions: Vec<ChatCompletion>,
 ) -> Result<Router, ServerError> {
-    build_router_inner(config, Some(Arc::new(Mutex::new(completions.into()))))
+    build_router_inner(
+        config,
+        Some(Arc::new(Mutex::new(
+            completions.into_iter().map(Ok).collect(),
+        ))),
+    )
 }
 
 fn build_router_inner(
     config: ServerConfig,
-    #[cfg(test)] mock_provider: Option<Arc<Mutex<VecDeque<ChatCompletion>>>>,
+    #[cfg(test)] mock_provider: Option<MockProvider>,
 ) -> Result<Router, ServerError> {
     config.validate()?;
     let path = &config.sqlite_path;
@@ -779,7 +801,19 @@ fn build_router_inner(
         }
         Arc::new(loaded)
     };
+    let decision_config = config
+        .decisions
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| ServerError::InvalidConfiguration)?
+        .unwrap_or_default();
+    let decisions = Arc::new(
+        vectora_engine::decisions::DecisionCoordinator::new(decision_config)
+            .map_err(|_| ServerError::InvalidConfiguration)?,
+    );
     let state = AppState {
+        decisions,
         #[cfg(feature = "candle")]
         candle,
         gate: Arc::new(Semaphore::new(config.max_concurrent_runs)),
@@ -835,6 +869,7 @@ fn build_router_inner(
             post(apply_delegation),
         )
         .route("/v1/runs/{run_id}/cancel", post(cancel_run))
+        .merge(decision_api::routes())
         .merge(delegation_api::routes())
         .merge(automation_api::routes())
         .merge(services::routes())
@@ -1163,7 +1198,7 @@ fn openapi_document() -> Value {
         "ChatRequest":{"type":"object","required":["contract_version","model","messages"],"properties":{"contract_version":{"type":"integer","const":1},"model":{"type":"string","minLength":1},"messages":{"type":"array","minItems":1,"items":{"type":"object","description":"Message do contrato chat do vectora-engine."}},"options":{"type":"object","description":"GenerationOptions do contrato chat do vectora-engine."},"tools":{"type":"array","items":{"type":"object","description":"ToolDefinition do contrato chat do vectora-engine."}},"extensions":{"type":"object","additionalProperties":true}}},
         "ToolContract":{"type":"object","required":["contract_version","schema_version","name","input_schema","required_capability","timeout_ms","effect","idempotency"],"properties":{"contract_version":{"type":"integer","const":1},"schema_version":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"description":{"type":["string","null"]},"input_schema":{"type":"object"},"output_schema":{"type":["object","null"]},"required_capability":{"type":"string","minLength":1},"timeout_ms":{"type":"integer","minimum":1},"effect":{"type":"string","enum":["read_only","external_effect","destructive"]},"idempotency":{"type":"string","enum":["not_guaranteed","idempotent","requires_key"]}}},
         "RunPolicyInput":{"type":"object","additionalProperties":false,"required":["digest","revision"],"properties":{"digest":{"type":"string","minLength":1},"revision":{"type":"string","minLength":1},"disabled_tools":{"type":"array","items":{"type":"string"}},"denied_capabilities":{"type":"array","items":{"type":"string"}},"untrusted_content":{"type":"boolean"},"approval_mode":{"type":["string","null"],"enum":["require_all_effects","require_destructive","capability_only",null]}}},
-        "CreateRunRequest":{"type":"object","additionalProperties":false,"required":["identity","request","provider","model","tools"],"properties":{"identity":{"$ref":"#/components/schemas/RunIdentity"},"request":{"$ref":"#/components/schemas/ChatRequest"},"provider":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"tools":{"type":"array","items":{"$ref":"#/components/schemas/ToolContract"}},"policy":{"$ref":"#/components/schemas/RunPolicyInput"},"context":{"type":"object","description":"RunContext v1 com scope_id, revision e layers"}}},
+        "CreateRunRequest":{"type":"object","additionalProperties":false,"required":["identity","request","provider","model","tools"],"properties":{"identity":{"$ref":"#/components/schemas/RunIdentity"},"request":{"$ref":"#/components/schemas/ChatRequest"},"provider":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"tools":{"type":"array","items":{"$ref":"#/components/schemas/ToolContract"}},"policy":{"$ref":"#/components/schemas/RunPolicyInput"},"context":{"type":"object","description":"RunContext v1 com scope_id, revision e layers"},"route_with_decision":{"type":"boolean","default":false}}},
         "ToolResult":{"type":"object","required":["contract_version","run_id","turn_id","call_id","tool_name","status","effect_state","parts"],"properties":{"contract_version":{"type":"integer","const":2},"run_id":{"type":"string","minLength":1},"turn_id":{"type":"string","minLength":1},"call_id":{"type":"string","minLength":1},"tool_name":{"type":"string","minLength":1},"status":{"type":"string","enum":["succeeded","failed","denied","cancelled","timed_out"]},"effect_state":{"type":"string","enum":["not_applicable","not_applied","applied","unknown"]},"code":{"type":["string","null"]},"parts":{"type":"array","items":{"oneOf":[{"type":"object","required":["type","text"],"properties":{"type":{"const":"text"},"text":{"type":"string"}}},{"type":"object","required":["type","media_ref"],"properties":{"type":{"const":"image"},"media_ref":{"type":"object"}}}]}}}},
         "ToolResultRequest":{"type":"object","additionalProperties":false,"required":["result"],"properties":{"result":{"$ref":"#/components/schemas/ToolResult"}}},
         "ApprovalGrant":{"type":"object","required":["contract_version","binding_digest","approved_by","issued_at_ms","expires_at_ms"],"properties":{"contract_version":{"type":"integer","const":1},"binding_digest":{"type":"string","minLength":1},"approved_by":{"type":"string","minLength":1},"issued_at_ms":{"type":"integer","minimum":0},"expires_at_ms":{"type":"integer","minimum":0}}},
@@ -1171,6 +1206,8 @@ fn openapi_document() -> Value {
         "RunSnapshot":{"type":"object","required":["run_id","thread_id","turn_id","status","sequence"],"properties":{"run_id":{"type":"string"},"thread_id":{"type":"string"},"turn_id":{"type":"string"},"status":{"$ref":"#/components/schemas/RunStatus"},"sequence":{"type":"integer","minimum":0},"provider":{"type":"string"},"model":{"type":"string"}}}
       }},
       "paths":{
+        "/v1/decisions/evaluate":{"post":{"responses":{"200":{"description":"Avaliação tipada e auditoria"},"401":{"description":"Token inválido"},"422":{"description":"Finalidade não configurada"}}}},
+        "/v1/runs/{run_id}/decisions":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Avaliações e consumo persistidos"},"404":{"description":"Run não encontrada"}}}},
         "/health/live":{"get":{"security":[],"responses":{"204":{"description":"Processo HTTP ativo"}}}},
         "/health/ready":{"get":{"security":[],"responses":{"204":{"description":"Dependências locais prontas"},"503":{"description":"Store local indisponível"}}}},
         "/openapi.json":{"get":{"security":[],"responses":{"200":{"description":"Contrato OpenAPI da API v1","content":{"application/json":{"schema":{"type":"object"}}}}}}},
@@ -1184,6 +1221,37 @@ fn openapi_document() -> Value {
         "/v1/runs/{run_id}/cancel":{"post":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"202":{"description":"Cancelamento local persistido","content":{"application/json":{"schema":{"$ref":"#/components/schemas/RunOperationResponse"}}}},"401":{"description":"Token ausente ou inválido"},"409":{"description":"Run não pode ser cancelada"}}}}
       }
     });
+    document["components"]["schemas"]["DecisionPurpose"] = json!({
+        "type":"string", "enum":["tool_risk","task_routing","subagent_routing","goal_progress",
+            "context_retention","evidence_support","retry_disposition"]
+    });
+    document["components"]["schemas"]["DecisionRequest"] = json!({
+        "type":"object","additionalProperties":false,"required":["state","questions"],
+        "properties":{
+            "state":{},"model":{"type":["string","null"]},
+            "questions":{"type":"object","minProperties":1,"additionalProperties":{
+                "type":"object","additionalProperties":false,"required":["type"],
+                "properties":{"type":{"type":"string","enum":["choice","score","noul"]},
+                    "instructions":{},"criteria":{}}
+            }}
+        }
+    });
+    document["components"]["schemas"]["DecisionEvaluation"] = json!({
+        "type":"object","required":["audit","answers","observed_answers"],
+        "properties":{"audit":{"type":"object","required":["purpose","status","require_human"],
+            "properties":{"purpose":{"$ref":"#/components/schemas/DecisionPurpose"},
+                "status":{"type":"string"},"require_human":{"type":"boolean"}}},
+            "answers":{"type":["object","null"]},"observed_answers":{"type":["object","null"]}}
+    });
+    document["paths"]["/v1/decisions/evaluate"]["post"]["requestBody"] = json!({
+        "required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,"required":["purpose","request"],
+            "properties":{"purpose":{"$ref":"#/components/schemas/DecisionPurpose"},
+                "request":{"$ref":"#/components/schemas/DecisionRequest"}}
+        }}}
+    });
+    document["paths"]["/v1/decisions/evaluate"]["post"]["responses"]["200"]["content"] =
+        json!({"application/json":{"schema":{"$ref":"#/components/schemas/DecisionEvaluation"}}});
     if let Some(paths) = document["paths"].as_object_mut()
         && let Some(services) = services::openapi_paths().as_object()
     {
@@ -1205,6 +1273,43 @@ async fn create_run(
         return Err(ApiError::bad_request());
     }
     validate_create_input(&state.config, &mut input)?;
+    if input.route_with_decision {
+        if input
+            .identity
+            .provider
+            .as_deref()
+            .is_some_and(|p| p != input.provider)
+            || input
+                .identity
+                .model
+                .as_deref()
+                .is_some_and(|m| m != input.model)
+            || !state
+                .config
+                .providers
+                .get(&input.provider)
+                .is_some_and(|p| p.models.contains(&input.model))
+        {
+            return Err(ApiError::bad_request());
+        }
+        let purpose = input
+            .routing_purpose
+            .unwrap_or(vectora_engine::decisions::DecisionPurpose::TaskRouting);
+        let (provider, model) = decision_api::route(
+            &state,
+            &input.identity.run_id,
+            purpose,
+            &input.provider,
+            &input.model,
+            decision_api::task_text(&input.request),
+        )
+        .await?;
+        input.provider = provider;
+        input.model = model;
+        input.request.model.clone_from(&input.model);
+        input.identity.provider = Some(input.provider.clone());
+        input.identity.model = Some(input.model.clone());
+    }
     let create_lock = run_lock(&state, &input.identity.run_id).await;
     let _create_guard = create_lock.lock().await;
     let path = state.config.sqlite_path.clone();
@@ -1581,7 +1686,7 @@ enum ProviderClient {
     #[cfg(feature = "candle")]
     Candle(vectora_engine::chat::CandleClient),
     #[cfg(test)]
-    Mock(Arc<Mutex<VecDeque<ChatCompletion>>>),
+    Mock(MockProvider),
 }
 
 impl ProviderClient {
@@ -1626,11 +1731,11 @@ impl ProviderClient {
             #[cfg(feature = "candle")]
             Self::Candle(client) => client.complete(request).await,
             #[cfg(test)]
-            Self::Mock(completions) => completions.lock().await.pop_front().ok_or(
-                vectora_engine::chat::ChatError::InvalidConfiguration(
+            Self::Mock(completions) => completions.lock().await.pop_front().unwrap_or_else(|| {
+                Err(vectora_engine::chat::ChatError::InvalidConfiguration(
                     "test provider has no queued completion",
-                ),
-            ),
+                ))
+            }),
         }
     }
 }
@@ -1674,6 +1779,24 @@ async fn drive_model(
         None
     };
     request.tools = tool_chat_definitions(&tools).map_err(|_| ApiError::bad_request())?;
+    use vectora_engine::decisions::DecisionPurpose;
+    if state.decisions.configured(DecisionPurpose::ContextRetention)
+        && decision_api::predicate(&state, &identity, &format!("context:{}", vectora_engine::chat::sha256_hex(&serde_json::to_vec(&request.messages).map_err(|_| ApiError::bad_request())?)), DecisionPurpose::ContextRetention,
+            json!({"task":decision_api::task_text(&request),"messages":decision_api::message_context(&request)}),
+            "O contexto disponível é suficiente para continuar a tarefa?").await?
+    {
+        stop_for_decision(&state, &identity, "context_retention").await?;
+        return Ok(());
+    }
+    if request.messages.last().is_some_and(|m| m.role == vectora_engine::chat::MessageRole::Tool)
+        && state.decisions.configured(DecisionPurpose::EvidenceSupport)
+        && decision_api::predicate(&state, &identity, &format!("evidence:{}", request.messages.len()), DecisionPurpose::EvidenceSupport,
+            json!({"task":decision_api::task_text(&request),"evidence":request.messages.last().map(|m| &m.content)}),
+            "A evidência fornecida sustenta a continuação da tarefa?").await?
+    {
+        stop_for_decision(&state, &identity, "evidence_support").await?;
+        return Ok(());
+    }
     if let Some(budget) = state.config.context_budgets.get(&request.model).copied() {
         let source = request.messages.clone();
         let projection =
@@ -1719,7 +1842,7 @@ async fn drive_model(
         .metrics
         .provider_attempts
         .fetch_add(1, Ordering::Relaxed);
-    let attempt = {
+    let mut attempt = {
         let mut loops = state.loops.lock().await;
         let current = loops
             .load_latest(&identity.run_id, &identity.turn_id)
@@ -1740,13 +1863,74 @@ async fn drive_model(
     let started = std::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(state.config.provider_timeout_secs),
-        provider.complete(request),
+        provider.complete(request.clone()),
     )
     .await;
     state.metrics.provider_elapsed_ms.fetch_add(
         started.elapsed().as_millis().min(u64::MAX as u128) as u64,
         Ordering::Relaxed,
     );
+    // Retry only a connection failure before any output was observed. Delegated
+    // calls retain their original reservation and require reconciliation.
+    let response = if matches!(
+        &response,
+        Ok(Err(vectora_engine::chat::ChatError::Connection))
+    ) && delegation.is_none()
+        && state
+            .decisions
+            .configured(DecisionPurpose::RetryDisposition)
+    {
+        // A recommendation must explicitly permit the retry.
+        let evaluation = decision_api::cached(
+            &state,
+            &identity.run_id,
+            &format!("retry:{}", attempt.logical_step),
+            DecisionPurpose::RetryDisposition,
+            vectora_engine::decisions::noul_request(
+                json!({"failure":"connection"}),
+                "É seguro repetir a chamada de geração sem saída observada?",
+            ),
+        )
+        .await?;
+        let permitted = evaluation.audit.mode
+            == Some(vectora_engine::decisions::DecisionMode::Enforced)
+            && matches!(evaluation.answers.as_ref().and_then(|a| a.get("decision")),
+                Some(vectora_engine::decisions::DecisionValue::Noul { probability }) if *probability >= 0.5);
+        decision_api::consume(
+            &state,
+            &identity.run_id,
+            &format!("retry:{}", attempt.logical_step),
+            if permitted { "retried" } else { "not_retried" },
+        )
+        .await?;
+        if permitted {
+            let mut loops = state.loops.lock().await;
+            loops
+                .record_provider_attempt(ProviderAttemptRecord {
+                    phase: ProviderAttemptPhase::Failed,
+                    ..attempt.clone()
+                })
+                .map_err(|_| ApiError::unavailable())?;
+            attempt.attempt = 2;
+            loops
+                .record_provider_attempt(attempt.clone())
+                .map_err(|_| ApiError::conflict())?;
+            drop(loops);
+            state
+                .metrics
+                .provider_attempts
+                .fetch_add(1, Ordering::Relaxed);
+            tokio::time::timeout(
+                Duration::from_secs(state.config.provider_timeout_secs),
+                provider.complete(request),
+            )
+            .await
+        } else {
+            response
+        }
+    } else {
+        response
+    };
     let completion = match response {
         Ok(Ok(completion)) => {
             state
@@ -1928,6 +2112,29 @@ async fn process_completion(
             .map_err(map_run_error)?
             .state
     };
+    if decision_api::tool_risk(&state, &identity, &completion, &tools).await? {
+        stop_for_decision(&state, &identity, "tool_risk").await?;
+        return Ok(());
+    }
+    if completion.tool_calls.is_empty()
+        && state
+            .decisions
+            .configured(vectora_engine::decisions::DecisionPurpose::GoalProgress)
+        && decision_api::predicate(
+            &state,
+            &identity,
+            "goal:completion",
+            vectora_engine::decisions::DecisionPurpose::GoalProgress,
+            json!({"task":decision_api::task_text(&serde_json::from_value::<ChatRequest>(
+                load_run_request_value(&state, &identity).await?["request"].clone()
+            ).map_err(|_| ApiError::unavailable())?), "completion":completion.content}),
+            "A resposta conclui o objetivo da execução?",
+        )
+        .await?
+    {
+        stop_for_decision(&state, &identity, "goal_progress").await?;
+        return Ok(());
+    }
     let policy = state
         .policies
         .lock()
@@ -2142,6 +2349,38 @@ async fn process_completion(
         | ModelToolLoopAction::CancelPendingTools { .. }
         | ModelToolLoopAction::Cancelled { .. } => return Err(ApiError::conflict()),
     }
+    Ok(())
+}
+
+async fn stop_for_decision(
+    state: &AppState,
+    identity: &RunIdentity,
+    reason: &str,
+) -> Result<(), ApiError> {
+    append_event(
+        state,
+        identity,
+        None,
+        ConversationEventKind::Progress {
+            code: format!("decision.{reason}.blocked"),
+        },
+        now_ms(),
+    )
+    .await?;
+    let mut runs = state.runs.lock().await;
+    let current = runs
+        .load_latest(&identity.run_id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?;
+    runs.transition(
+        &current,
+        RunStatus::Failed,
+        &format!("decision-blocked:{}:{reason}", identity.run_id),
+    )
+    .map_err(map_run_error)?;
+    runs.sync_conversation_events(&identity.thread_id, &identity.run_id, now_ms())
+        .map_err(|_| ApiError::unavailable())?;
+    state.run_permits.lock().await.remove(&identity.run_id);
     Ok(())
 }
 
@@ -3439,6 +3678,7 @@ mod tests {
             )),
             service_token: Some("test-service-token".into()),
             services: None,
+            decisions: None,
             workspace_root: None,
             workspace_writes: false,
             workspace_executables: BTreeSet::new(),
@@ -3955,6 +4195,273 @@ mod tests {
                     })
             })
             .expect("approval request event should be persisted")
+    }
+
+    #[tokio::test]
+    async fn decision_runtime_enforces_risk_and_persists_consumption() {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mock = Router::new().route("/v1/systemone", post(move |Json(body): Json<Value>| {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(body["questions"]["decision"]["type"], "score");
+                Json(json!({"answers":{"decision":{"score":3,"confidence":0.95,
+                    "probabilities":[0.0,0.0,0.05,0.95],"legend":["low","medium","high","critical"]}}}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut cfg = config("decision-risk");
+        let path = cfg.sqlite_path.clone();
+        cfg.decisions = Some(json!({
+            "providers":{"local":{"remote":false,"client":{"protocol":"laya","settings":{"base_url":url}}}},
+            "rules":{"tool_risk":{"provider":"local","mode":"enforced","min_confidence":0.7,
+                "timeout_ms":2000,"allow_remote":false,"on_failure":"require_human"}}
+        }));
+        let app = build_router_with_completions(
+            cfg,
+            vec![test_completion(Some((
+                "call-risk",
+                "echo",
+                r#"{"value":"hello"}"#,
+            )))],
+        )
+        .unwrap();
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/decisions/evaluate")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body("decision-risk", "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, "decision-risk", RunStatus::Failed).await;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/runs/decision-risk/decisions")
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let history: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(
+            history["evaluations"][0]["evaluation"]["audit"]["status"],
+            "enforced_recommendation"
+        );
+        assert_eq!(history["consumption"][0]["disposition"], "blocked");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn decision_retry_requires_enforced_permission_and_retries_once() {
+        use vectora_engine::chat::ChatError;
+        let mock = Router::new().route(
+            "/v1/systemone",
+            post(|| async { Json(json!({"answers":{"decision":{"noul":0.95}}})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        for (mode, expected) in [
+            ("enforced", RunStatus::Completed),
+            ("advisory", RunStatus::RecoveryRequired),
+        ] {
+            let mut cfg = config(mode);
+            let path = cfg.sqlite_path.clone();
+            cfg.decisions = Some(json!({
+                "providers":{"local":{"remote":false,"client":{"protocol":"laya","settings":{"base_url":url}}}},
+                "rules":{"retry_disposition":{"provider":"local","mode":mode,"min_confidence":0.7,
+                    "timeout_ms":2000,"on_failure":"require_human"}}
+            }));
+            let replies = VecDeque::from([Err(ChatError::Connection), Ok(test_completion(None))]);
+            let app = build_router_inner(cfg, Some(Arc::new(Mutex::new(replies)))).unwrap();
+            let run = format!("retry-{mode}");
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request(
+                    "POST",
+                    "/v1/runs",
+                    create_body(&run, "read_only"),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            wait_for_status(&app, &run, expected).await;
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(format!("/v1/runs/{run}/decisions"))
+                        .header(header::AUTHORIZATION, "Bearer test-service-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let history: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                history["consumption"][0]["disposition"],
+                if mode == "enforced" {
+                    "retried"
+                } else {
+                    "not_retried"
+                }
+            );
+            drop(app);
+            let _ = std::fs::remove_file(path);
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn decision_routing_is_allowlisted_and_replayed() {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let mock = Router::new().route(
+            "/v1/systemone",
+            post(move |Json(body): Json<Value>| {
+                let count = count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let choices = body["questions"]["decision"]["criteria"]
+                        .as_object()
+                        .unwrap();
+                    assert_eq!(choices.len(), 1);
+                    Json(
+                        json!({"answers":{"decision":{"choice":"candidate_0","confidence":0.95,
+                    "probabilities":{"candidate_0":1.0}}}}),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut cfg = config("decision-route");
+        let path = cfg.sqlite_path.clone();
+        cfg.decisions = Some(json!({
+            "providers":{"local":{"remote":false,"client":{"protocol":"laya","settings":{"base_url":url}}}},
+            "rules":{"task_routing":{"provider":"local","mode":"enforced","min_confidence":0.7,
+                "timeout_ms":2000,"on_failure":"require_human"}}
+        }));
+        let app = build_router_with_completions(cfg, vec![test_completion(None)]).unwrap();
+        let mut body = create_body("decision-route", "read_only");
+        body["route_with_decision"] = json!(true);
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request("POST", "/v1/runs", body.clone()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+        }
+        wait_for_status(&app, "decision-route", RunStatus::Completed).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn decision_goal_rejects_unsupported_completion() {
+        let mock = Router::new().route(
+            "/v1/systemone",
+            post(|| async { Json(json!({"answers":{"decision":{"noul":0.05}}})) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut cfg = config("decision-goal");
+        let path = cfg.sqlite_path.clone();
+        cfg.decisions = Some(json!({
+            "providers":{"local":{"remote":false,"client":{"protocol":"laya","settings":{"base_url":url}}}},
+            "rules":{"goal_progress":{"provider":"local","mode":"enforced","min_confidence":0.7,
+                "timeout_ms":2000,"on_failure":"require_human"}}
+        }));
+        let app = build_router_with_completions(cfg, vec![test_completion(None)]).unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body("decision-goal", "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, "decision-goal", RunStatus::Failed).await;
+        task.abort();
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn decision_shadow_never_blocks_tool_authorization() {
+        let mock = Router::new().route(
+            "/v1/systemone",
+            post(|| async {
+                Json(json!({"answers":{"decision":{"score":3,"confidence":0.95,
+                "probabilities":[0.0,0.0,0.05,0.95],"legend":["low","medium","high","critical"]}}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut cfg = config("decision-shadow");
+        let path = cfg.sqlite_path.clone();
+        cfg.decisions = Some(json!({
+            "providers":{"local":{"remote":false,"client":{"protocol":"laya","settings":{"base_url":url}}}},
+            "rules":{"tool_risk":{"provider":"local","mode":"shadow","min_confidence":0.7,
+                "timeout_ms":2000,"on_failure":"require_human"}}
+        }));
+        let app = build_router_with_completions(
+            cfg,
+            vec![test_completion(Some((
+                "call-risk",
+                "echo",
+                r#"{"value":"hello"}"#,
+            )))],
+        )
+        .unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body("decision-shadow", "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, "decision-shadow", RunStatus::ToolRunning).await;
+        task.abort();
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
