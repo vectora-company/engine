@@ -4185,5 +4185,5 @@ def test_import_skill_markdown_contract() -> None:
     assert package["kind"] == "skill"
     assert package["instructions"] == "Review code."
     assert len(package["integrity"]) == 64
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         import_skill_markdown(document.replace("1.0.0", "bad"))
