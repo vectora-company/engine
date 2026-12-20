@@ -567,6 +567,8 @@ pub struct CreateRunRequest {
     pub policy: Option<RunPolicyInput>,
     #[serde(default)]
     pub context: Option<vectora_engine::harness::RunContext>,
+    #[serde(skip)]
+    delegation: Option<delegation_api::DelegationBinding>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1296,6 +1298,9 @@ async fn create_run(
         "policy": policy_input,
         "pending_completion": Value::Null
     });
+    if let Some(binding) = &input.delegation {
+        persisted_request["delegation"] = json!(binding);
+    }
     if let Some(context) = context {
         persisted_request["context"] =
             serde_json::to_value(context).map_err(|_| ApiError::bad_request())?;
@@ -1621,6 +1626,36 @@ async fn drive_model(
     provider: ProviderClient,
     _run_state: DurableRunLifecycleState,
 ) -> Result<(), ApiError> {
+    let metadata = load_run_request_value(&state, &identity).await?;
+    let delegation: Option<delegation_api::DelegationBinding> =
+        serde_json::from_value(metadata["delegation"].clone())
+            .map_err(|_| ApiError::unavailable())?;
+    let remaining = if let Some(binding) = &delegation {
+        let store = state.delegations.lock().await;
+        let checkpoint = store
+            .load(&binding.root)
+            .map_err(delegation_error)?
+            .ok_or_else(ApiError::not_found)?;
+        let node = checkpoint
+            .tree
+            .node(&binding.child)
+            .ok_or_else(ApiError::not_found)?;
+        if node.status != vectora_engine::delegation::DelegationStatus::Running {
+            return Err(ApiError::conflict());
+        }
+        let remaining = checkpoint
+            .tree
+            .remaining(&binding.child)
+            .map_err(|_| ApiError::conflict())?;
+        if remaining == 0 {
+            return Err(ApiError::conflict());
+        }
+        let cap = remaining.min(u32::MAX as u64) as u32;
+        request.options.max_tokens = Some(request.options.max_tokens.unwrap_or(cap).min(cap));
+        Some(remaining)
+    } else {
+        None
+    };
     request.tools = tool_chat_definitions(&tools).map_err(|_| ApiError::bad_request())?;
     if let Some(budget) = state.config.context_budgets.get(&request.model).copied() {
         let source = request.messages.clone();
@@ -1703,9 +1738,41 @@ async fn drive_model(
                 .await
                 .record_provider_attempt(ProviderAttemptRecord {
                     phase: ProviderAttemptPhase::Completed,
-                    ..attempt
+                    ..attempt.clone()
                 })
                 .map_err(|_| ApiError::unavailable())?;
+            if let (Some(binding), Some(remaining)) = (&delegation, remaining) {
+                // Missing usage is charged conservatively against the reservation.
+                let cost = completion
+                    .usage
+                    .as_ref()
+                    .map(|u| u.output_tokens)
+                    .unwrap_or(remaining);
+                let charged = {
+                    let mut store = state.delegations.lock().await;
+                    let checkpoint = store
+                        .load(&binding.root)
+                        .map_err(delegation_error)?
+                        .ok_or_else(ApiError::not_found)?;
+                    let key = vectora_engine::delegation::child_run_id(
+                        &binding.child,
+                        &attempt.logical_step.to_string(),
+                    );
+                    store.apply(
+                        &binding.root,
+                        &format!("system:charge:{key}"),
+                        checkpoint.sequence,
+                        DelegationOperation::Charge {
+                            child: binding.child.clone(),
+                            cost,
+                        },
+                    )
+                };
+                if let Err(error) = charged {
+                    mark_recovery_required(&state, &identity).await;
+                    return Err(delegation_error(error));
+                }
+            }
             completion
         }
         _ => {
@@ -2231,9 +2298,17 @@ async fn load_run_request(
 }
 
 fn same_run_input(existing: &Value, expected: &Value) -> bool {
-    ["request", "provider", "model", "tools", "policy", "context"]
-        .into_iter()
-        .all(|field| existing.get(field) == expected.get(field))
+    [
+        "request",
+        "provider",
+        "model",
+        "tools",
+        "policy",
+        "context",
+        "delegation",
+    ]
+    .into_iter()
+    .all(|field| existing.get(field) == expected.get(field))
 }
 
 async fn load_run_tools(
@@ -2448,7 +2523,11 @@ async fn apply_delegation(
     // Executable child starts and finishes are owned by the server.
     if matches!(
         input.operation,
-        DelegationOperation::Start { .. } | DelegationOperation::Finish { .. }
+        DelegationOperation::Start { .. }
+            | DelegationOperation::Finish { .. }
+            | DelegationOperation::FinishWithCost { .. }
+            | DelegationOperation::SettleCancelled { .. }
+            | DelegationOperation::Charge { .. }
     ) || matches!(&input.operation, DelegationOperation::Cancel { child } if child == &run_id)
     {
         return Err(ApiError::bad_request());
