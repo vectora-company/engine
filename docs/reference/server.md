@@ -140,3 +140,8 @@ As métricas são locais ao processo e reiniciam com ele. Admissão é imediata,
 Com `observe_provider_stream`, providers OpenAI-compatible e nativos usam streaming interno para medir o primeiro conteúdo observável, incluindo texto, raciocínio ou chamada de ferramenta. O evento de saída observada é persistido antes de continuar a leitura. Candle e chamadas não streaming não fornecem essa medida. A resposta da run continua seguindo o contrato existente.
 
 O token de serviço autoriza o host para um escopo configurado. O host deve autenticar o usuário e fornecer a identidade e a política confiáveis. Execute uma instância e credenciais por escopo. Para acesso remoto, termine TLS em um proxy confiável e restrinja acesso de rede. Um arquivo `service_token_file` permite rotação atômica sem reiniciar o servidor. Evite colocar prompts, tokens e dados pessoais em identificadores, nomes de probes e nomes de modelo.
+
+Os arquivos de token devem ser arquivos regulares. Em Unix, links simbólicos,
+pipes e dispositivos são recusados. Para rotação, substitua o arquivo regular
+por renomeação atômica. A leitura falha fechada se o arquivo estiver ausente,
+inválido ou exceder o limite.
