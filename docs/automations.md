@@ -64,3 +64,24 @@ O worker consulta tarefas a cada segundo e processa até quatro em paralelo.
 Interromper um efeito em andamento pode exigir reconciliação. O host Rust
 pode usar `reconcile_automation_action` após verificar o resultado externo
 ou `resume_automation` quando não houver ação iniciada pendente.
+
+## Hooks do host
+
+O host Rust pode registrar implementações de `AutomationHook` em
+`AutomationHooks` e usar `execute_automation_with_hooks` ou
+`dispatch_due_automations_with_hooks`. A ordem é prioridade crescente e
+identificador. IDs devem ser únicos e versionados quando a lógica mudar. O
+conjunto e o timeout ficam vinculados à revisão da receita para impedir que
+uma retomada ignore hooks anteriores.
+
+O executor autoriza cada ação sob a política vigente. Hooks anteriores podem
+negar a ação e hooks posteriores verificam o resultado já persistido. Um hook
+não concede permissões. Decisões e falhas ficam registradas no ledger sem
+copiar argumentos ou resultados para o registro do hook. Hooks devem ser
+livres de efeitos externos porque uma interrupção antes do registro permite
+nova chamada. O timeout padrão é de cinco segundos por hook e pode ser
+configurado até trinta segundos. Falhas interrompem o job.
+
+O prazo da concessão limita a execução de ações. Se uma ação expirar após o
+início, seu resultado fica incerto e exige reconciliação. O host continua
+responsável por cancelar efeitos externos e verificar seu resultado.
