@@ -243,3 +243,21 @@ transação até sua expiração. O host pode tentar novamente após
 `OAuthError::Connection`. Uma resposta perdida após o envio produz
 `OAuthError::ExchangeUncertain` e consome o estado. Nesse caso, inicie uma
 nova autorização ou reconcilie a credencial com o provedor.
+
+### Conformidade com o Worker local
+
+Com Node, Rust e as dependências do checkout do Services instaladas, execute
+
+```sh
+python tests/run_services_worker_conformance.py --services /caminho/para/services
+```
+
+O script cria armazenamento D1 temporário, aplica migrações e inicia o
+Worker em loopback com credenciais descartáveis. Verifica login/logout,
+revisões de recursos e início e consulta pendente do OAuth intermediado.
+Requer a implementação do broker disponível nesta revisão. O Worker e seus
+dados locais são removidos ao terminar. Nenhuma autorização OAuth externa é
+concluída por este teste.
+
+Para o teste de login contra uma conta de teste já existente, configure também
+`VECTORA_TEST_SERVICES_EMAIL` com o email dessa conta.

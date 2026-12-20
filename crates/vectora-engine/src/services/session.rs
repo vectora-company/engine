@@ -156,12 +156,13 @@ mod live_tests {
         let url = std::env::var("VECTORA_TEST_SERVICES_URL").unwrap();
         let password = std::env::var("VECTORA_TEST_SERVICES_PASSWORD").unwrap();
         let account = std::env::var("VECTORA_TEST_SERVICES_ACCOUNT").unwrap();
+        let email = std::env::var("VECTORA_TEST_SERVICES_EMAIL").unwrap();
         let timeout = Duration::from_secs(15);
         assert!(matches!(
-            ServicesClient::login(&url, "test@example.test", "wrong", timeout).await,
+            ServicesClient::login(&url, &email, "wrong", timeout).await,
             Err(ServicesError::Unauthorized)
         ));
-        let session = ServicesClient::login(&url, "test@example.test", &password, timeout)
+        let session = ServicesClient::login(&url, &email, &password, timeout)
             .await
             .unwrap();
         let client = ServicesClient::new(&url, session.session_token, timeout).unwrap();
