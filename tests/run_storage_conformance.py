@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -170,24 +171,40 @@ def main() -> None:
 
                 def do_POST(self) -> None:
                     supplied = self.headers.get("x-test-control-token", "")
-                    name = self.path.removeprefix("/restart/")
+                    parts = self.path.split("/")
+                    allowed = {
+                        ("restart", "redis"),
+                        ("restart", "nats"),
+                        ("restart", "qdrant"),
+                        ("stop", "postgres"),
+                        ("start", "postgres"),
+                    }
                     if (
-                        not self.path.startswith("/restart/")
-                        or name not in ("redis", "nats", "qdrant")
+                        len(parts) != 3
+                        or parts[0]
+                        or (parts[1], parts[2]) not in allowed
                         or not secrets.compare_digest(supplied, token)
                     ):
                         self.send_error(403)
                         return
+                    action, name = parts[1:]
                     try:
                         with lock:
                             process, command, port, environment = services[name]
-                            process.terminate()
-                            try:
-                                process.wait(timeout=10)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
-                                process.wait()
-                            launch(name, command, port, environment)
+                            if action in ("stop", "restart"):
+                                if name == "postgres":
+                                    process.send_signal(signal.SIGINT)
+                                else:
+                                    process.terminate()
+                                try:
+                                    process.wait(timeout=10)
+                                except subprocess.TimeoutExpired:
+                                    process.kill()
+                                    process.wait()
+                            if action in ("start", "restart"):
+                                if process.poll() is None:
+                                    raise RuntimeError("Serviço já está ativo")
+                                launch(name, command, port, environment)
                         self.send_response(204)
                         self.end_headers()
                     except (

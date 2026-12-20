@@ -45,10 +45,10 @@ A suíte executa contratos de mensageria, ledger resiliente e vetores. O teste
 `projection_recovers_after_network_outage` interrompe um proxy pertencente ao
 teste, verifica o commit local e drena a outbox após a reconexão. O script
 reinicia seus próprios processos Redis, NATS e Qdrant e verifica a persistência
-dos dados. Redis usa AOF com sincronização a cada escrita. O teste específico
-de parada e início do PostgreSQL por Podman permanece condicional. Para
-executá-lo, configure os serviços e as variáveis descritas no teste em um
-ambiente isolado.
+dos dados. Redis usa AOF com sincronização a cada escrita. O teste PostgreSQL
+interrompe e inicia o processo local, grava durante a interrupção e verifica a
+reconciliação da outbox após o retorno. O controle aceita apenas operações
+fixas nos processos criados pelo script e exige um token efêmero.
 
 | Operação | Backend | Limite |
 | --- | --- | --- |
