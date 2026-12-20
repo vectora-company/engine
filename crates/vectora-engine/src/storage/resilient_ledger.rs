@@ -1177,12 +1177,28 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    fn podman(action: &str, container: &str) {
-        let status = std::process::Command::new("podman")
-            .args([action, container])
-            .status()
-            .expect("podman is required for service restart tests");
-        assert!(status.success(), "podman {action} {container} failed");
+    async fn control_postgres(action: &str) {
+        if let Ok(control) = std::env::var("VECTORA_TEST_RESTART_CONTROL") {
+            let token =
+                std::env::var("VECTORA_TEST_RESTART_TOKEN").expect("restart token required");
+            let response = reqwest::Client::new()
+                .post(format!("{control}/{action}/postgres"))
+                .header("x-test-control-token", token)
+                .timeout(std::time::Duration::from_secs(40))
+                .send()
+                .await
+                .expect("local PostgreSQL control failed");
+            assert!(
+                response.status().is_success(),
+                "local PostgreSQL control rejected"
+            );
+        } else {
+            let status = std::process::Command::new("podman")
+                .args([action, "vectora-engine-pg-test"])
+                .status()
+                .expect("podman is required for service restart tests");
+            assert!(status.success(), "podman {action} failed");
+        }
     }
 
     #[tokio::test]
@@ -1190,22 +1206,26 @@ mod tests {
         let Ok(url) = std::env::var("VECTORA_TEST_POSTGRES_URL") else {
             return;
         };
-        if std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err() {
+        if std::env::var("VECTORA_TEST_RESTART_CONTROL").is_err()
+            && std::env::var("VECTORA_TEST_PODMAN_RESTART").is_err()
+        {
             return;
         }
-        // `podman stop` deletes a container created with auto-remove, which
-        // would destroy the operator's service instead of pausing it.
-        let auto_remove = std::process::Command::new("podman")
-            .args([
-                "inspect",
-                "--format",
-                "{{.HostConfig.AutoRemove}}",
-                "vectora-engine-pg-test",
-            ])
-            .output()
-            .expect("podman is required for service restart tests");
-        if String::from_utf8_lossy(&auto_remove.stdout).trim() != "false" {
-            return;
+        if std::env::var("VECTORA_TEST_RESTART_CONTROL").is_err() {
+            // `podman stop` deletes a container created with auto-remove, which
+            // would destroy the operator's service instead of pausing it.
+            let auto_remove = std::process::Command::new("podman")
+                .args([
+                    "inspect",
+                    "--format",
+                    "{{.HostConfig.AutoRemove}}",
+                    "vectora-engine-pg-test",
+                ])
+                .output()
+                .expect("podman is required for service restart tests");
+            if String::from_utf8_lossy(&auto_remove.stdout).trim() != "false" {
+                return;
+            }
         }
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1229,7 +1249,7 @@ mod tests {
             MirrorState::Synchronized
         );
 
-        podman("stop", "vectora-engine-pg-test");
+        control_postgres("stop").await;
         let during_outage = ledger.append(draft(2)).await.unwrap();
         assert_eq!(during_outage.mirror, MirrorState::Pending);
         assert_eq!(ledger.pending_count().unwrap(), 1);
@@ -1239,7 +1259,7 @@ mod tests {
             "the local commit must not depend on PostgreSQL"
         );
 
-        podman("start", "vectora-engine-pg-test");
+        control_postgres("start").await;
         let mut recovered = false;
         for _ in 0..40 {
             if ledger.flush_outbox(100).await.is_ok() && ledger.pending_count().unwrap() == 0 {
