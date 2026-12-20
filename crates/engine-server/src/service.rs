@@ -55,6 +55,10 @@ use vectora_engine::{
     },
 };
 
+#[path = "operations.rs"]
+mod operations;
+use operations::ServerMetrics;
+
 #[path = "service_automations.rs"]
 mod automation_api;
 #[path = "service_decisions.rs"]
@@ -78,6 +82,15 @@ const MAX_TOKEN_BYTES: usize = 4096;
 const RUN_METADATA_PAGE_SIZE: u32 = 256;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadinessProbe {
+    pub url: String,
+    pub timeout_ms: u64,
+    #[serde(default)]
+    pub required: bool,
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,6 +145,12 @@ pub struct ServerConfig {
     pub max_tool_calls_per_turn: usize,
     #[serde(default = "default_provider_timeout")]
     pub provider_timeout_secs: u64,
+    /// Use provider streaming internally to measure time to first output.
+    #[serde(default)]
+    pub observe_provider_stream: bool,
+    /// Trusted operator-configured HTTP health endpoints.
+    #[serde(default)]
+    pub readiness_probes: BTreeMap<String, ReadinessProbe>,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -302,6 +321,22 @@ impl ServerConfig {
         {
             return Err(ServerError::InvalidConfiguration);
         }
+        if self.readiness_probes.len() > 32
+            || self.readiness_probes.iter().any(|(name, probe)| {
+                name.trim().is_empty()
+                    || !(50..=10_000).contains(&probe.timeout_ms)
+                    || reqwest::Url::parse(&probe.url).map_or(true, |url| {
+                        !matches!(url.scheme(), "http" | "https")
+                            || url.host_str().is_none()
+                            || !url.username().is_empty()
+                            || url.password().is_some()
+                            || url.query().is_some()
+                            || url.fragment().is_some()
+                    })
+            })
+        {
+            return Err(ServerError::InvalidConfiguration);
+        }
         if self.version != CONFIG_VERSION
             || self.scope_id.trim().is_empty()
             || self.sqlite_path.as_os_str().is_empty()
@@ -435,18 +470,11 @@ struct AppState {
     run_tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
     run_permits: Arc<Mutex<HashMap<String, OwnedSemaphorePermit>>>,
     metrics: Arc<ServerMetrics>,
+    probe_cache: Arc<Mutex<Option<(std::time::Instant, Value, bool)>>>,
     #[cfg(feature = "candle")]
     candle: Arc<HashMap<String, vectora_engine::chat::CandleClient>>,
     #[cfg(test)]
     mock_provider: Option<MockProvider>,
-}
-
-#[derive(Default)]
-struct ServerMetrics {
-    authentication_failures: AtomicU64,
-    provider_attempts: AtomicU64,
-    provider_failures: AtomicU64,
-    provider_elapsed_ms: AtomicU64,
 }
 
 fn read_service_token(path: &Path) -> Option<String> {
@@ -828,11 +856,14 @@ fn build_router_inner(
         run_tasks: Arc::new(Mutex::new(HashMap::new())),
         run_permits: Arc::new(Mutex::new(HashMap::new())),
         metrics: Arc::new(ServerMetrics::default()),
+        probe_cache: Arc::new(Mutex::new(None)),
         #[cfg(test)]
         mock_provider,
     };
     let protected = Router::new()
         .route("/v1/operations/status", get(operational_status))
+        .route("/v1/operations/dependencies", get(dependency_status))
+        .route("/v1/runs/{run_id}/operations", get(run_operations))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route(
             "/v1/sessions/{session_id}/entries",
@@ -1146,15 +1177,12 @@ async fn authenticate(
 }
 
 async fn operational_status(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "scope": state.scope,
-        "available_run_slots": state.gate.available_permits(),
-        "authentication_failures": state.metrics.authentication_failures.load(Ordering::Relaxed),
-        "provider_attempts": state.metrics.provider_attempts.load(Ordering::Relaxed),
-        "provider_failures": state.metrics.provider_failures.load(Ordering::Relaxed),
-        "provider_elapsed_ms": state.metrics.provider_elapsed_ms.load(Ordering::Relaxed)
-    }))
+    let mut metrics = state.metrics.snapshot();
+    metrics["version"] = json!(env!("CARGO_PKG_VERSION"));
+    metrics["scope"] = json!(state.scope);
+    metrics["feature_flags"] = json!({"candle":cfg!(feature = "candle")});
+    metrics["available_run_slots"] = json!(state.gate.available_permits());
+    Json(metrics)
 }
 
 fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
@@ -1167,17 +1195,106 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+/// Probe explicitly configured endpoints with a short cache.
+async fn probe_dependencies(state: &AppState) -> (Value, bool) {
+    use futures_util::future::join_all;
+    let mut cache = state.probe_cache.lock().await;
+    if let Some((at, result, ready)) = cache.as_ref()
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return (result.clone(), *ready);
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    let results = join_all(state.config.readiness_probes.iter().map(|(name, probe)| {
+        let client = client.as_ref().ok();
+        async move {
+            let start = std::time::Instant::now();
+            let ok = match client {
+                Some(client) => client
+                    .get(&probe.url)
+                    .timeout(Duration::from_millis(probe.timeout_ms))
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status().is_success()),
+                None => false,
+            };
+            (
+                name.clone(),
+                json!({"ready":ok,"required":probe.required,
+                "elapsed_ms":start.elapsed().as_millis().min(u64::MAX as u128) as u64}),
+                ok || !probe.required,
+            )
+        }
+    }))
+    .await;
+    let ready = results.iter().all(|(_, _, ready)| *ready);
+    let result = Value::Object(
+        results
+            .into_iter()
+            .map(|(name, value, _)| (name, value))
+            .collect(),
+    );
+    *cache = Some((std::time::Instant::now(), result.clone(), ready));
+    (result, ready)
+}
+
+async fn dependency_status(State(state): State<AppState>) -> Json<Value> {
+    let (dependencies, ready) = probe_dependencies(&state).await;
+    Json(json!({"required_dependencies_ready":ready,"dependencies":dependencies}))
+}
+
 async fn readiness(State(state): State<AppState>) -> Response {
-    let result = state
+    let local = state
         .database
         .lock()
         .await
-        .read(&state.scope, "health", 0, 1);
-    if result.is_ok() {
+        .read(&state.scope, "health", 0, 1)
+        .is_ok();
+    let (_, dependencies) = probe_dependencies(&state).await;
+    if local && dependencies {
         StatusCode::NO_CONTENT.into_response()
     } else {
         ApiError::unavailable().into_response()
     }
+}
+
+async fn run_operations(
+    State(state): State<AppState>,
+    AxumPath(run_id): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let run = state
+        .runs
+        .lock()
+        .await
+        .load_latest(&run_id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?;
+    let identity = &run.lifecycle.identity;
+    let policy = state
+        .policies
+        .lock()
+        .await
+        .load_latest(&run_id, &identity.turn_id)
+        .map_err(|_| ApiError::unavailable())?
+        .ok_or_else(ApiError::not_found)?;
+    let models = state
+        .database
+        .lock()
+        .await
+        .read(&state.scope, &format!("run-model:{run_id}"), 0, 1000)
+        .map_err(|_| ApiError::unavailable())?
+        .into_iter()
+        .map(|event| event.payload)
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"version":env!("CARGO_PKG_VERSION"),"feature_flags":{"candle":cfg!(feature = "candle")},
+        "scope":state.scope,"run_id":run_id,"thread_id":identity.thread_id,"turn_id":identity.turn_id,
+        "actor_id":identity.actor_id,"provider":identity.provider,"configured_model":identity.model,
+        "policy_digest":policy.snapshot.policy_digest,"policy_revision":policy.snapshot.revision,
+        "model_selections":models,"status":run.lifecycle.status}),
+    ))
 }
 
 async fn openapi() -> Json<Value> {
@@ -1252,6 +1369,14 @@ fn openapi_document() -> Value {
     });
     document["paths"]["/v1/decisions/evaluate"]["post"]["responses"]["200"]["content"] =
         json!({"application/json":{"schema":{"$ref":"#/components/schemas/DecisionEvaluation"}}});
+    document["paths"]["/v1/operations/status"] = json!({"get":{"responses":{
+        "200":{"description":"Métricas agregadas do processo"},"401":{"description":"Token inválido"}}}});
+    document["paths"]["/v1/operations/dependencies"] = json!({"get":{"responses":{
+        "200":{"description":"Resultado dos probes configurados"},"401":{"description":"Token inválido"}}}});
+    document["paths"]["/v1/runs/{run_id}/operations"] = json!({"get":{
+        "parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],
+        "responses":{"200":{"description":"Identidade, política e modelos da run"},
+            "401":{"description":"Token inválido"},"404":{"description":"Run fora do escopo ou ausente"}}}});
     if let Some(paths) = document["paths"].as_object_mut()
         && let Some(services) = services::openapi_paths().as_object()
     {
@@ -1491,9 +1616,14 @@ async fn create_run(
             ));
         }
     }
+    let admission_started = std::time::Instant::now();
     let permit = match state.gate.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
+            state
+                .metrics
+                .admission_rejections
+                .fetch_add(1, Ordering::Relaxed);
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "capacity_exceeded",
@@ -1501,6 +1631,7 @@ async fn create_run(
             ));
         }
     };
+    state.metrics.admission.observe(admission_started.elapsed());
     let lifecycle_admission = state
         .runs
         .lock()
@@ -1721,6 +1852,63 @@ impl ProviderClient {
             }
         }
     }
+    async fn complete_measured(
+        &self,
+        request: ChatRequest,
+        state: &AppState,
+        attempt: &ProviderAttemptRecord,
+    ) -> Result<ChatCompletion, vectora_engine::chat::ChatError> {
+        use futures_util::StreamExt;
+        use vectora_engine::chat::{
+            ChatError, ChatEventKind, TurnAccumulator, TurnAccumulatorSettings,
+        };
+        if !state.config.observe_provider_stream {
+            return self.complete(request).await;
+        }
+        let started = std::time::Instant::now();
+        let mut stream = match self {
+            Self::OpenAi(client) => client.stream(request).await?,
+            Self::Native(client) => client.stream(request).await?,
+            #[cfg(feature = "candle")]
+            Self::Candle(_) => return self.complete(request).await,
+            #[cfg(test)]
+            Self::Mock(_) => return self.complete(request).await,
+        };
+        let mut accumulator = TurnAccumulator::new(TurnAccumulatorSettings::new(&attempt.turn_id))
+            .map_err(|_| ChatError::InvalidResponse)?;
+        let mut observed = false;
+        while let Some(event) = stream.next().await {
+            let event = event?;
+            if !observed
+                && matches!(
+                    &event.event,
+                    ChatEventKind::TextDelta { .. }
+                        | ChatEventKind::ReasoningDelta { .. }
+                        | ChatEventKind::ToolCallDelta { .. }
+                )
+            {
+                let first_output = started.elapsed();
+                state
+                    .loops
+                    .lock()
+                    .await
+                    .record_provider_attempt(ProviderAttemptRecord {
+                        phase: ProviderAttemptPhase::OutputObserved,
+                        ..attempt.clone()
+                    })
+                    .map_err(|_| {
+                        ChatError::Protocol("cannot persist provider output observation")
+                    })?;
+                state.metrics.provider_first_output.observe(first_output);
+                observed = true;
+            }
+            accumulator
+                .push(event)
+                .map_err(|_| ChatError::InvalidResponse)?;
+        }
+        accumulator.finish().map_err(|_| ChatError::InvalidResponse)
+    }
+
     async fn complete(
         &self,
         request: ChatRequest,
@@ -1863,7 +2051,7 @@ async fn drive_model(
     let started = std::time::Instant::now();
     let response = tokio::time::timeout(
         Duration::from_secs(state.config.provider_timeout_secs),
-        provider.complete(request.clone()),
+        provider.complete_measured(request.clone(), &state, &attempt),
     )
     .await;
     state.metrics.provider_elapsed_ms.fetch_add(
@@ -1922,7 +2110,7 @@ async fn drive_model(
                 .fetch_add(1, Ordering::Relaxed);
             tokio::time::timeout(
                 Duration::from_secs(state.config.provider_timeout_secs),
-                provider.complete(request),
+                provider.complete_measured(request, &state, &attempt),
             )
             .await
         } else {
@@ -1933,6 +2121,37 @@ async fn drive_model(
     };
     let completion = match response {
         Ok(Ok(completion)) => {
+            if let Some(usage) = &completion.usage {
+                state.metrics.usage(usage);
+            }
+            let selected = completion
+                .selected_model_id
+                .as_deref()
+                .filter(|model| model.len() <= 256 && !model.chars().any(char::is_control));
+            let aggregate = format!("run-model:{}", identity.run_id);
+            {
+                let mut db = state.database.lock().await;
+                let history = db
+                    .read(&state.scope, &aggregate, 0, 1000)
+                    .map_err(|_| ApiError::unavailable())?;
+                if !history
+                    .iter()
+                    .any(|event| event.payload["logical_step"] == attempt.logical_step)
+                {
+                    if history.len() >= 1000 {
+                        return Err(ApiError::conflict());
+                    }
+                    let event_id = format!("{aggregate}:{}", attempt.logical_step);
+                    db.append(EventDraft {
+                            scope: state.scope.clone(), aggregate,
+                            event_id: event_id.clone(), idempotency_key: event_id,
+                            event_type: "run_model_selection.v1".into(),
+                            payload: json!({"provider":identity.provider,"configured_model":identity.model,
+                                "reported_model":selected,"logical_step":attempt.logical_step}),
+                            expected_version: history.len() as u64,
+                        }).map_err(|_| ApiError::unavailable())?;
+                }
+            }
             state
                 .loops
                 .lock()
@@ -1990,6 +2209,8 @@ async fn drive_model(
                 .metrics
                 .provider_failures
                 .fetch_add(1, Ordering::Relaxed);
+            state.metrics.recoveries.fetch_add(1, Ordering::Relaxed);
+            state.metrics.clear(&identity.run_id);
             let latest = state
                 .runs
                 .lock()
@@ -2046,6 +2267,7 @@ async fn spawn_model_turn(
 }
 
 async fn mark_recovery_required(state: &AppState, identity: &RunIdentity) {
+    state.metrics.clear(&identity.run_id);
     let latest = state.runs.lock().await.load_latest(&identity.run_id);
     if let Ok(Some(current)) = latest
         && !matches!(
@@ -2063,6 +2285,7 @@ async fn mark_recovery_required(state: &AppState, identity: &RunIdentity) {
             RunStatus::RecoveryRequired,
             &format!("runtime-error:{}:{}", identity.run_id, now_ms()),
         ) {
+            state.metrics.recoveries.fetch_add(1, Ordering::Relaxed);
             let _ = runs.sync_conversation_events(&identity.thread_id, &identity.run_id, now_ms());
             let _ = recovered;
         }
@@ -2178,6 +2401,10 @@ async fn process_completion(
             if let vectora_engine::harness::ToolAuthorizationDecision::RequireApproval { request } =
                 decision
             {
+                state.metrics.start(
+                    &identity.run_id,
+                    &format!("approval:{}", request.binding_digest),
+                );
                 append_event(
                     &state,
                     &identity,
@@ -2272,6 +2499,9 @@ async fn process_completion(
                 if !schema.is_valid(&arguments) {
                     return Err(ApiError::bad_request());
                 }
+                state
+                    .metrics
+                    .start(&identity.run_id, &format!("tool:{}", pending.call_id));
                 append_event(
                     &state,
                     &identity,
@@ -2319,6 +2549,8 @@ async fn process_completion(
             state.run_permits.lock().await.remove(&identity.run_id);
         }
         ModelToolLoopAction::RecoveryRequired { .. } => {
+            state.metrics.recoveries.fetch_add(1, Ordering::Relaxed);
+            state.metrics.clear(&identity.run_id);
             let latest = state
                 .runs
                 .lock()
@@ -2442,6 +2674,7 @@ async fn finish_run(
     runs.sync_conversation_events(&identity.thread_id, &identity.run_id, now_ms())
         .map_err(|_| ApiError::unavailable())?;
     state.run_permits.lock().await.remove(&identity.run_id);
+    state.metrics.clear(&identity.run_id);
     Ok(())
 }
 
@@ -3029,6 +3262,9 @@ async fn submit_tool_result(
         .await
         .submit_tool_result(&current, input.result.clone(), &operation)
         .map_err(|_| ApiError::conflict())?;
+    state
+        .metrics
+        .finish(&run_id, &format!("tool:{call_id}"), &state.metrics.tool);
     append_event_with_id(
         &state,
         &identity,
@@ -3434,6 +3670,11 @@ async fn resolve_approval(
         .cloned()
         .ok_or_else(ApiError::conflict)?;
     if !input.approved {
+        state.metrics.finish(
+            &run_id,
+            &format!("approval:{approval_id}"),
+            &state.metrics.approval,
+        );
         let cancelled = state
             .runs
             .lock()
@@ -3490,6 +3731,11 @@ async fn resolve_approval(
             now_ms(),
         )
         .map_err(|_| ApiError::conflict())?;
+    state.metrics.finish(
+        &run_id,
+        &format!("approval:{approval_id}"),
+        &state.metrics.approval,
+    );
     let request_doc = load_run_request_value(&state, &identity).await?;
     let completion: ChatCompletion =
         serde_json::from_value(request_doc["pending_completion"].clone())
@@ -3611,7 +3857,11 @@ async fn cancel_run(
         .await
         .sync_conversation_events(&identity.thread_id, &run_id, now_ms())
         .map_err(|_| ApiError::unavailable())?;
+    if next_status == RunStatus::RecoveryRequired {
+        state.metrics.recoveries.fetch_add(1, Ordering::Relaxed);
+    }
     state.run_permits.lock().await.remove(&run_id);
+    state.metrics.clear(&run_id);
     Ok((
         StatusCode::ACCEPTED,
         Json(RunOperationResponse::cancellation(
@@ -3707,7 +3957,159 @@ mod tests {
             max_concurrent_runs: 2,
             max_tool_calls_per_turn: 4,
             provider_timeout_secs: 2,
+            observe_provider_stream: false,
+            readiness_probes: BTreeMap::new(),
         }
+    }
+
+    async fn protected_json(app: &Router, path: &str) -> (StatusCode, Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header(header::AUTHORIZATION, "Bearer test-service-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 65536).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn operational_probes_reject_unsafe_urls_and_limits() {
+        for (url, timeout_ms) in [
+            ("file:///etc/passwd", 500),
+            ("http://user:pass@localhost/health", 500),
+            ("http://localhost/health?token=value", 500),
+            ("http://localhost/health", 0),
+        ] {
+            let mut cfg = config("invalid-probe");
+            cfg.readiness_probes.insert(
+                "probe".into(),
+                ReadinessProbe {
+                    url: url.into(),
+                    timeout_ms,
+                    required: true,
+                },
+            );
+            assert!(cfg.validate().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn operational_readiness_distinguishes_required_and_optional_dependencies() {
+        let mock =
+            Router::new().route("/health", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/health", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        for required in [false, true] {
+            let mut cfg = config("readiness-probe");
+            let path = cfg.sqlite_path.clone();
+            cfg.readiness_probes.insert(
+                "dependency".into(),
+                ReadinessProbe {
+                    url: url.clone(),
+                    timeout_ms: 500,
+                    required,
+                },
+            );
+            let app = build_router(cfg).unwrap();
+            let live = app
+                .clone()
+                .oneshot(Request::get("/health/live").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(live.status(), StatusCode::NO_CONTENT);
+            let ready = app
+                .clone()
+                .oneshot(Request::get("/health/ready").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                ready.status(),
+                if required {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::NO_CONTENT
+                }
+            );
+            let (status, body) = protected_json(&app, "/v1/operations/dependencies").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["dependencies"]["dependency"]["ready"], false);
+            assert_eq!(body["required_dependencies_ready"], !required);
+            assert!(!body.to_string().contains(&url));
+            drop(app);
+            let _ = std::fs::remove_file(path);
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn operational_stream_measures_first_output_and_records_model_without_content() {
+        let mock = Router::new().route("/v1/chat/completions", post(|| async {
+            ([(header::CONTENT_TYPE, "text/event-stream")],
+            format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}})))        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let mut cfg = config("operations-stream");
+        let path = cfg.sqlite_path.clone();
+        cfg.observe_provider_stream = true;
+        cfg.providers.get_mut("local").unwrap().client =
+            ProviderClientConfig::OpenAiCompatible(json!({"base_url":url}));
+        let app = build_router(cfg).unwrap();
+        let response = app
+            .clone()
+            .oneshot(authorized_json_request(
+                "POST",
+                "/v1/runs",
+                create_body("operations-stream", "read_only"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app, "operations-stream", RunStatus::Completed).await;
+        let (_, metrics) = protected_json(&app, "/v1/operations/status").await;
+        assert_eq!(metrics["provider_first_output"]["count"], 1);
+        assert_eq!(metrics["input_tokens"], 2);
+        assert_eq!(metrics["output_tokens"], 1);
+        let (_, details) = protected_json(&app, "/v1/runs/operations-stream/operations").await;
+        assert_eq!(details["configured_model"], "test-model");
+        assert_eq!(details["model_selections"].as_array().unwrap().len(), 1);
+        assert!(!details.to_string().contains("run this"));
+        assert!(!details.to_string().contains("hello"));
+        task.abort();
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn operational_scope_cannot_read_another_tenants_run() {
+        let mut a = config("scope-a");
+        let path = a.sqlite_path.clone();
+        a.scope_id = "tenant-a".into();
+        let mut b = config("scope-b");
+        b.sqlite_path = path.clone();
+        b.scope_id = "tenant-b".into();
+        let app_a = build_router_with_completions(a, vec![test_completion(None)]).unwrap();
+        let app_b = build_router_with_completions(b, vec![]).unwrap();
+        let mut body = create_body("tenant-run", "read_only");
+        body["identity"]["scope_id"] = json!("tenant-a");
+        let response = app_a
+            .clone()
+            .oneshot(authorized_json_request("POST", "/v1/runs", body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        wait_for_status(&app_a, "tenant-run", RunStatus::Completed).await;
+        let (status, _) = protected_json(&app_b, "/v1/runs/tenant-run/operations").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        drop((app_a, app_b));
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
