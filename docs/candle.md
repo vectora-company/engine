@@ -108,3 +108,20 @@ A tentativa contra o celular configurado expirou. O peer Tailscale estava
 offline. Repita a suíte com o celular conectado para validar esse ambiente.
 
 Uma capacidade verificada exige uma referência de evidência não vazia no perfil.
+
+### Referência local do cliente llama.cpp
+
+Em Linux x86_64, llama.cpp b13407 e Qwen2.5-0.5B-Instruct-Q4_K_M
+(SHA-256 `6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653`),
+foram executados os quatro testes opt-in de descoberta, autenticação, chat e
+streaming. O servidor foi iniciado com 4 threads, contexto 8192, uma sessão
+paralela e `--jinja`. O alias `qwen-local` identifica este processo local.
+
+Uma execução do exemplo registrou 135 ms até o primeiro token, 1062 ms totais,
+45 tokens de entrada e 64 de saída. O pico RSS do servidor observado em
+`/proc` foi 599036 KiB e o do cliente 11632 KiB. Os valores incluem efeitos
+do ambiente e não constituem estimativa para Android. O endpoint do celular
+estava inacessível durante esta execução.
+
+Para repetir, inicie o llama-server com o modelo e uma chave local, configure
+`AI_BASE_URL`, `AI_MODEL` e `AI_API_KEY` e execute os comandos acima.
