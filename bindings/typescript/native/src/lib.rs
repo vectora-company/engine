@@ -499,6 +499,18 @@ pub fn transcription_contract_version() -> u32 {
 }
 
 #[napi]
+pub fn import_vectora_oauth_variables_json(
+    token_variable: String,
+    variables_json: String,
+) -> Result<String> {
+    let variables = serde_json::from_str(&variables_json)
+        .map_err(|_| Error::from_reason("invalid OAuth variables"))?;
+    let token = vectora_engine::oauth::import_vectora_oauth_variables(&token_variable, &variables)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    encode_json(&token)
+}
+
+#[napi]
 pub fn validate_installed_skills_json(candidates_json: String) -> Result<String> {
     let candidates = serde_json::from_str(&candidates_json)
         .map_err(|_| Error::from_reason("invalid skill candidates"))?;

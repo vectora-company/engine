@@ -2257,3 +2257,15 @@ test("shared media contract checks digest", async () => {
     assert.equal(prepared.decisions[0].mode, entry.mode, entry.name);
   }
 });
+
+
+test("imports Vectora OAuth variables through the Rust contract", async () => {
+  const { importVectoraOAuthVariables } = await import("../dist/index.js");
+  assert.deepEqual(importVectoraOAuthVariables("GOOGLE_ACCESS_TOKEN", {
+    GOOGLE_ACCESS_TOKEN: "access",
+    GOOGLE_REFRESH_TOKEN: "refresh",
+    GOOGLE_TOKEN_EXPIRES_AT: "1700000000.25",
+  }), { access_token: "access", refresh_token: "refresh", expires_at_ms: 1700000000250 });
+  assert.equal(importVectoraOAuthVariables("OTHER_TOKEN", {}), null);
+  assert.throws(() => importVectoraOAuthVariables("../TOKEN", {}));
+});

@@ -1131,6 +1131,7 @@ interface NativeBinding {
     scope: string,
     aggregate: string,
   ): Promise<string>;
+  importVectoraOauthVariablesJson(tokenVariable: string, variablesJson: string): string;
   validateInstalledSkillsJson(candidatesJson: string): string;
   runContractVersion(): number;
   evidenceGateContractVersion(): number;
@@ -2404,6 +2405,23 @@ export async function sqliteLedgerRestore(
   return JSON.parse(
     await native.sqliteLedgerRestore(backup, destination, replace),
   ) as LedgerBackupReport;
+}
+
+export type ImportedOAuthToken = {
+  access_token: string;
+  refresh_token: string | null;
+  expires_at_ms: number | null;
+  refresh_pending?: boolean;
+};
+
+/** Convert one authenticated account's legacy OAuth variables without persisting them. */
+export function importVectoraOAuthVariables(
+  tokenVariable: string,
+  variables: Record<string, string>,
+): ImportedOAuthToken | null {
+  return JSON.parse(
+    native.importVectoraOauthVariablesJson(tokenVariable, JSON.stringify(variables)),
+  ) as ImportedOAuthToken | null;
 }
 
 /** Validate installed skill dependencies and return dependency order. */

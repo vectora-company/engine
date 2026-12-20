@@ -788,6 +788,18 @@ def assemble_turn(
     return json.loads(result)
 
 
+def import_vectora_oauth_variables(
+    token_variable: str, variables: Mapping[str, str]
+) -> dict[str, Any] | None:
+    """Convert one authenticated account's legacy OAuth variables without storing them."""
+    result = json.loads(
+        _native.import_vectora_oauth_variables_json(
+            token_variable, json.dumps(dict(variables))
+        )
+    )
+    return None if result is None else dict(result)
+
+
 def validate_installed_skills(
     candidates: Mapping[str, tuple[str, Mapping[str, str]]],
 ) -> list[str]:
@@ -1785,6 +1797,7 @@ __all__ = [
     "fallback_chat_stream_ephemeral",
     "fallback_embed",
     "fallback_rerank",
+    "import_vectora_oauth_variables",
     "kv_store_compare_and_set",
     "kv_store_delete",
     "kv_store_get",

@@ -131,6 +131,7 @@ export declare function hostIdentityContractVersion(): number;
 
 export declare function imageGenerationContractVersion(): number;
 
+export declare function importVectoraOauthVariablesJson(tokenVariable: string, variablesJson: string): string;
 export declare function kvStoreCompareAndSet(
   configJson: string,
   key: string,

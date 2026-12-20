@@ -4172,3 +4172,24 @@ def test_shared_media_contract() -> None:
             prepare_chat_content("openai", "fixture-model", [case["part"]], assets)
         )
         assert prepared["decisions"][0]["mode"] == case["mode"], case["name"]
+
+
+def test_import_vectora_oauth_variables_contract() -> None:
+    from vectora_engine import import_vectora_oauth_variables
+
+    token = import_vectora_oauth_variables(
+        "GOOGLE_ACCESS_TOKEN",
+        {
+            "GOOGLE_ACCESS_TOKEN": "access",
+            "GOOGLE_REFRESH_TOKEN": "refresh",
+            "GOOGLE_TOKEN_EXPIRES_AT": "1700000000.25",
+        },
+    )
+    assert token == {
+        "access_token": "access",
+        "refresh_token": "refresh",
+        "expires_at_ms": 1700000000250,
+    }
+    assert import_vectora_oauth_variables("OTHER_TOKEN", {}) is None
+    with pytest.raises(RuntimeError):
+        import_vectora_oauth_variables("../TOKEN", {})
