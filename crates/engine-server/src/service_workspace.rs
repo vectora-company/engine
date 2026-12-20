@@ -78,7 +78,10 @@ async fn test(
             "stderr":String::from_utf8_lossy(&result.stderr)})))
     }
     #[cfg(not(target_os = "linux"))]
-    Err(StatusCode::SERVICE_UNAVAILABLE)
+    {
+        let _ = (input.arguments, input.files);
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    }
 }
 async fn preview(
     State(state): State<AppState>,

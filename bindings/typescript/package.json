@@ -10,7 +10,7 @@
     "dist",
     "native/index.js",
     "native/index.d.ts",
-    "native/*.node"
+    "native/manifest.json"
   ],
   "scripts": {
     "build": "napi build --platform --release --esm --manifest-path native/Cargo.toml && tsc -p tsconfig.json",

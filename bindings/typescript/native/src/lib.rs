@@ -13,9 +13,9 @@ use napi::{Error, Result};
 use napi_derive::napi;
 use tokio::{sync::mpsc, task::AbortHandle};
 use vectora_engine::chat::{
-    CHAT_CONTRACT_VERSION, CapabilityResolver, ChatCompletion, ChatEvent, ChatRequest, ChatStream,
-    ContentPart, ContentSite, DEFAULT_MAX_MEDIA_BYTES, DecisionRequest, EphemeralChatRequest,
-    EphemeralDecisionRequest, EphemeralLlamaServerEmbeddingRequest,
+    CHAT_CONTRACT_VERSION, CapabilityResolver, ChatCompletion, ChatError, ChatEvent, ChatRequest,
+    ChatStream, ContentPart, ContentSite, DEFAULT_MAX_MEDIA_BYTES, DecisionRequest,
+    EphemeralChatRequest, EphemeralDecisionRequest, EphemeralLlamaServerEmbeddingRequest,
     EphemeralLlamaServerRerankRequest, EphemeralNativeSpeechRequest, FallbackChatClient,
     FallbackChatSettings, LayaClient, LayaSettings, LlamaServerClient, LlamaServerModel,
     LlamaServerModelCapabilities, LlamaServerSettings, MediaError, MediaExecutionContext, MediaRef,
@@ -52,6 +52,39 @@ use vectora_engine::llm::{
 use vectora_engine::storage::sqlite_loop::{DurableModelToolLoopState, SqliteModelToolLoopStore};
 use vectora_engine::storage::sqlite_policy::{DurableToolPolicyState, SqliteToolPolicyStore};
 use vectora_engine::storage::{messaging::KvStore, vector::VectorStore};
+
+// The N-API boundary carries the Rust error category without parsing messages.
+fn chat_failure(error: ChatError) -> String {
+    let code = match &error {
+        ChatError::InvalidConfiguration(_) | ChatError::InvalidRequest(_) => "invalid_request",
+        ChatError::UnsupportedContractVersion(_) => "contract_version",
+        ChatError::Authentication => "authentication",
+        ChatError::Quota => "quota",
+        ChatError::RateLimited { .. } => "rate_limited",
+        ChatError::Provider { .. } => "provider",
+        ChatError::Server { .. } => "server",
+        ChatError::Overloaded => "overloaded",
+        ChatError::ProviderIncompatible
+        | ChatError::MultimodalIncompatible
+        | ChatError::ModelCapabilityUnsupported => "capability",
+        ChatError::FallbackExhausted { .. } => "fallback_exhausted",
+        ChatError::Connection => "connection",
+        ChatError::Timeout => "timeout",
+        ChatError::ResponseTooLarge => "response_too_large",
+        ChatError::InvalidResponse | ChatError::Protocol(_) => "protocol",
+        ChatError::Cancelled => "cancelled",
+        _ => "provider",
+    };
+    serde_json::json!({"__vectora_error": {"code": code, "message": error.to_string()}}).to_string()
+}
+
+fn serialize_chat_event(event: std::result::Result<ChatEvent, ChatError>) -> Result<String> {
+    match event {
+        Ok(event) => serde_json::to_string(&event)
+            .map_err(|_| Error::from_reason("could not encode stream event")),
+        Err(error) => Ok(chat_failure(error)),
+    }
+}
 
 type EventReceiver = Arc<tokio::sync::Mutex<mpsc::Receiver<Result<String>>>>;
 
@@ -2330,10 +2363,10 @@ pub async fn generate_image(settings_json: String, request_json: String) -> Resu
 #[napi]
 pub async fn chat_complete(settings_json: String, request_json: String) -> Result<String> {
     let (client, request) = parse_inputs(&settings_json, &request_json, false)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
@@ -2715,9 +2748,11 @@ pub async fn llama_server_chat_complete(
     let completion = match media {
         Some(context) => client.complete_with_media(request, &context).await,
         None => client.complete(request).await,
+    };
+    match completion {
+        Ok(value) => encode_json(&value),
+        Err(error) => Ok(chat_failure(error)),
     }
-    .map_err(|error| Error::from_reason(error.to_string()))?;
-    encode_json(&completion)
 }
 
 #[napi]
@@ -2731,9 +2766,11 @@ pub async fn llama_server_chat_complete_ephemeral(
     let completion = match media {
         Some(context) => client.complete_with_media(request, &context).await,
         None => client.complete(request).await,
+    };
+    match completion {
+        Ok(value) => encode_json(&value),
+        Err(error) => Ok(chat_failure(error)),
     }
-    .map_err(|error| Error::from_reason(error.to_string()))?;
-    encode_json(&completion)
 }
 
 fn register_llama_server_stream(stream: ChatStream) -> Result<String> {
@@ -2742,13 +2779,9 @@ fn register_llama_server_stream(stream: ChatStream) -> Result<String> {
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -2791,9 +2824,11 @@ async fn llama_server_stream_start_impl(
     let stream = match media {
         Some(context) => client.stream_with_media(request, &context).await,
         None => client.stream(request).await,
+    };
+    match stream {
+        Ok(stream) => register_llama_server_stream(stream),
+        Err(error) => Ok(chat_failure(error)),
     }
-    .map_err(|error| Error::from_reason(error.to_string()))?;
-    register_llama_server_stream(stream)
 }
 
 #[napi]
@@ -2802,32 +2837,28 @@ pub async fn chat_complete_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_inputs(&settings_json, &request_json, true)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
 #[napi]
 pub async fn chat_stream_start(settings_json: String, request_json: String) -> Result<String> {
     let (client, request) = parse_inputs(&settings_json, &request_json, false)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event: ChatEvent| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -2849,22 +2880,18 @@ pub async fn chat_stream_start_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_inputs(&settings_json, &request_json, true)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -2917,10 +2944,10 @@ pub fn chat_stream_cancel(id: String) -> Result<()> {
 #[napi]
 pub async fn native_chat_complete(settings_json: String, request_json: String) -> Result<String> {
     let (client, request) = parse_native_inputs(&settings_json, &request_json, false)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
@@ -2930,10 +2957,10 @@ pub async fn native_chat_complete_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_native_inputs(&settings_json, &request_json, true)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
@@ -2943,22 +2970,18 @@ pub async fn native_chat_stream_start(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_native_inputs(&settings_json, &request_json, false)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -2980,22 +3003,18 @@ pub async fn native_chat_stream_start_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_native_inputs(&settings_json, &request_json, true)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -3014,10 +3033,10 @@ pub async fn native_chat_stream_start_ephemeral(
 #[napi]
 pub async fn fallback_chat_complete(settings_json: String, request_json: String) -> Result<String> {
     let (client, request) = parse_fallback_inputs(&settings_json, &request_json, false)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
@@ -3027,10 +3046,10 @@ pub async fn fallback_chat_complete_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_fallback_inputs(&settings_json, &request_json, true)?;
-    let completion = client
-        .complete(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let completion = match client.complete(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     serde_json::to_string(&completion).map_err(|_| Error::from_reason("could not encode response"))
 }
 
@@ -3040,22 +3059,18 @@ pub async fn fallback_chat_stream_start(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_fallback_inputs(&settings_json, &request_json, false)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
@@ -3079,22 +3094,18 @@ pub async fn fallback_chat_stream_start_ephemeral(
     request_json: String,
 ) -> Result<String> {
     let (client, request) = parse_fallback_inputs(&settings_json, &request_json, true)?;
-    let stream = client
-        .stream(request)
-        .await
-        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let stream = match client.stream(request).await {
+        Ok(value) => value,
+        Err(error) => return Ok(chat_failure(error)),
+    };
     let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed).to_string();
     let (sender, receiver) = mpsc::channel(8);
     let task = tokio::spawn(async move {
         let mut stream = stream;
         while let Some(item) = stream.next().await {
-            let serialized = item
-                .map_err(|error| Error::from_reason(error.to_string()))
-                .and_then(|event| {
-                    serde_json::to_string(&event)
-                        .map_err(|_| Error::from_reason("could not encode stream event"))
-                });
-            if sender.send(serialized).await.is_err() {
+            let failed = item.is_err();
+            let serialized = serialize_chat_event(item);
+            if sender.send(serialized).await.is_err() || failed {
                 break;
             }
         }
