@@ -9,6 +9,12 @@ agent, mode, endpoint, prompt = sys.argv[1:]
 if mode == "common":
     endpoint = endpoint.removesuffix("/v1") + "/common/v1"
 env = os.environ.copy()
+# Keep agent state and credentials isolated for every attempt.
+home = pathlib.Path.cwd() / ".benchmark-home"
+home.mkdir(exist_ok=True)
+env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+           XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
+           OPENCODE_DISABLE_AUTOUPDATE="1")
 model = env["BENCH_MODEL"]
 env["ENGINE_API_KEY"] = "benchmark-proxy"
 env["OPENAI_API_KEY"] = "benchmark-proxy"
