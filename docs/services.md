@@ -205,10 +205,11 @@ Para reproduzir os dois testes com um Worker e D1 efêmeros, instale as
 dependências do checkout Services e execute
 
 ```bash
-python3 utils/test_services_worker.py --services-path /caminho/para/services
+python3 tests/run_services_worker_conformance.py --services /caminho/para/services
 ```
 
-O utilitário cria uma conta sintética e um dispositivo local, aplica as
+O utilitário verifica sessão, recursos, início do broker e restauração de credencial
+criptografada em outro dispositivo. Cria uma conta sintética e um dispositivo local, aplica as
 migrações em um diretório temporário e encerra o Worker ao terminar. Nenhuma
 autorização é enviada ao GitHub.
 

@@ -160,4 +160,153 @@ mod tests {
         assert!(!portable_identity(&source, &target));
         assert_ne!(resource_id(&source).unwrap(), resource_id(&target).unwrap());
     }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated Services account with write permission"]
+    async fn restores_encrypted_credential_on_another_device() {
+        use crate::oauth::{CredentialScope, OAuthError, OAuthToken, TokenLease};
+        use async_trait::async_trait;
+        use std::{collections::HashMap, sync::Arc};
+        use tokio::sync::Mutex;
+
+        struct Store {
+            tokens: Mutex<HashMap<CredentialScope, OAuthToken>>,
+            lease: Arc<Mutex<()>>,
+        }
+        struct Lease(#[allow(dead_code)] tokio::sync::OwnedMutexGuard<()>);
+        impl TokenLease for Lease {}
+        #[async_trait]
+        impl TokenStore for Store {
+            async fn acquire(
+                &self,
+                _: &CredentialScope,
+            ) -> Result<Box<dyn TokenLease>, OAuthError> {
+                Ok(Box::new(Lease(self.lease.clone().lock_owned().await)))
+            }
+            async fn load(
+                &self,
+                scope: &CredentialScope,
+            ) -> Result<Option<OAuthToken>, OAuthError> {
+                Ok(self.tokens.lock().await.get(scope).cloned())
+            }
+            async fn save(
+                &self,
+                scope: &CredentialScope,
+                token: &OAuthToken,
+            ) -> Result<(), OAuthError> {
+                self.tokens
+                    .lock()
+                    .await
+                    .insert(scope.clone(), token.clone());
+                Ok(())
+            }
+            async fn delete(&self, scope: &CredentialScope) -> Result<(), OAuthError> {
+                self.tokens.lock().await.remove(scope);
+                Ok(())
+            }
+        }
+
+        assert_eq!(
+            std::env::var("VECTORA_TEST_SERVICES_ALLOW_WRITE").as_deref(),
+            Ok("1")
+        );
+        let url = std::env::var("VECTORA_TEST_SERVICES_URL").unwrap();
+        let token = std::env::var("VECTORA_TEST_SERVICES_TOKEN").unwrap();
+        let account = std::env::var("VECTORA_TEST_SERVICES_ACCOUNT").unwrap();
+        let client = ServicesClient::new(&url, token, std::time::Duration::from_secs(15)).unwrap();
+        let store = Store {
+            tokens: Mutex::new(HashMap::new()),
+            lease: Arc::new(Mutex::new(())),
+        };
+        let source = CredentialIdentity {
+            account,
+            organization: None,
+            device: "first-device".into(),
+            provider: "github".into(),
+            client: format!("test-{}", std::process::id()),
+        };
+        let mut target = source.clone();
+        target.device = "second-device".into();
+        let credential = OAuthToken {
+            access_token: "synthetic-access".into(),
+            refresh_token: Some("synthetic-refresh".into()),
+            expires_at_ms: None,
+            refresh_pending: false,
+        };
+        store
+            .save(&source.scope().unwrap(), &credential)
+            .await
+            .unwrap();
+        let key = [42; 32];
+        assert!(
+            client
+                .backup_credential(&store, &source, &key, 0, CredentialConsent::Exclude)
+                .await
+                .is_err()
+        );
+        let revision = client
+            .backup_credential(&store, &source, &key, 0, CredentialConsent::Include)
+            .await
+            .unwrap();
+        assert!(
+            client
+                .restore_credential(
+                    &store,
+                    &target,
+                    &[43; 32],
+                    Some(revision),
+                    CredentialConsent::Include
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .load(&target.scope().unwrap())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        client
+            .restore_credential(
+                &store,
+                &target,
+                &key,
+                Some(revision),
+                CredentialConsent::Include,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .load(&target.scope().unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+                .access_token,
+            credential.access_token
+        );
+        assert!(
+            client
+                .restore_credential(
+                    &store,
+                    &target,
+                    &key,
+                    Some(revision),
+                    CredentialConsent::Include
+                )
+                .await
+                .is_err()
+        );
+        client
+            .delete_resource(
+                "account",
+                ResourceKind::Credentials,
+                &resource_id(&source).unwrap(),
+                revision,
+                CredentialConsent::Include,
+            )
+            .await
+            .unwrap();
+    }
 }

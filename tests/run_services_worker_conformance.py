@@ -98,6 +98,7 @@ def main():
                     "services::resource_sync::tests::live_services_resource_roundtrip",
                     "services::session::live_tests::login_and_revoke",
                     "services::oauth_broker::live_tests::broker_start_and_pending_against_services",
+                    "services::credential_sync::tests::restores_encrypted_credential_on_another_device",
                 ):
                     result = subprocess.run(["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
                                              test, "--", "--ignored", "--exact", "--test-threads=1"],
