@@ -467,12 +467,37 @@ struct AppState {
 
 fn read_service_token(path: &Path) -> Option<String> {
     use std::io::Read;
+    #[cfg(unix)]
+    let file = {
+        // Opening a FIFO must never block the authentication worker. Check
+        // the opened descriptor, so a path replacement cannot bypass validation.
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+            return None;
+        }
+        std::fs::File::open(path).ok()?
+    };
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > (MAX_TOKEN_BYTES + 2) as u64 {
+        return None;
+    }
     let mut data = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take((MAX_TOKEN_BYTES + 2) as u64)
+    file.take((MAX_TOKEN_BYTES + 3) as u64)
         .read_to_string(&mut data)
         .ok()?;
+    if data.len() > MAX_TOKEN_BYTES + 2 {
+        return None;
+    }
     let token = data.trim_end_matches(['\r', '\n']).to_owned();
     valid_token(Some(&token)).then_some(token)
 }
@@ -4124,6 +4149,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_file_rejects_special_files_and_oversized_content() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("engine-token-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("token");
+        std::fs::write(&path, "valid\n").unwrap();
+        assert_eq!(read_service_token(&path).as_deref(), Some("valid"));
+        let link = dir.join("link");
+        symlink(&path, &link).unwrap();
+        assert!(read_service_token(&link).is_none());
+        std::fs::write(&path, "x".repeat(MAX_TOKEN_BYTES + 3)).unwrap();
+        assert!(read_service_token(&path).is_none());
+        let fifo = dir.join("fifo");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .unwrap();
+        assert!(read_service_token(&fifo).is_none());
+        assert!(read_service_token(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
