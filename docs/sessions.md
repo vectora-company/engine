@@ -53,3 +53,17 @@ como sequência exclusiva. A escrita recebe `expected_version`,
 e mensagem, e `turn_finished` com o mesmo identificador, mensagens e
 resultado. Os contratos anteriores `run_started`, `run_finished` e
 `messages` continuam disponíveis.
+
+## Continuação de um turno interrompido
+
+`engine-cli session inspect <id>` mostra o checkpoint ativo. Se houver
+ferramentas pendentes, verifique os efeitos externos e grave cada resultado
+confirmado com `engine-cli session reconcile <id> <arquivo.json>`. O arquivo
+deve conter um `ToolResult` com os identificadores do checkpoint e um estado
+de efeito conhecido. Depois, `engine-cli session continue <id>` reproduz o
+histórico confirmado e continua do próximo passo.
+
+Tentativas do provedor têm identidade própria. Uma tentativa que já expôs
+saída ou ficou interrompida não é repetida automaticamente. Se não houver
+checkpoint seguro para continuar, reconcilie os efeitos e use o comando de
+abandono. O ledger preserva as transições anteriores.
