@@ -24,3 +24,16 @@ A expiração ausente permite uso até rejeição pelo provedor. A rejeição po
 acionar `refresh_rejected` sob a mesma trava. A política de revogação pode
 remover apenas localmente, exigir sucesso remoto ou remover localmente após
 falha remota e informar o resultado.
+
+## Importação de credenciais do Vectora
+
+`oauth::import_vectora_oauth_variables` converte o conjunto de variáveis de
+uma única conta para `OAuthToken`, incluindo a convenção especial do Google
+e a expiração Unix em segundos. Valores de expiração inválidos são recusados.
+A ausência de token retorna `None`.
+
+O host deve autenticar a conta, selecionar o provedor e a identidade de
+credencial corretos, adquirir a trava do `TokenStore` e verificar se o destino
+já existe antes de salvar. A conversão não altera o armazenamento de origem
+e não envia credenciais pela rede. A migração e confirmação dos dados do
+produto continuam sob responsabilidade do host.
