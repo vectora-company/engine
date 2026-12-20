@@ -10,6 +10,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::{Mutex, watch};
 
+#[cfg(target_os = "linux")]
+pub mod sandbox;
+
 /// Trusted host policy and tool adapters. Authorization is checked before each step.
 #[async_trait]
 pub trait ProgramEffects: Send + Sync {
