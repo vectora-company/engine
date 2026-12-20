@@ -46,3 +46,24 @@ checksum e registra o texto UTF-8 como instruções. Configure
 A ativação não executa comandos nem extrai arquivos. O nome local é derivado
 do identificador da entrada e retornado na resposta. Selecione esse nome nas
 capturas de run. Arquivos binários ou sem integridade verificável são recusados.
+
+## Procedência assinada
+
+Para publicadores externos, configure `trusted_skill_sources` e
+`trusted_skill_signers` no servidor. O segundo mapa associa a origem à chave
+pública Ed25519 em base64url sem padding. Pacotes dessa origem exigem
+`origin.signature` no mesmo formato. A assinatura cobre os bytes retornados
+por `SqliteSkillStore::attestation_payload`, incluindo origem, revisão e
+digest do pacote. Um digest recalculado após alteração não substitui a assinatura.
+
+Origens sem chave são declarações do host autenticado. Reserve esse modo a
+instalações locais controladas pelo host. A sincronização exige consentimento
+explícito e não transfere confiança automaticamente. Origens que exigem
+assinatura precisam de um pacote assinado para a origem configurada.
+
+A seleção respeita a ordem solicitada e inclui dependências antes dos
+consumidores. Uma nova captura usa as versões instaladas e a política de
+origem atual. Repetir a mesma seleção para uma run já capturada devolve a
+captura original, mesmo após atualização ou remoção. Uma seleção diferente
+para o mesmo identificador retorna conflito. Capturas antigas sem a lista de
+seleção podem ser consultadas por replay.

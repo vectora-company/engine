@@ -16,6 +16,8 @@ const SNAPSHOT_VERSION: u16 = 1;
 pub struct SkillOrigin {
     pub source: String,
     pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub struct SkillSnapshot {
     pub version: u16,
     pub scope: String,
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<String>>,
     /// Dependency order is preserved, including the exact package contents.
     pub packages: Vec<InstalledSkill>,
     pub digest: String,
@@ -107,6 +111,7 @@ fn validate_origin(origin: &SkillOrigin) -> Result<(), SkillStoreError> {
 pub struct SqliteSkillStore {
     connection: Connection,
     trusted_sources: BTreeSet<String>,
+    trusted_signers: BTreeMap<String, String>,
 }
 
 impl SqliteSkillStore {
@@ -125,7 +130,59 @@ impl SqliteSkillStore {
         Ok(Self {
             connection,
             trusted_sources,
+            trusted_signers: BTreeMap::new(),
         })
+    }
+
+    /// Pin Ed25519 public keys (base64url without padding) by source.
+    /// Sources without a key are assertions made by the authenticated host.
+    pub fn with_trusted_signers(mut self, signers: BTreeMap<String, String>) -> Self {
+        self.trusted_signers = signers;
+        self
+    }
+
+    /// Canonical bytes signed by a publisher. The package digest covers its
+    /// instructions, version, kind and dependencies.
+    pub fn attestation_payload(entry: &InstalledSkill) -> Result<Vec<u8>, SkillStoreError> {
+        Ok(serde_json::to_vec(&(
+            "vectora.skill.origin.v1",
+            &entry.origin.source,
+            &entry.origin.revision,
+            entry.package.content_digest(),
+        ))?)
+    }
+
+    fn verify_origin(
+        sources: &BTreeSet<String>,
+        signers: &BTreeMap<String, String>,
+        entry: &InstalledSkill,
+    ) -> Result<(), SkillStoreError> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        validate_origin(&entry.origin)?;
+        entry.package.validate()?;
+        if !sources.contains(&entry.origin.source) {
+            return Err(SkillStoreError::Untrusted);
+        }
+        if let Some(key) = signers.get(&entry.origin.source) {
+            let key = URL_SAFE_NO_PAD
+                .decode(key)
+                .map_err(|_| SkillStoreError::Untrusted)?;
+            let sig = URL_SAFE_NO_PAD
+                .decode(
+                    entry
+                        .origin
+                        .signature
+                        .as_deref()
+                        .ok_or(SkillStoreError::Untrusted)?,
+                )
+                .map_err(|_| SkillStoreError::Untrusted)?;
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+                .verify(&Self::attestation_payload(entry)?, &sig)
+                .map_err(|_| SkillStoreError::Untrusted)?;
+        } else if entry.origin.signature.is_some() {
+            return Err(SkillStoreError::Untrusted);
+        }
+        Ok(())
     }
 
     fn entries(
@@ -168,10 +225,7 @@ impl SqliteSkillStore {
         entries: Vec<InstalledSkill>,
     ) -> Result<(), SkillStoreError> {
         for entry in &entries {
-            validate_origin(&entry.origin)?;
-            if !self.trusted_sources.contains(&entry.origin.source) {
-                return Err(SkillStoreError::Untrusted);
-            }
+            Self::verify_origin(&self.trusted_sources, &self.trusted_signers, entry)?;
         }
         let tx = self
             .connection
@@ -250,6 +304,7 @@ impl SqliteSkillStore {
             origin: SkillOrigin {
                 source: source.into(),
                 revision: revision.into(),
+                signature: None,
             },
         };
         self.install(scope, vec![installed.clone()])?;
@@ -290,47 +345,57 @@ impl SqliteSkillStore {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Retry the original selection against the captured contents, even if
+        // installations have since changed or been removed.
+        use rusqlite::OptionalExtension;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM engine_skill_snapshots WHERE scope=?1 AND run_id=?2",
+                params![scope, run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(payload) = existing {
+            let snapshot: SkillSnapshot = serde_json::from_str(&payload)?;
+            snapshot.validate(scope, run_id)?;
+            if snapshot.selected.as_deref() == Some(selected) {
+                return Ok(snapshot);
+            }
+            return Err(SkillStoreError::Conflict);
+        }
         let entries = Self::entries(&tx, scope)?;
         let mut registry = SkillRegistry::default();
         registry.install(scope, entries.values().map(|e| e.package.clone()).collect())?;
-        let packages = registry
-            .context(scope, selected)?
-            .into_iter()
-            .map(|p| {
-                entries
-                    .get(&p.name)
-                    .cloned()
-                    .ok_or(SkillStoreError::Invalid)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let packages = if selected.is_empty() {
+            Vec::new()
+        } else {
+            registry.context(scope, selected)?
+        }
+        .into_iter()
+        .map(|p| {
+            entries
+                .get(&p.name)
+                .cloned()
+                .ok_or(SkillStoreError::Invalid)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+        for entry in &packages {
+            Self::verify_origin(&self.trusted_sources, &self.trusted_signers, entry)?;
+        }
         let mut snapshot = SkillSnapshot {
             version: SNAPSHOT_VERSION,
             scope: scope.into(),
             run_id: run_id.into(),
+            selected: Some(selected.to_vec()),
             packages,
             digest: String::new(),
         };
         snapshot.digest = snapshot.digest()?;
         let payload = serde_json::to_string(&snapshot)?;
-        let existing: Option<String> = {
-            use rusqlite::OptionalExtension;
-            tx.query_row(
-                "SELECT payload FROM engine_skill_snapshots WHERE scope=?1 AND run_id=?2",
-                params![scope, run_id],
-                |r| r.get(0),
-            )
-            .optional()?
-        };
-        if let Some(existing) = existing {
-            if existing != payload {
-                return Err(SkillStoreError::Conflict);
-            }
-        } else {
-            tx.execute(
-                "INSERT INTO engine_skill_snapshots(scope,run_id,payload) VALUES(?1,?2,?3)",
-                params![scope, run_id, payload],
-            )?;
-        }
+        tx.execute(
+            "INSERT INTO engine_skill_snapshots(scope,run_id,payload) VALUES(?1,?2,?3)",
+            params![scope, run_id, payload],
+        )?;
         tx.commit()?;
         Ok(snapshot)
     }
@@ -383,6 +448,7 @@ mod tests {
             origin: SkillOrigin {
                 source: "local".into(),
                 revision: "r1".into(),
+                signature: None,
             },
         }
     }
@@ -464,6 +530,46 @@ mod tests {
     }
 
     #[test]
+    fn signed_origin_authenticates_content_and_scope_independently_of_digest() {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use ring::signature::KeyPair;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let key = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public = URL_SAFE_NO_PAD.encode(key.public_key().as_ref());
+        let mut store =
+            SqliteSkillStore::open(Path::new(":memory:"), BTreeSet::from(["local".into()]))
+                .unwrap()
+                .with_trusted_signers(BTreeMap::from([("local".into(), public)]));
+        let mut signed = entry("review", "original");
+        assert!(matches!(
+            store.install("a", vec![signed.clone()]),
+            Err(SkillStoreError::Untrusted)
+        ));
+        signed.origin.signature = Some(
+            URL_SAFE_NO_PAD.encode(
+                key.sign(&SqliteSkillStore::attestation_payload(&signed).unwrap())
+                    .as_ref(),
+            ),
+        );
+        store.install("a", vec![signed.clone()]).unwrap();
+        let mut tampered = signed.clone();
+        tampered.package.instructions = "changed".into();
+        tampered.package.integrity = tampered.package.content_digest();
+        assert!(matches!(
+            store.install("a", vec![tampered]),
+            Err(SkillStoreError::Untrusted)
+        ));
+        signed.origin.revision = "different".into();
+        assert!(matches!(
+            store.install("b", vec![signed]),
+            Err(SkillStoreError::Untrusted)
+        ));
+        assert!(store.list("b").unwrap().is_empty());
+        assert!(store.snapshot("a", "run", &["review".into()]).is_ok());
+    }
+
+    #[test]
     fn snapshots_survive_updates_removal_and_reopen() {
         let path =
             std::env::temp_dir().join(format!("engine-skills-{}.sqlite", std::process::id()));
@@ -478,11 +584,19 @@ mod tests {
             store
                 .install("a", vec![entry("review", "updated")])
                 .unwrap();
+            assert_eq!(
+                store.snapshot("a", "run", &["review".into()]).unwrap(),
+                snapshot
+            );
             assert!(matches!(
-                store.snapshot("a", "run", &["review".into()]),
+                store.snapshot("a", "run", &["other".into()]),
                 Err(SkillStoreError::Conflict)
             ));
             store.remove("a", "review").unwrap();
+            assert_eq!(
+                store.snapshot("a", "run", &["review".into()]).unwrap(),
+                snapshot
+            );
             snapshot
         };
         let store = SqliteSkillStore::open(&path, sources).unwrap();
