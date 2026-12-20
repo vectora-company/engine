@@ -70,3 +70,12 @@ tokens reportados. CPU e I/O usam o máximo observado na árvore durante cada
 tentativa e podem subestimar processos já encerrados. O cgroup é compartilhado
 com outros processos quando não há isolamento dedicado. Os percentis de primeiro
 token são calculados por requisição observada.
+
+## Concorrência
+
+A configuração opcional `concurrency` controla quantas tentativas executam
+simultaneamente, de 1 a 32. O padrão é 1. Cada tentativa recebe um proxy próprio
+para separar requisições e custos. O ambiente registra a concorrência usada.
+Aumentar esse valor também aumenta a disputa pelo servidor do modelo.
+O resumo inclui o tamanho lógico do workspace ao final da tentativa, quando
+disponível. Essa medida inclui os arquivos iniciais da fixture.
