@@ -311,6 +311,91 @@ mod tests {
             Err(ServicesError::Invalid)
         ));
     }
+    #[tokio::test]
+    async fn broker_completes_and_refreshes_with_bound_claim() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut claim_hash = String::new();
+            for step in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request = line.clone();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let response = match step {
+                    0 => {
+                        assert!(request.contains("/engine-oauth/slack/start"));
+                        claim_hash = body["claimHash"].as_str().unwrap().into();
+                        serde_json::json!({
+                            "state": "a".repeat(64),
+                            "authorizationUrl": format!("https://slack.com/oauth/v2/authorize?state={}&code_challenge_method=S256", "a".repeat(64)),
+                            "expiresMs": now().unwrap() + 60_000
+                        })
+                    }
+                    1 => {
+                        assert!(request.contains("/engine-oauth/slack/result/"));
+                        let verifier = body["verifier"].as_str().unwrap();
+                        let digest = Sha256::digest(verifier.as_bytes()).iter()
+                            .map(|b| format!("{b:02x}")).collect::<String>();
+                        assert_eq!(digest, claim_hash);
+                        serde_json::json!({"accessToken":"issued","refreshToken":"refresh","expiresIn":60})
+                    }
+                    _ => {
+                        assert!(request.contains("/engine-oauth/slack/refresh"));
+                        assert_eq!(body["refreshToken"], "refresh");
+                        serde_json::json!({"accessToken":"renewed","refreshToken":"rotated","expiresIn":60})
+                    }
+                }.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+            }
+        });
+        let client = ServicesClient::new(
+            &format!("http://{address}"),
+            "test".into(),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        let device = "00000000-0000-4000-8000-000000000001";
+        let transaction = client
+            .begin_broker_oauth("slack", device, BrokerConsent::Allow)
+            .await
+            .unwrap();
+        let token = client
+            .poll_broker_oauth(&transaction)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(token.access_token, "issued");
+        let renewed = client
+            .refresh_broker_oauth(
+                "slack",
+                device,
+                token.refresh_token.as_deref().unwrap(),
+                BrokerConsent::Allow,
+            )
+            .await
+            .unwrap();
+        assert_eq!(renewed.access_token, "renewed");
+        assert_eq!(renewed.refresh_token.as_deref(), Some("rotated"));
+        server.join().unwrap();
+    }
+
     #[test]
     fn broker_uses_the_shared_provider_catalog() {
         for provider in ["github", "google-calendar", "slack", "notion", "figma"] {
