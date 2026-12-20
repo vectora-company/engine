@@ -51,9 +51,37 @@ pub(crate) struct ToolRegistry {
     clients: Vec<StdioMcpClient>,
     owners: BTreeMap<String, usize>,
     workspace: Option<workspace::Workspace>,
+    executables: std::collections::BTreeSet<std::path::PathBuf>,
 }
 
 impl ToolRegistry {
+    pub(crate) async fn for_config(config: &super::Config) -> Result<Self, Box<dyn Error>> {
+        if (config.workspace_writes || !config.workspace_executables.is_empty())
+            && config.workspace.is_none()
+        {
+            return Err("configure a raiz do workspace primeiro".into());
+        }
+        if config.workspace_executables.iter().any(|p| {
+            !p.starts_with("/usr/bin")
+                || p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+        }) {
+            return Err("executáveis devem estar em /usr/bin".into());
+        }
+        let mut registry = Self::open(&config.mcp, config.workspace.as_deref()).await?;
+        if config.workspace_writes {
+            registry
+                .contracts
+                .extend(vectora_engine::workspace::editing_contracts());
+        }
+        if !config.workspace_executables.is_empty() {
+            registry
+                .contracts
+                .push(vectora_engine::workspace::test_contract());
+            registry.executables = config.workspace_executables.clone();
+        }
+        Ok(registry)
+    }
     pub(crate) async fn open(
         configs: &[McpServerConfig],
         root: Option<&Path>,
@@ -63,6 +91,7 @@ impl ToolRegistry {
             clients: Vec::new(),
             owners: BTreeMap::new(),
             workspace: root.map(workspace::Workspace::open).transpose()?,
+            executables: Default::default(),
         };
         if registry.workspace.is_some() {
             registry.contracts.extend(workspace::contracts());
@@ -148,6 +177,61 @@ impl ToolRegistry {
                 Err(error) => (ToolResultStatus::Failed, error),
             });
         }
+        if let Some(workspace) = &self.workspace {
+            match call.name.as_str() {
+                "workspace_preview" => {
+                    let path = arguments["path"].as_str().ok_or("caminho inválido")?;
+                    let content = arguments["content"].as_str().ok_or("conteúdo inválido")?;
+                    let (digest, diff) = workspace.preview(Path::new(path), content)?;
+                    return Ok((
+                        ToolResultStatus::Succeeded,
+                        serde_json::json!({"sha256":digest,"diff":diff}).to_string(),
+                    ));
+                }
+                "workspace_edit" => {
+                    let edit: vectora_engine::workspace::WorkspaceEdit =
+                        serde_json::from_value(arguments)?;
+                    let digest = workspace.apply_edit(&edit, true)?;
+                    return Ok((ToolResultStatus::Succeeded, digest));
+                }
+                "workspace_test" => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        use vectora_engine::workspace_sandbox::{SandboxPolicy, SandboxRequest};
+                        #[derive(serde::Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Request {
+                            executable: std::path::PathBuf,
+                            arguments: Vec<String>,
+                            files: Vec<std::path::PathBuf>,
+                        }
+                        let input: Request = serde_json::from_value(arguments)?;
+                        let policy = SandboxPolicy {
+                            executables: self.executables.clone(),
+                            timeout_ms: 60_000,
+                            cpu_seconds: 30,
+                            memory_bytes: 1024 * 1024 * 1024,
+                            output_bytes: 1024 * 1024,
+                        };
+                        let output = workspace
+                            .run_sandbox(
+                                SandboxRequest {
+                                    executable: input.executable,
+                                    arguments: input.arguments,
+                                    files: input.files,
+                                },
+                                &policy,
+                            )
+                            .await?;
+                        return Ok((if output.exit_code == Some(0) { ToolResultStatus::Succeeded } else { ToolResultStatus::Failed },
+                            serde_json::json!({"exit_code":output.exit_code,"stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)}).to_string()));
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Err("sandbox indisponível nesta plataforma".into());
+                }
+                _ => {}
+            }
+        }
         if let Some(workspace) = &self.workspace
             && workspace::is_tool(&call.name)
         {
@@ -220,7 +304,7 @@ pub(crate) async fn turn(
         vectora_engine::harness::RegisteredTool {
             owner: format!("cli:{}", contract.name),
             contract: contract.clone(),
-            resource: if workspace::is_tool(&contract.name) {
+            resource: if workspace::is_tool(&contract.name) && contract.name != "workspace_test" {
                 ResourceRule::WorkspacePath {
                     argument: "path".into(),
                     prefixes: vec!["*".into()],
@@ -555,7 +639,7 @@ pub(crate) async fn program_command(args: &[String]) -> Result<(), Box<dyn Error
         .map(std::path::PathBuf::from)
         .unwrap_or_else(super::config_path);
     let config = super::read_config(&path)?;
-    let registry = ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+    let registry = ToolRegistry::for_config(&config).await?;
     let run = tool_host_run(&registry, scope)?;
     let effects = CliProgramEffects {
         registry: &registry,
@@ -758,7 +842,7 @@ pub(crate) async fn automation_command(args: &[String]) -> Result<(), Box<dyn Er
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(super::config_path);
             let config = super::read_config(&config_path)?;
-            let registry = ToolRegistry::open(&config.mcp, config.workspace.as_deref()).await?;
+            let registry = ToolRegistry::for_config(&config).await?;
             let run = tool_host_run(&registry, scope)?;
             let effects = CliProgramEffects {
                 registry: &registry,
@@ -810,6 +894,62 @@ mod tests {
     use vectora_engine::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_editing_is_opt_in_and_checks_digests() {
+        let root =
+            std::env::temp_dir().join(format!("engine-cli-workspace-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut config = super::super::Config {
+            workspace: Some(root.clone()),
+            ..Default::default()
+        };
+        let read_only = ToolRegistry::for_config(&config).await.unwrap();
+        assert!(
+            !read_only
+                .contracts()
+                .iter()
+                .any(|c| c.name == "workspace_edit")
+        );
+        config.workspace_writes = true;
+        let registry = ToolRegistry::for_config(&config).await.unwrap();
+        let contract = registry
+            .contracts()
+            .iter()
+            .find(|c| c.name == "workspace_edit")
+            .unwrap();
+        let decision = ToolDecision::Invoke {
+            call: vectora_engine::chat::ToolCall {
+                id: "edit".into(), name: contract.name.clone(),
+                arguments: vectora_engine::chat::ToolArguments::from_json(
+                    &serde_json::json!({"path":"file.txt","content":"hello","expected_sha256":null}).to_string()
+                ),
+            },
+            schema_version: contract.schema_version.clone(),
+            required_capability: contract.required_capability.clone(),
+            timeout_ms: contract.timeout_ms, effect: contract.effect,
+            idempotency: contract.idempotency, idempotency_key: None,
+        };
+        let (status, _) = registry.execute(&decision).await.unwrap();
+        assert_eq!(status, ToolResultStatus::Succeeded);
+        assert!(registry.execute(&decision).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.join("file.txt")).unwrap(),
+            "hello"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn workspace_access_is_rejected_when_platform_is_unsupported() {
+        let config = super::super::Config {
+            workspace: Some(std::env::temp_dir()),
+            ..Default::default()
+        };
+        assert!(ToolRegistry::for_config(&config).await.is_err());
+    }
 
     #[tokio::test]
     async fn automation_worker_executes_only_registered_tools() {

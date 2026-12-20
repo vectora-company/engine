@@ -35,9 +35,29 @@ struct TestRequest {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/workspace/read", post(read))
+        .route("/v1/workspace/list", post(list))
         .route("/v1/workspace/preview", post(preview))
         .route("/v1/workspace/replace", post(replace))
         .route("/v1/workspace/test", post(test))
+}
+async fn list(
+    State(state): State<AppState>,
+    Json(input): Json<ReadRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let workspace = workspace(&state)?;
+    let result = tokio::task::spawn_blocking(move || {
+        workspace.execute(&ToolCall {
+            id: "server-list".into(),
+            name: "workspace_list".into(),
+            arguments: ToolArguments::from_json(&json!({"path":input.path}).to_string()),
+        })
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::FORBIDDEN)?;
+    let entries: Value =
+        serde_json::from_str(&result).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({"entries":entries})))
 }
 async fn test(
     State(state): State<AppState>,
@@ -130,10 +150,13 @@ async fn replace(
     }
     let workspace = workspace(&state)?;
     let digest = tokio::task::spawn_blocking(move || {
-        workspace.replace(
-            Path::new(&input.path),
-            input.expected_sha256.as_deref(),
-            &input.content,
+        workspace.apply_edit(
+            &vectora_engine::workspace::WorkspaceEdit {
+                path: input.path.into(),
+                expected_sha256: input.expected_sha256,
+                content: input.content,
+            },
+            input.confirmed,
         )
     })
     .await
