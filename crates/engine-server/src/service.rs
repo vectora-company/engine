@@ -108,6 +108,11 @@ pub struct ServerConfig {
     /// Trusted host registry mapping tool names to their owners.
     #[serde(default)]
     pub tool_owners: BTreeMap<String, String>,
+    /// Contracts installed and trusted by the server operator.
+    #[serde(default)]
+    pub trusted_tools: Vec<vectora_engine::harness::RegisteredTool>,
+    #[serde(default = "default_approval_mode")]
+    pub minimum_approval_mode: ApprovalMode,
     #[serde(default = "default_body_limit")]
     pub max_body_bytes: usize,
     #[serde(default = "default_concurrency")]
@@ -143,6 +148,16 @@ fn default_bind() -> SocketAddr {
 }
 fn default_scope() -> String {
     SERVICE_SCOPE.into()
+}
+fn default_approval_mode() -> ApprovalMode {
+    ApprovalMode::RequireAllEffects
+}
+fn approval_strength(mode: ApprovalMode) -> u8 {
+    match mode {
+        ApprovalMode::RequireAllEffects => 2,
+        ApprovalMode::RequireDestructive => 1,
+        ApprovalMode::CapabilityOnly => 0,
+    }
 }
 const fn default_body_limit() -> usize {
     DEFAULT_MAX_BODY_BYTES
@@ -254,6 +269,16 @@ impl ServerConfig {
     }
 
     pub fn validate(&self) -> Result<(), ServerError> {
+        let registry = vectora_engine::harness::ToolRegistry::new(self.trusted_tools.clone())
+            .map_err(|_| ServerError::InvalidConfiguration)?;
+        if !self.tool_owners.is_empty() && self.tool_owners != registry.owners() {
+            return Err(ServerError::InvalidConfiguration);
+        }
+        if let Some(policy) = &self.resource_policy
+            && *policy != registry.resource_policy(&self.scope_id, &policy.revision)
+        {
+            return Err(ServerError::InvalidConfiguration);
+        }
         if self.version != CONFIG_VERSION
             || self.scope_id.trim().is_empty()
             || self.sqlite_path.as_os_str().is_empty()
@@ -1228,17 +1253,21 @@ async fn create_run(
     input.identity.provider = Some(input.provider.clone());
     input.identity.model = Some(input.model.clone());
     let now = now_ms();
+    let (trusted_policy, _) = trusted_tool_policy(&state.config);
     let policy_input = input.policy.clone().unwrap_or(RunPolicyInput {
-        digest: "server-default".into(),
-        revision: "1".into(),
+        digest: trusted_policy.digest(),
+        revision: trusted_policy.revision.clone(),
         disabled_tools: vec![],
         denied_capabilities: vec![],
         untrusted_content: false,
         approval_mode: None,
     });
-    if state.config.resource_policy.as_ref().is_some_and(|policy| {
-        policy.digest() != policy_input.digest || policy.revision != policy_input.revision
-    }) {
+    if trusted_policy.digest() != policy_input.digest
+        || trusted_policy.revision != policy_input.revision
+        || policy_input.approval_mode.is_some_and(|mode| {
+            approval_strength(mode) < approval_strength(state.config.minimum_approval_mode)
+        })
+    {
         return Err(ApiError::bad_request());
     }
     let policy = PolicySnapshot {
@@ -1255,7 +1284,7 @@ async fn create_run(
         untrusted_content: policy_input.untrusted_content,
         approval_mode: policy_input
             .approval_mode
-            .unwrap_or(ApprovalMode::RequireAllEffects),
+            .unwrap_or(state.config.minimum_approval_mode),
         expires_at_ms: None,
     };
     let mut persisted_request = json!({
@@ -1470,6 +1499,9 @@ fn validate_create_input(
     config: &ServerConfig,
     input: &mut CreateRunRequest,
 ) -> Result<(), ApiError> {
+    vectora_engine::harness::ToolRegistry::new(config.trusted_tools.clone())
+        .and_then(|registry| registry.validate_selection(&input.tools))
+        .map_err(|_| ApiError::bad_request())?;
     if input.identity.contract_version != RUN_CONTRACT_VERSION
         || input.identity.idempotency_key.trim().is_empty()
         || input.provider.trim().is_empty()
@@ -1501,6 +1533,24 @@ fn validate_create_input(
         None => input.identity.scope_id = Some(config.scope_id.clone()),
     }
     Ok(())
+}
+
+fn trusted_tool_policy(
+    config: &ServerConfig,
+) -> (
+    vectora_engine::harness::ResourcePolicy,
+    BTreeMap<String, String>,
+) {
+    let registry = vectora_engine::harness::ToolRegistry::new(config.trusted_tools.clone())
+        .expect("server configuration is validated before serving requests");
+    let revision = config
+        .resource_policy
+        .as_ref()
+        .map_or("1", |policy| policy.revision.as_str());
+    (
+        registry.resource_policy(&config.scope_id, revision),
+        registry.owners(),
+    )
 }
 
 enum ProviderClient {
@@ -1758,6 +1808,9 @@ async fn process_completion(
     completion: ChatCompletion,
     tools: Vec<ToolContract>,
 ) -> Result<(), ApiError> {
+    vectora_engine::harness::ToolRegistry::new(state.config.trusted_tools.clone())
+        .and_then(|registry| registry.validate_selection(&tools))
+        .map_err(|_| ApiError::conflict())?;
     let turn = identity.turn_id.clone();
     let current = state
         .runs
@@ -1799,6 +1852,7 @@ async fn process_completion(
         .map_err(|_| ApiError::unavailable())?
         .ok_or_else(ApiError::not_found)?;
     let now = now_ms();
+    let (resources, owners) = trusted_tool_policy(&state.config);
     let evaluated = state
         .policies
         .lock()
@@ -1813,11 +1867,7 @@ async fn process_completion(
             },
             &format!("authorize:{}:{}", identity.run_id, now),
             now,
-            state
-                .config
-                .resource_policy
-                .as_ref()
-                .map(|policy| (policy, &state.config.tool_owners)),
+            Some((&resources, &owners)),
         )
         .map_err(|_| ApiError::conflict())?;
     if evaluated.evaluation.status
@@ -3284,6 +3334,12 @@ mod tests {
             context_budgets: BTreeMap::new(),
             resource_policy: None,
             tool_owners: BTreeMap::new(),
+            trusted_tools: vec![vectora_engine::harness::RegisteredTool {
+                owner: "test.echo".into(),
+                contract: serde_json::from_value(tool_contract("read_only")).unwrap(),
+                resource: vectora_engine::harness::ResourceRule::Unrestricted,
+            }],
+            minimum_approval_mode: ApprovalMode::RequireAllEffects,
             providers: BTreeMap::from([(
                 "local".into(),
                 ProviderConfig {
@@ -3651,6 +3707,39 @@ mod tests {
         })
     }
 
+    fn config_with_effect(label: &str, effect: &str) -> ServerConfig {
+        let mut config = config(label);
+        config.trusted_tools[0].contract = serde_json::from_value(tool_contract(effect)).unwrap();
+        if effect == "external_effect" {
+            config.minimum_approval_mode = ApprovalMode::CapabilityOnly;
+        }
+        config
+    }
+
+    #[tokio::test]
+    async fn rejects_unregistered_contracts_and_weaker_approval_modes() {
+        let config = config("trusted-tools");
+        let (policy, _) = trusted_tool_policy(&config);
+        let path = config.sqlite_path.clone();
+        let app = build_router_with_completions(config, vec![]).unwrap();
+        let mut changed = create_body("changed", "read_only");
+        changed["tools"][0]["timeout_ms"] = json!(9999);
+        let mut unknown = create_body("unknown", "read_only");
+        unknown["tools"][0]["name"] = json!("unknown");
+        let mut weak = create_body("weak", "read_only");
+        weak["policy"] = json!({"digest":policy.digest(),"revision":policy.revision,"approval_mode":"capability_only"});
+        for body in [changed, unknown, weak] {
+            let response = app
+                .clone()
+                .oneshot(authorized_json_request("POST", "/v1/runs", body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        drop(app);
+        let _ = std::fs::remove_file(path);
+    }
+
     fn create_body(run_id: &str, effect: &str) -> Value {
         let turn_id = format!("turn-{run_id}");
         json!({
@@ -3842,7 +3931,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_route_rejects_expired_grants_and_accepts_matching_grants() {
-        let config = config("approval-route");
+        let config = config_with_effect("approval-route", "destructive");
         let path = config.sqlite_path.clone();
         let app = build_router_with_completions(
             config,
@@ -4071,7 +4160,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconciliation_route_requires_known_effect_and_resumes_the_run() {
-        let config = config("reconcile-tool-result");
+        let config = config_with_effect("reconcile-tool-result", "external_effect");
         let path = config.sqlite_path.clone();
         let app = build_router_with_completions(
             config,
@@ -4084,8 +4173,10 @@ mod tests {
         let run_id = "run-reconciliation";
         let turn_id = format!("turn-{run_id}");
         let mut body = create_body(run_id, "external_effect");
+        let (resource_policy, _) =
+            trusted_tool_policy(&config_with_effect("digest", "external_effect"));
         body["policy"] = json!({
-            "digest":"test-policy",
+            "digest":resource_policy.digest(),
             "revision":"1",
             "approval_mode":"capability_only"
         });

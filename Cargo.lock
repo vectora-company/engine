@@ -2194,6 +2194,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "indicatif",
+ "jsonschema",
  "rpassword",
  "rustyline",
  "serde",

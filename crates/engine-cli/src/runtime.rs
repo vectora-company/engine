@@ -2,7 +2,7 @@
 use std::{
     collections::BTreeMap,
     error::Error,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -13,10 +13,10 @@ use vectora_engine::{
         ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
     },
     harness::{
-        ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, PolicySnapshot,
-        RUN_CONTRACT_VERSION, ResourcePolicy, ResourceRule, ResourceToolRule, RunIdentity,
-        RunLifecycle, RunStatus, TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION,
-        TOOL_RESULT_CONTRACT_VERSION, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
+        ApprovalGrant, ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, PolicySnapshot,
+        RUN_CONTRACT_VERSION, ResourceRule, RunIdentity, RunLifecycle, RunStatus,
+        TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION,
+        ToolAuthorizationDecision, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
         ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
         authorize_tool_dispatch_with_resources, tool_chat_definitions, validate_tool_result_output,
     },
@@ -74,7 +74,7 @@ impl ToolRegistry {
                 Box::new(move || StdioTransport::spawn(&program, &args));
             let client = ReconnectingMcpClient::open(connect, Duration::from_secs(30)).await?;
             let tools = client.catalog();
-            for name in &config.read_only_tools {
+            for name in &config.tools {
                 if registry
                     .contracts
                     .iter()
@@ -87,8 +87,8 @@ impl ToolRegistry {
                     .ok_or_else(|| format!("MCP tool not found: {name}"))?;
                 registry.owners.insert(name.clone(), registry.clients.len());
                 registry.contracts.push(tool.contract(
-                    "mcp.read".into(),
-                    ToolEffect::ReadOnly,
+                    "mcp.invoke".into(),
+                    ToolEffect::ExternalEffect,
                     30_000,
                 ));
             }
@@ -112,9 +112,36 @@ impl ToolRegistry {
         &self,
         decision: &ToolDecision,
     ) -> Result<(ToolResultStatus, String), Box<dyn Error>> {
-        let ToolDecision::Invoke { call, .. } = decision else {
+        let ToolDecision::Invoke {
+            call,
+            schema_version,
+            required_capability,
+            timeout_ms,
+            effect,
+            ..
+        } = decision
+        else {
             return Err("tool was not authorized".into());
         };
+        let contract = self
+            .contracts
+            .iter()
+            .find(|c| c.name == call.name)
+            .ok_or("ferramenta não registrada")?;
+        if &contract.schema_version != schema_version
+            || &contract.required_capability != required_capability
+            || contract.timeout_ms != *timeout_ms
+            || contract.effect != *effect
+        {
+            return Err("contrato de ferramenta alterado".into());
+        }
+        let vectora_engine::chat::ToolArguments::Object { value } = &call.arguments else {
+            return Err("argumentos inválidos".into());
+        };
+        let arguments = serde_json::Value::Object(value.clone().into_iter().collect());
+        if !jsonschema::validator_for(&contract.input_schema)?.is_valid(&arguments) {
+            return Err("argumentos fora do schema".into());
+        }
         if call.name == "calculator" {
             return Ok(match execute_tool(call) {
                 Ok(value) => (ToolResultStatus::Succeeded, value),
@@ -130,20 +157,16 @@ impl ToolRegistry {
             });
         }
         let owner = self.owners.get(&call.name).ok_or("unknown tool")?;
-        match self.clients[*owner].invoke(decision).await {
-            Ok(response) => {
-                let status = if response["isError"].as_bool() == Some(true) {
-                    ToolResultStatus::Failed
-                } else {
-                    ToolResultStatus::Succeeded
-                };
-                Ok((status, response.to_string()))
+        match tokio::time::timeout(
+            Duration::from_millis(*timeout_ms),
+            self.clients[*owner].invoke(decision),
+        )
+        .await
+        {
+            Ok(Ok(response)) if response["isError"].as_bool() != Some(true) => {
+                Ok((ToolResultStatus::Succeeded, response.to_string()))
             }
-            Err(McpError::Uncertain) => Ok((
-                ToolResultStatus::Failed,
-                "MCP invocation outcome unknown; verify before retrying".into(),
-            )),
-            Err(error) => Ok((ToolResultStatus::Failed, error.to_string())),
+            _ => Err("resultado MCP incerto; reconcilie a chamada antes de continuar".into()),
         }
     }
 }
@@ -193,34 +216,23 @@ pub(crate) async fn turn(
     let mut run = RunLifecycle::new(identity)?;
     run.transition(RunStatus::Running)?;
     let contracts = registry.contracts();
-    let owners: BTreeMap<_, _> = contracts
-        .iter()
-        .map(|c| (c.name.clone(), format!("cli:{}", c.name)))
-        .collect();
-    let resources = ResourcePolicy {
-        scope_id: thread_id.into(),
-        revision: "1".into(),
-        tools: contracts
-            .iter()
-            .map(|c| {
-                let rule = if workspace::is_tool(&c.name) {
-                    ResourceRule::WorkspacePath {
-                        argument: "path".into(),
-                        prefixes: vec!["*".into()],
-                    }
-                } else {
-                    ResourceRule::Unrestricted
-                };
-                (
-                    c.name.clone(),
-                    ResourceToolRule {
-                        owner: owners[&c.name].clone(),
-                        rule,
-                    },
-                )
-            })
-            .collect(),
-    };
+    let trusted = vectora_engine::harness::ToolRegistry::new(contracts.iter().map(|contract| {
+        vectora_engine::harness::RegisteredTool {
+            owner: format!("cli:{}", contract.name),
+            contract: contract.clone(),
+            resource: if workspace::is_tool(&contract.name) {
+                ResourceRule::WorkspacePath {
+                    argument: "path".into(),
+                    prefixes: vec!["*".into()],
+                }
+            } else {
+                ResourceRule::Unrestricted
+            },
+        }
+    }))?;
+    trusted.validate_selection(contracts)?;
+    let owners = trusted.owners();
+    let resources = trusted.resource_policy(thread_id, "1");
     let policy = PolicySnapshot {
         contract_version: TOOL_POLICY_CONTRACT_VERSION,
         run_id: run_id.clone(),
@@ -342,7 +354,8 @@ pub(crate) async fn turn(
                 return Err(error);
             }
         };
-        let dispatch = authorize_tool_dispatch_with_resources(
+        let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+        let evaluation = authorize_tool_dispatch_with_resources(
             &run,
             &completion,
             contracts,
@@ -351,10 +364,60 @@ pub(crate) async fn turn(
             &[],
             &resources,
             &owners,
-            u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?,
-        )?
-        .dispatch
-        .ok_or("tool approval required")?;
+            now,
+        )?;
+        let dispatch = if let Some(dispatch) = evaluation.dispatch {
+            dispatch
+        } else {
+            if !io::stdin().is_terminal() {
+                return Err("aprovação interativa necessária para executar ferramentas".into());
+            }
+            let mut grants = Vec::new();
+            for decision in evaluation.decisions {
+                if let ToolAuthorizationDecision::RequireApproval { request } = decision {
+                    let call = completion
+                        .tool_calls
+                        .iter()
+                        .find(|call| call.id == request.call_id)
+                        .ok_or("chamada de aprovação ausente")?;
+                    eprintln!(
+                        "Autorizar {} ({}) com argumentos {:?}? Digite sim para aprovar.",
+                        call.name, call.id, call.arguments
+                    );
+                    let answer = tokio::task::spawn_blocking(|| {
+                        let mut answer = String::new();
+                        io::stdin().read_line(&mut answer).map(|_| answer)
+                    })
+                    .await??;
+                    if answer.trim() != "sim" {
+                        return Err("ferramenta não aprovada".into());
+                    }
+                    let issued =
+                        u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+                    grants.push(ApprovalGrant {
+                        contract_version: TOOL_POLICY_CONTRACT_VERSION,
+                        binding_digest: request.binding_digest,
+                        approved_by: "local-operator".into(),
+                        issued_at_ms: issued,
+                        expires_at_ms: issued.saturating_add(60_000),
+                    });
+                }
+            }
+            let issued = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
+            authorize_tool_dispatch_with_resources(
+                &run,
+                &completion,
+                contracts,
+                ToolDispatchSettings::default(),
+                &policy,
+                &grants,
+                &resources,
+                &owners,
+                issued,
+            )?
+            .dispatch
+            .ok_or("aprovação inválida")?
+        };
         let transition = store.accept_model_turn(
             &state,
             completion,
@@ -382,7 +445,11 @@ pub(crate) async fn turn(
                         call_id: call.id.clone(),
                         tool_name: call.name.clone(),
                         status,
-                        effect_state: ToolEffectState::NotApplicable,
+                        effect_state: if contract.effect == ToolEffect::ReadOnly {
+                            ToolEffectState::NotApplicable
+                        } else {
+                            ToolEffectState::Applied
+                        },
                         code: None,
                         parts: vec![ToolResultPart::Text { text }],
                     };
@@ -745,7 +812,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn automation_worker_executes_only_registered_read_only_tools() {
+    async fn automation_worker_executes_only_registered_tools() {
         use vectora_engine::storage::sqlite::{SqliteLedger, automations::*};
         let registry = ToolRegistry::open(&[], None).await.unwrap();
         let run = tool_host_run(&registry, "scope").unwrap();
@@ -809,7 +876,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn program_effects_validate_registered_read_only_tools() {
+    async fn program_effects_validate_registered_tools() {
         let registry = ToolRegistry::open(&[], None).await.unwrap();
         let mut run = RunLifecycle::new(RunIdentity {
             contract_version: RUN_CONTRACT_VERSION,
@@ -865,7 +932,7 @@ for line in sys.stdin:
         let config = McpServerConfig {
             program: if cfg!(windows) { "python" } else { "python3" }.into(),
             args: vec!["-u".into(), "-c".into(), script.into()],
-            read_only_tools: vec!["lookup".into()],
+            tools: vec!["lookup".into()],
         };
         let registry = ToolRegistry::open(&[config], None).await.unwrap();
         assert_eq!(registry.contracts().len(), 2);
@@ -878,9 +945,9 @@ for line in sys.stdin:
                 arguments: vectora_engine::chat::ToolArguments::from_json("{}"),
             },
             schema_version: "1".into(),
-            required_capability: "mcp.read".into(),
+            required_capability: "mcp.invoke".into(),
             timeout_ms: 30_000,
-            effect: ToolEffect::ReadOnly,
+            effect: ToolEffect::ExternalEffect,
             idempotency: ToolIdempotency::NotGuaranteed,
             idempotency_key: None,
         };

@@ -1,17 +1,23 @@
-# Política de recursos de ferramentas
+# Política de ferramentas e recursos
 
-O host pode usar `authorize_tool_dispatch_with_resources` com uma
-`ResourcePolicy` por escopo e o registro de proprietários das ferramentas.
-O digest da política e sua revisão devem corresponder ao snapshot da run.
-Ferramentas sem regra ou com proprietário divergente são negadas.
+O registro compartilhado associa cada nome a um proprietário, contrato e regra
+de recurso. Nomes duplicados e alterações de contrato são recusados. O host
+instala os contratos e seleciona quais estarão disponíveis em cada run.
 
-Regras de caminhos aceitam caminhos relativos e prefixos por componente.
-A entrada `*` permite qualquer caminho relativo válido, sujeito às restrições
-do executor. Regras HTTPS comparam a origem completa, incluindo a porta.
-O executor continua responsável pela abertura segura de arquivos, resolução
-de DNS, redirecionamentos e limites de rede.
+No servidor, configure `trusted_tools` com entradas contendo `owner`,
+`contract` e `resource`. Cada contrato contém versão, schemas, capacidade,
+timeout, efeito e idempotência. Uma regra pode ser `unrestricted`,
+`workspace_path` com argumento e prefixos, ou `https_origin` com argumento
+e origens HTTPS. A ausência de um registro impede a seleção da ferramenta.
+O cliente deve enviar o digest e a revisão da política configurada ao fornecer
+uma política própria. O servidor usa a política do registro quando ela é omitida.
 
-A CLI aplica a política às ferramentas registradas. O servidor aceita
-`resource_policy` e `tool_owners` na configuração e exige que o digest
-fornecido na run corresponda à política configurada. Sem configuração de
-recursos, o servidor mantém a autorização por capacidade e aprovação.
+O operador define `minimum_approval_mode`, com padrão `require_all_effects`.
+Solicitações não podem reduzir essa exigência. A aprovação vincula chamada,
+argumentos, identidade, escopo, contrato e política. O armazenamento permite
+revogar uma aprovação antes da execução e impede seu uso posterior.
+
+A CLI exige aprovação interativa para MCP. O executor continua responsável por
+aplicar limites reais de arquivos, rede e tempo. Regras de origem verificam
+URLs e portas, mas o executor deve controlar DNS e redirecionamentos. Uma
+declaração de leitura de um servidor MCP não garante ausência de efeitos.
