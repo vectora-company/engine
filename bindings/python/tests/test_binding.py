@@ -4186,6 +4186,8 @@ def test_governed_decision_binding_without_configured_rule() -> None:
     assert result["audit"]["status"] == "not_configured"
     assert result["answers"] is None
     assert "private" not in json.dumps(result)
+
+
 def test_import_skill_markdown_contract() -> None:
     from vectora_engine import import_skill_markdown
 

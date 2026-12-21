@@ -592,7 +592,7 @@ mod tests {
         let mut oversized = request;
         oversized.messages = vec![Message::text(
             MessageRole::User,
-            &"long context ".repeat(1024),
+            "long context ".repeat(1024),
         )];
         assert!(client.complete(oversized).await.is_err());
     }
