@@ -23,23 +23,36 @@ export function artifact(platform, arch) {
   return name;
 }
 
-async function download(url, expected) {
-  let bytes;
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function download(path, expected) {
+  const mirrors = [
+    "https://maven-central.storage-download.googleapis.com/maven2",
+    "https://repo.maven.apache.org/maven2",
+    "https://repo1.maven.org/maven2",
+  ];
+  // Spread concurrent CI jobs across Maven Central's endpoints.
+  const seed = Number(BigInt(process.env.GITHUB_RUN_ID || "0") % BigInt(mirrors.length));
+  let lastError;
+  for (let attempt = 0; attempt < 9; attempt++) {
+    const mirror = mirrors[(seed + attempt) % mirrors.length];
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      bytes = Buffer.from(await response.arrayBuffer());
-      break;
+      const response = await fetch(`${mirror}/com/google/protobuf/${path}`, {
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status} from ${mirror}`);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (createHash("sha256").update(bytes).digest("hex") !== expected) {
+        throw new Error("SHA-256 do artefato protobuf divergente");
+      }
+      return bytes;
     } catch (error) {
-      if (attempt === 2) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      lastError = error;
+      if (attempt < 8) {
+        const delay = Math.min(30_000, 1000 * 2 ** Math.floor(attempt / 3)) + Math.random() * 2000;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
   }
-  if (createHash("sha256").update(bytes).digest("hex") !== expected) {
-    throw new Error("SHA-256 do artefato protobuf divergente");
-  }
-  return bytes;
+  throw lastError;
 }
 
 // The official Java artifact contains the standard .proto include files.
@@ -80,9 +93,8 @@ export async function extractIncludes(zip, directory) {
 
 export async function install() {
   const name = artifact(process.platform, process.arch);
-  const base = "https://repo.maven.apache.org/maven2/com/google/protobuf";
-  const bytes = await download(`${base}/protoc/${version}/protoc-${version}-${name}.exe`, checksums[name]);
-  const includes = await download(`${base}/protobuf-java/${version}/protobuf-java-${version}.jar`,
+  const bytes = await download(`protoc/${version}/protoc-${version}-${name}.exe`, checksums[name]);
+  const includes = await download(`protobuf-java/${version}/protobuf-java-${version}.jar`,
     "0773e72eaf375e1285df330575bfec5bda5da674d544d0e142a17f89c8f754da");
   const dir = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), "engine-protoc-"));
   const binary = join(dir, process.platform === "win32" ? "protoc.exe" : "protoc");
