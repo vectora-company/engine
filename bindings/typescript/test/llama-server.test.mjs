@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import {
+  decisionEvaluate,
   layaDecide,
   layaHealth,
   llamaServerChatComplete,
@@ -385,4 +386,13 @@ test("multimodal embeddings and rerank share the request media budget", async ()
       server.close((error) => error ? reject(error) : resolve()),
     );
   }
+});
+
+test("governed decision binding abstains without a configured rule", async () => {
+  const result = await decisionEvaluate({ providers: {}, rules: {} }, "tool_risk", {
+    state: "private", questions: { decision: { type: "noul" } },
+  });
+  assert.equal(result.audit.status, "not_configured");
+  assert.equal(result.answers, null);
+  assert.equal(JSON.stringify(result).includes("private"), false);
 });

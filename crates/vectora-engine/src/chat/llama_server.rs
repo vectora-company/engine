@@ -101,7 +101,7 @@ fn take_audio_chunk(pending: &mut VecDeque<u8>) -> Vec<u8> {
 }
 
 /// Settings for a `llama-server` endpoint. `base_url` may end in `/v1`.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlamaServerSettings {
     pub base_url: String,

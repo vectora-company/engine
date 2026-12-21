@@ -514,7 +514,8 @@ fn usage() {
         "engine-cli [setup|init|show|validate|set|chat|run|session|services|candle|decide] [args]\n\n  engine-cli                  first run: setup wizard; later: start chat\n  --version                   print the CLI version\n  setup [path]                configure provider, model and credentials\n  init [path]                 write a starter config\n  show [path]                 print config with secret references only\n  validate [path]             validate config without connecting\n  set <key> <value> [path]    update a dotted JSON config field\n  chat [path]                 start a ReAct chat\n  run <prompt>                run one prompt and save a session\n  session list                list saved sessions\n  session resume <id>         resume a saved session\n  session inspect <id>         inspect an active turn\n  session continue <id>        continue from a safe checkpoint\n  session reconcile <id> <file>  record a confirmed tool result\n  session abandon <id> <run-id> --reconciled  release a reconciled turn\n  automation <schedule|status|cancel|serve> <ledger.sqlite> <scope> [args]  manage durable jobs
   program run <ledger.sqlite> <scope> <program.json> [config.json]  execute a durable read-only tool program
   services <command>          access optional Vectora Services
-  candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model\n\nAPI keys are read from environment variables first, then from the local secrets file."
+  candle <model> <weights> <tokenizer> <prompt>  run local inference with the candle feature\n  decide <prompt> [path]      test configured Laya/llama.cpp Decision Model
+  decision evaluate <config.json> <purpose> <request.json>  evaluate governed decision\n\nAPI keys are read from environment variables first, then from the local secrets file."
     );
 }
 
@@ -1007,6 +1008,23 @@ async fn main() {
         let command = args.first().map(String::as_str).unwrap_or("chat");
         if command == "--version" || command == "-V" {
             println!("engine-cli {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        if command == "decision" {
+            if args.len() != 5 || args[1] != "evaluate" {
+                return Err(
+                    "uso: engine-cli decision evaluate <config.json> <purpose> <request.json>"
+                        .into(),
+                );
+            }
+            let config = serde_json::from_str(&fs::read_to_string(&args[2])?)?;
+            let purpose = serde_json::from_value(serde_json::Value::String(args[3].clone()))?;
+            let request = serde_json::from_str(&fs::read_to_string(&args[4])?)?;
+            let coordinator = vectora_engine::decisions::DecisionCoordinator::new(config)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&coordinator.evaluate(purpose, request).await)?
+            );
             return Ok(());
         }
         if command == "services" {

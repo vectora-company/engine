@@ -11,6 +11,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod acp;
 pub mod chat;
 pub mod context_window;
+pub mod decisions;
 pub mod delegation;
 pub mod delegation_supervisor;
 pub mod harness;

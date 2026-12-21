@@ -52,6 +52,8 @@ Cada processo opera em um único `scope_id` configurado; requests precisam carre
 
 O token e as credenciais dos providers devem vir de configuração protegida ou injeção do ambiente de execução. O servidor redige caminhos e segredo do `Debug` da configuração e não registra bodies de provider. O token autentica o serviço consumidor; autorização dos usuários finais e isolamento de scopes são responsabilidades do consumidor.
 
+As regras opcionais de decisão e seus endpoints estão descritos em [Modelos de decisão](decisions.md).
+
 ## API v1
 
 O documento OpenAPI fica em `GET /openapi.json`. Erros do servidor usam JSON com `code`, mensagem segura e `request_id`. Endpoints de controle:

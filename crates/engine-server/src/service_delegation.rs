@@ -234,6 +234,10 @@ async fn execute(
         tools,
         policy: Some(policy),
         context: None,
+        route_with_decision: state
+            .decisions
+            .configured(vectora_engine::decisions::DecisionPurpose::SubagentRouting),
+        routing_purpose: Some(vectora_engine::decisions::DecisionPurpose::SubagentRouting),
         delegation: Some(DelegationBinding {
             root: root.clone(),
             child: child.clone(),
