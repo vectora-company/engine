@@ -69,9 +69,14 @@ pub fn import_vectora_oauth_variables(
         .get(&expiry_key)
         .filter(|s| !s.is_empty())
         .map(|s| {
-            let seconds: f64 = s.parse().map_err(|_| OAuthError::Config)?;
-            let millis = seconds * 1000.0;
-            if !millis.is_finite() || millis < 0.0 || millis >= u64::MAX as f64 {
+            let timestamp: f64 = s.parse().map_err(|_| OAuthError::Config)?;
+            // Vectora integrations may persist Unix seconds or milliseconds.
+            let millis = if timestamp >= 100_000_000_000.0 {
+                timestamp
+            } else {
+                timestamp * 1000.0
+            };
+            if !millis.is_finite() || !(0.0..=253_402_300_799_999.0).contains(&millis) {
                 return Err(OAuthError::Config);
             }
             Ok(millis as u64)
@@ -734,6 +739,15 @@ mod tests {
         assert_eq!(google.access_token, "access");
         assert_eq!(google.refresh_token.as_deref(), Some("refresh"));
         assert_eq!(google.expires_at_ms, Some(1_700_000_000_250));
+        let mut milliseconds = variables.clone();
+        milliseconds.insert("GOOGLE_TOKEN_EXPIRES_AT".into(), "1700000000250".into());
+        assert_eq!(
+            import_vectora_oauth_variables("GOOGLE_ACCESS_TOKEN", &milliseconds)
+                .unwrap()
+                .unwrap()
+                .expires_at_ms,
+            Some(1_700_000_000_250)
+        );
         let github = import_vectora_oauth_variables("GITHUB_TOKEN", &variables)
             .unwrap()
             .unwrap();
