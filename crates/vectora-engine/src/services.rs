@@ -284,6 +284,7 @@ pub struct ServicesClient {
     base: Url,
     token: String,
     http: Client,
+    timeout: Duration,
 }
 
 fn validate_base(base: &str, timeout: Duration) -> Result<Url, ServicesError> {
@@ -322,7 +323,12 @@ impl ServicesClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| ServicesError::Invalid)?;
-        Ok(Self { base, token, http })
+        Ok(Self {
+            base,
+            token,
+            http,
+            timeout,
+        })
     }
 
     fn url(&self, kind: LibraryKind, operation: Option<&str>) -> Result<Url, ServicesError> {
@@ -338,15 +344,60 @@ impl ServicesClient {
         Ok(url)
     }
 
+    fn retry_delay(attempt: u32) -> Duration {
+        let mut random = [0u8; 1];
+        let jitter = if getrandom::fill(&mut random).is_ok() {
+            u64::from(random[0]) % 51
+        } else {
+            0
+        };
+        Duration::from_millis(100 * (1_u64 << attempt.min(2)) + jitter)
+    }
+
     async fn get(&self, url: Url) -> Result<Vec<u8>, ServicesError> {
-        let response = self
-            .http
-            .get(url)
-            .header("X-Vectora-Token", &self.token)
-            .send()
+        // Only reads are retried. Mutations may have reached the server even
+        // when the response is lost and must be reconciled by the caller.
+        let request = async {
+            for attempt in 0..=2 {
+                let response = self
+                    .http
+                    .get(url.clone())
+                    .header("X-Vectora-Token", &self.token)
+                    .send()
+                    .await;
+                match response {
+                    Ok(response) => {
+                        let status = response.status();
+                        let transient = matches!(status.as_u16(), 502 | 503 | 504 | 429);
+                        if transient && attempt < 2 {
+                            let delay = match response.headers().get(reqwest::header::RETRY_AFTER) {
+                                Some(value) => {
+                                    match value.to_str().ok().and_then(|v| v.parse::<u64>().ok()) {
+                                        Some(seconds) if seconds <= 2 => {
+                                            Duration::from_secs(seconds)
+                                        }
+                                        _ => return Self::read_response(response).await,
+                                    }
+                                }
+                                None => Self::retry_delay(attempt),
+                            };
+                            drop(response);
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                        return Self::read_response(response).await;
+                    }
+                    Err(_) if attempt < 2 => {
+                        tokio::time::sleep(Self::retry_delay(attempt)).await;
+                    }
+                    Err(_) => return Err(ServicesError::Transport),
+                }
+            }
+            Err(ServicesError::Transport)
+        };
+        tokio::time::timeout(self.timeout, request)
             .await
-            .map_err(|_| ServicesError::Transport)?;
-        Self::read_response(response).await
+            .map_err(|_| ServicesError::Transport)?
     }
 
     async fn read_response(response: reqwest::Response) -> Result<Vec<u8>, ServicesError> {
@@ -646,6 +697,41 @@ mod tests {
             .is_ok()
         );
     }
+    #[tokio::test]
+    async fn retries_transient_reads_but_not_authentication_failures() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for status in ["503 Service Unavailable", "200 OK", "401 Unauthorized"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let size = socket.read(&mut buf).unwrap();
+                assert!(buf[..size].starts_with(b"GET /auth/me "));
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\nRetry-After: 0\r\n\r\n{{}}").unwrap();
+            }
+        });
+        let client = ServicesClient::new(
+            &format!("http://{address}"),
+            "token".into(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(
+            client
+                .get(client.endpoint(&["auth", "me"]).unwrap())
+                .await
+                .unwrap(),
+            b"{}"
+        );
+        assert!(matches!(
+            client.account().await,
+            Err(ServicesError::Unauthorized)
+        ));
+        server.join().unwrap();
+    }
+
     #[tokio::test]
     async fn library_requests_encode_queries_and_reject_bad_checksums() {
         use std::io::{Read, Write};
