@@ -788,6 +788,13 @@ def assemble_turn(
     return json.loads(result)
 
 
+def import_skill_markdown(
+    document: str, kind: Literal["skill", "recipe"] = "skill"
+) -> dict[str, Any]:
+    """Convert a SKILL.md document into a validated Engine package."""
+    return dict(json.loads(_native.import_skill_markdown_json(document, kind)))
+
+
 def validate_installed_skills(
     candidates: Mapping[str, tuple[str, Mapping[str, str]]],
 ) -> list[str]:
@@ -1799,6 +1806,7 @@ __all__ = [
     "fallback_chat_stream_ephemeral",
     "fallback_embed",
     "fallback_rerank",
+    "import_skill_markdown",
     "kv_store_compare_and_set",
     "kv_store_delete",
     "kv_store_get",
