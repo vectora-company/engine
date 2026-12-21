@@ -1206,7 +1206,7 @@ fn openapi_document() -> Value {
         "RunSnapshot":{"type":"object","required":["run_id","thread_id","turn_id","status","sequence"],"properties":{"run_id":{"type":"string"},"thread_id":{"type":"string"},"turn_id":{"type":"string"},"status":{"$ref":"#/components/schemas/RunStatus"},"sequence":{"type":"integer","minimum":0},"provider":{"type":"string"},"model":{"type":"string"}}}
       }},
       "paths":{
-        "/v1/decisions/evaluate":{"post":{"responses":{"200":{"description":"Avaliação tipada e auditoria"},"401":{"description":"Token inválido"},"422":{"description":"Finalidade não configurada"}}}},
+        "/v1/decisions/evaluate":{"post":{"responses":{"200":{"description":"Avaliação tipada e auditoria"},"401":{"description":"Token inválido"},"400":{"description":"Finalidade não configurada"}}}},
         "/v1/runs/{run_id}/decisions":{"get":{"parameters":[{"name":"run_id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"Avaliações e consumo persistidos"},"404":{"description":"Run não encontrada"}}}},
         "/health/live":{"get":{"security":[],"responses":{"204":{"description":"Processo HTTP ativo"}}}},
         "/health/ready":{"get":{"security":[],"responses":{"204":{"description":"Dependências locais prontas"},"503":{"description":"Store local indisponível"}}}},
@@ -1895,7 +1895,7 @@ async fn drive_model(
         let permitted = evaluation.audit.mode
             == Some(vectora_engine::decisions::DecisionMode::Enforced)
             && matches!(evaluation.answers.as_ref().and_then(|a| a.get("decision")),
-                Some(vectora_engine::decisions::DecisionValue::Noul { probability }) if *probability >= 0.5);
+                Some(vectora_engine::decisions::DecisionValue::Noul { probability }) if *probability >= state.decisions.positive_threshold(DecisionPurpose::RetryDisposition));
         decision_api::consume(
             &state,
             &identity.run_id,
