@@ -1,5 +1,7 @@
 """Run storage integration tests with disposable local services."""
+import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -29,6 +31,9 @@ def ready(port, process):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--test-binary", type=Path)
+    args = parser.parse_args()
     names = ("initdb", "postgres", "redis-server", "nats-server", "qdrant")
     binaries = {name: shutil.which(name) for name in names}
     missing = [name for name, path in binaries.items() if not path]
@@ -38,12 +43,19 @@ def main():
     with tempfile.TemporaryDirectory(prefix="engine-storage-") as directory:
         root = Path(directory)
         ports = {name: free_port() for name in ("postgres", "redis", "nats", "qdrant")}
-        pg_env = os.environ.copy()
+        base_env = {key: value for key, value in os.environ.items()
+                    if key in {"PATH", "HOME", "TMPDIR", "LANG", "RUSTUP_HOME", "CARGO_HOME", "LD_LIBRARY_PATH"}
+                    or key.startswith("LC_")}
+        for name in ("postgres", "redis-server", "nats-server", "qdrant"):
+            result = subprocess.run([binaries[name], "--version"], capture_output=True, text=True,
+                                    timeout=15, check=True)
+            print(f"{name}: {(result.stdout or result.stderr).strip()[:512]}", flush=True)
+        pg_env = base_env.copy()
         # Some portable PostgreSQL distributions ship libraries beside bin/.
         lib = Path(binaries["postgres"]).resolve().parent.parent / "lib"
         if lib.is_dir():
             pg_env["LD_LIBRARY_PATH"] = str(lib) + (":" + pg_env["LD_LIBRARY_PATH"] if pg_env.get("LD_LIBRARY_PATH") else "")
-        env = os.environ.copy()
+        env = base_env.copy()
         for key in tuple(env):
             if key.startswith("VECTORA_TEST_"):
                 del env[key]
@@ -77,9 +89,16 @@ def main():
                             "-js", "-sd", str(root / "nats")], ports["nats"])
             launch("qdrant", [binaries["qdrant"]], ports["qdrant"])
             for module in ("messaging", "resilient_ledger", "vector"):
-                subprocess.run(["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
-                                f"storage::{module}::tests", "--", "--test-threads=1"],
-                               cwd=ROOT, env=env, check=True)
+                test_filter = f"storage::{module}::tests"
+                command = ([str(args.test_binary.resolve()), test_filter, "--test-threads=1"]
+                           if args.test_binary else
+                           ["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
+                            test_filter, "--", "--test-threads=1"])
+                result = subprocess.run(command, cwd=ROOT, env=env, check=True,
+                                        capture_output=True, text=True, timeout=1800)
+                print(result.stdout, end="", flush=True)
+                if not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
+                    raise RuntimeError(f"Nenhum teste executado para {module}")
         finally:
             for process in reversed(processes):
                 process.terminate()
