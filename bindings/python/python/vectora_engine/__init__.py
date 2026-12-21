@@ -795,6 +795,23 @@ def import_skill_markdown(
     return dict(json.loads(_native.import_skill_markdown_json(document, kind)))
 
 
+def import_vectora_oauth_variables(
+    token_variable: str, variables: Mapping[str, str]
+) -> dict[str, Any] | None:
+    """Convert one authenticated account's legacy OAuth variables without storing them."""
+    prefix = token_variable.removesuffix("_TOKEN")
+    keys = (
+        (token_variable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT")
+        if token_variable == "GOOGLE_ACCESS_TOKEN"
+        else (token_variable, prefix + "_REFRESH_TOKEN", prefix + "_EXPIRES_AT")
+    )
+    scoped = {key: variables[key] for key in keys if key in variables}
+    result = json.loads(
+        _native.import_vectora_oauth_variables_json(token_variable, json.dumps(scoped))
+    )
+    return None if result is None else dict(result)
+
+
 def validate_installed_skills(
     candidates: Mapping[str, tuple[str, Mapping[str, str]]],
 ) -> list[str]:
@@ -1807,6 +1824,7 @@ __all__ = [
     "fallback_embed",
     "fallback_rerank",
     "import_skill_markdown",
+    "import_vectora_oauth_variables",
     "kv_store_compare_and_set",
     "kv_store_delete",
     "kv_store_get",
