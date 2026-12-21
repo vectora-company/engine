@@ -77,16 +77,58 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIsNone(report["cost_per_approved"])
 
     def test_concurrent_attempts_have_independent_proxies(self):
+        import http.server
+        import threading
         from concurrent.futures import ThreadPoolExecutor
-        task = {"id": "test", "prompt": "", "pattern": "391"}
-        command = ["python3", "-c", "print(391)"]
-        def attempt(index):
-            return compare.run_attempt("http://127.0.0.1:1", "", {}, pathlib.Path("."),
-                                       "common", "engine", command, task, index)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            rows = list(pool.map(attempt, range(5)))
-        self.assertTrue(all(row["approved"] and not row["requests"] for row in rows))
-        self.assertEqual([row["repetition"] for row in rows], list(range(5)))
+        class Upstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = b'{"usage":{"prompt_tokens":3,"completion_tokens":2},"choices":[]}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            task = {"id": "test", "prompt": "", "pattern": "391"}
+            command = ["python3", "-c",
+                       "import urllib.request; urllib.request.urlopen(urllib.request.Request('{endpoint}/chat/completions', data=b\"{}\")).read(); print(391)"]
+            def attempt(index):
+                return compare.run_attempt(f"http://127.0.0.1:{server.server_port}", "", {},
+                                           pathlib.Path("."), "default", "engine", command, task, index)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                rows = list(pool.map(attempt, range(5)))
+            self.assertTrue(all(row["approved"] and len(row["requests"]) == 1 for row in rows))
+            self.assertTrue(all(row["requests"][0]["usage"]["prompt_tokens"] == 3 for row in rows))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_agent_environment_excludes_operator_secrets(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            executable = root / "engine-cli"
+            executable.write_text(f"#!{sys.executable}\nimport os, json\nprint(json.dumps(dict(os.environ)))\n")
+            executable.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       BENCH_MODEL="test", BENCH_API_KEY="operator-secret", OTHER_SECRET="hidden")
+            result = subprocess.run(
+                [sys.executable, str(pathlib.Path(compare.__file__).with_name("adapter.py")),
+                 "engine", "common", "http://127.0.0.1:1234/v1", "test"],
+                cwd=root, env=env, capture_output=True, text=True, check=True, timeout=10)
+            actual = json.loads(result.stdout)
+            self.assertNotIn("BENCH_API_KEY", actual)
+            self.assertNotIn("OTHER_SECRET", actual)
+            self.assertEqual(actual["ENGINE_API_KEY"], "benchmark-proxy")
 
     def test_example_configuration(self):
         config = json.loads(pathlib.Path(__file__).with_name("example.json").read_text())

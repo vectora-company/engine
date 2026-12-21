@@ -6,8 +6,8 @@ import json
 import os
 import pathlib
 import re
-import signal
 import shutil
+import signal
 import statistics
 import subprocess
 import tempfile
@@ -246,8 +246,11 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                         check.communicate()
                         verification = {"exit_code": None, "error": "timeout"}
             workspace_bytes = 0
-            for root, _, files in os.walk(directory, followlinks=False):
+            for root, directories, files in os.walk(directory, followlinks=False):
+                directories[:] = [name for name in directories if name != ".benchmark-home"]
                 for name in files:
+                    if name == ".engine-benchmark.json":
+                        continue
                     try:
                         path = pathlib.Path(root) / name
                         if not path.is_symlink():
@@ -368,10 +371,10 @@ def main():
         parser.error("at least five repetitions are required")
     upstream = os.environ[config["endpoint_env"]]
     key = os.environ.get(config.get("key_env", ""), "")
-    args.output.mkdir(parents=True, exist_ok=False)
     concurrency = config.get("concurrency", 1)
     if type(concurrency) is not int or not 1 <= concurrency <= 32:
         parser.error("concurrency must be an integer between 1 and 32")
+    args.output.mkdir(parents=True, exist_ok=False)
 
     def attempt(job):
         mode, name, command, task, iteration = job
@@ -384,13 +387,22 @@ def main():
             for task in config["tasks"]
             if mode in task.get("modes", ["common", "default"])
             for iteration in range(repetitions)]
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        for result in pool.map(attempt, jobs):
+        futures = {pool.submit(attempt, job): job for job in jobs}
+        for future in as_completed(futures):
+            mode, name, _, task, iteration = futures[future]
+            try:
+                result = future.result()
+            except Exception as error:
+                result = {"agent": name, "mode": mode, "task": task["id"],
+                          "repetition": iteration, "approved": False,
+                          "error": type(error).__name__}
             results.append(result)
             with (args.output / "results.jsonl").open("a") as file:
                 file.write(json.dumps(result, ensure_ascii=False) + "\n")
+    results.sort(key=lambda r: (r["mode"], r["agent"], r["task"], r["repetition"]))
     report = summarize(results)
     (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     (args.output / "environment.json").write_text(json.dumps(
@@ -400,7 +412,11 @@ def main():
          "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]],
          "versions": {name: binary_version(binary) for name, binary in
                       {"engine": "engine-cli", "goose": "goose", "opencode": "opencode"}.items()},
-         "model": os.environ.get("BENCH_MODEL")}, indent=2))
+         "engine_revision": subprocess.run(
+             ["git", "rev-parse", "HEAD"], cwd=pathlib.Path(__file__).resolve().parents[1],
+             capture_output=True, text=True, timeout=10, check=False
+         ).stdout.strip() or None,
+         "model": os.environ.get("BENCH_MODEL")}, indent=2) + "\n")
 
 
 if __name__ == "__main__":
