@@ -6,8 +6,8 @@ import json
 import os
 import pathlib
 import re
-import signal
 import shutil
+import signal
 import statistics
 import subprocess
 import tempfile
@@ -245,12 +245,25 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                             pass
                         check.communicate()
                         verification = {"exit_code": None, "error": "timeout"}
+            workspace_bytes = 0
+            for root, directories, files in os.walk(directory, followlinks=False):
+                directories[:] = [name for name in directories if name != ".benchmark-home"]
+                for name in files:
+                    if name == ".engine-benchmark.json":
+                        continue
+                    try:
+                        path = pathlib.Path(root) / name
+                        if not path.is_symlink():
+                            workspace_bytes += path.stat().st_size
+                    except OSError:
+                        pass
             approved = process.returncode == 0 and bool(re.search(pattern, text, re.S))
             if verify:
                 approved = approved and verification is not None and verification["exit_code"] == 0
             return {"exit_code": process.returncode, "duration_seconds": duration,
                     "approved": approved, "verification": verification,
-                    "stdout": text, "stderr": stderr.decode(errors="replace"), "samples": samples}
+                    "stdout": text, "stderr": stderr.decode(errors="replace"), "samples": samples,
+                    "workspace_bytes": workspace_bytes}
 
 
 def binary_version(name):
@@ -305,6 +318,7 @@ def summarize(results):
                        "median_first_token_seconds": statistics.median(first) if first else None,
                        "distributions": {"seconds": distribution(durations),
                                          "peak_rss_bytes": distribution(peaks),
+                                         "workspace_bytes": distribution([r["workspace_bytes"] for r in rows if "workspace_bytes" in r]),
                                          "first_token_seconds": distribution(first),
                                          **metrics},
                        "reported_usage": {
@@ -318,6 +332,34 @@ def summarize(results):
     return report
 
 
+def run_attempt(upstream, key, config, config_dir, mode, name, command, task, iteration):
+    # Each attempt owns a proxy so concurrent requests cannot mix usage or costs.
+    proxy = UsageProxy(upstream, key, config.get("stream_usage", True))
+    thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{proxy.server_port}/v1"
+    try:
+        try:
+            result = run_case(command, task["prompt"], task["pattern"], endpoint,
+                              config.get("timeout_seconds", 600),
+                              str(config_dir / task["fixture"]) if task.get("fixture") else None,
+                              task.get("verify"))
+        except OSError as error:
+            result = {"approved": False, "error": type(error).__name__}
+        with proxy.lock:
+            events = list(proxy.events)
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        thread.join()
+    costs = [cost(e.get("usage"), config.get("prices")) for e in events
+             if e["method"] == "POST" and "completion" in e["path"]]
+    result.update(agent=name, mode=mode, task=task["id"], repetition=iteration,
+                  requests=events, cost=sum(c for c in costs if c is not None)
+                  if costs and all(c is not None for c in costs) else None)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("config", type=pathlib.Path)
@@ -329,51 +371,52 @@ def main():
         parser.error("at least five repetitions are required")
     upstream = os.environ[config["endpoint_env"]]
     key = os.environ.get(config.get("key_env", ""), "")
+    concurrency = config.get("concurrency", 1)
+    if type(concurrency) is not int or not 1 <= concurrency <= 32:
+        parser.error("concurrency must be an integer between 1 and 32")
     args.output.mkdir(parents=True, exist_ok=False)
-    proxy = UsageProxy(upstream, key, config.get("stream_usage", True))
-    thread = threading.Thread(target=proxy.serve_forever, daemon=True)
-    thread.start()
-    endpoint = f"http://127.0.0.1:{proxy.server_port}/v1"
+
+    def attempt(job):
+        mode, name, command, task, iteration = job
+        return run_attempt(upstream, key, config, args.config.parent, mode, name,
+                           command, task, iteration)
+
+    jobs = [(mode, name, commands[mode], task, iteration)
+            for mode in ("common", "default")
+            for name, commands in config["agents"].items()
+            for task in config["tasks"]
+            if mode in task.get("modes", ["common", "default"])
+            for iteration in range(repetitions)]
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     results = []
-    try:
-        for mode in ("common", "default"):
-            for name, commands in config["agents"].items():
-                command = commands[mode]
-                for task in config["tasks"]:
-                    if mode not in task.get("modes", ["common", "default"]):
-                        continue
-                    for iteration in range(repetitions):
-                        with proxy.lock:
-                            start = len(proxy.events)
-                        try:
-                            result = run_case(command, task["prompt"], task["pattern"], endpoint,
-                                              config.get("timeout_seconds", 600),
-                                              str(args.config.parent / task["fixture"]) if task.get("fixture") else None,
-                                              task.get("verify"))
-                        except OSError as error:
-                            result = {"approved": False, "error": type(error).__name__}
-                        with proxy.lock:
-                            events = list(proxy.events[start:])
-                        costs = [cost(e.get("usage"), config.get("prices")) for e in events
-                                 if e["method"] == "POST" and "completion" in e["path"]]
-                        result.update(agent=name, mode=mode, task=task["id"], repetition=iteration,
-                                      requests=events, cost=sum(c for c in costs if c is not None)
-                                      if costs and all(c is not None for c in costs) else None)
-                        results.append(result)
-                        with (args.output / "results.jsonl").open("a") as file:
-                            file.write(json.dumps(result, ensure_ascii=False) + "\n")
-    finally:
-        proxy.shutdown()
-        proxy.server_close()
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = {pool.submit(attempt, job): job for job in jobs}
+        for future in as_completed(futures):
+            mode, name, _, task, iteration = futures[future]
+            try:
+                result = future.result()
+            except Exception as error:
+                result = {"agent": name, "mode": mode, "task": task["id"],
+                          "repetition": iteration, "approved": False,
+                          "error": type(error).__name__}
+            results.append(result)
+            with (args.output / "results.jsonl").open("a") as file:
+                file.write(json.dumps(result, ensure_ascii=False) + "\n")
+    results.sort(key=lambda r: (r["mode"], r["agent"], r["task"], r["repetition"]))
     report = summarize(results)
     (args.output / "summary.json").write_text(json.dumps(report, indent=2))
     (args.output / "environment.json").write_text(json.dumps(
         {"platform": os.uname().sysname, "kernel": os.uname().release,
          "clock_ticks": os.sysconf("SC_CLK_TCK"), "repetitions": repetitions,
+         "concurrency": concurrency,
          "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]],
          "versions": {name: binary_version(binary) for name, binary in
                       {"engine": "engine-cli", "goose": "goose", "opencode": "opencode"}.items()},
-         "model": os.environ.get("BENCH_MODEL")}, indent=2))
+         "engine_revision": subprocess.run(
+             ["git", "rev-parse", "HEAD"], cwd=pathlib.Path(__file__).resolve().parents[1],
+             capture_output=True, text=True, timeout=10, check=False
+         ).stdout.strip() or None,
+         "model": os.environ.get("BENCH_MODEL")}, indent=2) + "\n")
 
 
 if __name__ == "__main__":
