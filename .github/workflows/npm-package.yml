@@ -47,11 +47,8 @@ jobs:
         with:
           version: 11.5.0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - run: pnpm --dir bindings/typescript install --frozen-lockfile
       - run: pnpm --dir bindings/typescript build

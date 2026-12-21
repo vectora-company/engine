@@ -51,11 +51,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - name: Install Nextest
         uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
@@ -106,11 +103,8 @@ jobs:
         with:
           python-version: "3.15"
       - uses: dtolnay/rust-toolchain@1.95.0
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - name: Check workspace at the declared MSRV
         run: cargo check --workspace --all-targets --all-features --locked
@@ -159,11 +153,8 @@ jobs:
           sync: "false"
       - run: uv sync --locked --all-groups
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - name: Build and install Python binding
         working-directory: bindings/python
@@ -196,11 +187,8 @@ jobs:
         with:
           version: 11.5.0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - name: Install locked dependencies
         run: pnpm --dir bindings/typescript install --frozen-lockfile
@@ -308,11 +296,8 @@ jobs:
         with:
           python-version: "3.15"
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Protocol Buffers compiler
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
-        with:
-          version: "36.2"
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install verified Protocol Buffers compiler
+        run: node utils/install_protoc.mjs
       - uses: Swatinem/rust-cache@v2
       - name: Start JetStream
         run: docker run -d --name engine-test-nats -p 127.0.0.1:4222:4222 nats:2.15.4 -js
