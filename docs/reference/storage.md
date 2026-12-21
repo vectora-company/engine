@@ -43,10 +43,12 @@ Os processos iniciados pelo script são encerrados ao final. As variáveis
 
 A suíte executa contratos de mensageria, ledger resiliente e vetores. O teste
 `projection_recovers_after_network_outage` interrompe um proxy pertencente ao
-teste, verifica o commit local e drena a outbox após a reconexão. Os testes
-específicos de reinício por Podman permanecem condicionais e não são exercidos
-por esse script. Para executá-los, configure os serviços e as variáveis descritos
-nos respectivos testes em um ambiente isolado.
+teste, verifica o commit local e drena a outbox após a reconexão. O script
+reinicia seus próprios processos Redis, NATS e Qdrant e verifica a persistência
+dos dados. Redis usa AOF com sincronização a cada escrita. O teste específico
+de parada e início do PostgreSQL por Podman permanece condicional. Para
+executá-lo, configure os serviços e as variáveis descritas no teste em um
+ambiente isolado.
 
 | Operação | Backend | Limite |
 | --- | --- | --- |

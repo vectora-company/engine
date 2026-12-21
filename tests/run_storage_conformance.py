@@ -1,24 +1,31 @@
 """Run storage integration tests with disposable local services."""
+
+# This runner invokes explicitly selected local service binaries and Cargo.
+# ruff: noqa: S603, S607
+
 import argparse
 import os
 import re
-from pathlib import Path
+import secrets
 import shutil
 import socket
 import subprocess
 import tempfile
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock, Thread
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def free_port():
+def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
 
-def ready(port, process):
+def ready(port: int, process: subprocess.Popen[bytes]) -> None:
     for _ in range(300):
         if process.poll() is not None:
             raise RuntimeError(f"Serviço terminou com código {process.returncode}")
@@ -30,7 +37,7 @@ def ready(port, process):
     raise RuntimeError("Serviço não iniciou no prazo")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--test-binary", type=Path)
     args = parser.parse_args()
@@ -39,7 +46,8 @@ def main():
     missing = [name for name, path in binaries.items() if not path]
     if missing:
         raise SystemExit("Executáveis ausentes: " + ", ".join(missing))
-    processes, logs = [], []
+    processes, logs, services = [], [], {}
+    control = None
     with tempfile.TemporaryDirectory(prefix="engine-storage-") as directory:
         root = Path(directory)
         ports = {name: free_port() for name in ("postgres", "redis", "nats", "qdrant")}
@@ -54,7 +62,9 @@ def main():
         # Some portable PostgreSQL distributions ship libraries beside bin/.
         lib = Path(binaries["postgres"]).resolve().parent.parent / "lib"
         if lib.is_dir():
-            pg_env["LD_LIBRARY_PATH"] = str(lib) + (":" + pg_env["LD_LIBRARY_PATH"] if pg_env.get("LD_LIBRARY_PATH") else "")
+            pg_env["LD_LIBRARY_PATH"] = str(lib) + (
+                ":" + pg_env["LD_LIBRARY_PATH"] if pg_env.get("LD_LIBRARY_PATH") else ""
+            )
         env = base_env.copy()
         for key in tuple(env):
             if key.startswith("VECTORA_TEST_"):
@@ -67,27 +77,133 @@ def main():
             QDRANT__STORAGE__STORAGE_PATH=str(root / "qdrant"),
             QDRANT__SERVICE__HOST="127.0.0.1",
             QDRANT__SERVICE__HTTP_PORT=str(ports["qdrant"]),
-            CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0", CARGO_BUILD_JOBS="2",
+            CARGO_PROFILE_DEV_DEBUG="0",
+            CARGO_INCREMENTAL="0",
+            CARGO_BUILD_JOBS="2",
         )
-        def launch(name, command, port, environment=env):
-            log = (root / (name + ".log")).open("w")
+
+        def launch(
+            name: str, command: list[str], port: int, environment: dict[str, str] = env
+        ) -> None:
+            log = (root / (name + ".log")).open("a")
             logs.append(log)
-            process = subprocess.Popen(command, cwd=root, env=environment, stdout=log, stderr=log)
+            process = subprocess.Popen(
+                command, cwd=root, env=environment, stdout=log, stderr=log
+            )
             processes.append(process)
+            services[name] = (process, command, port, environment)
             ready(port, process)
 
         try:
-            subprocess.run([binaries["initdb"], "-D", str(root / "pg"), "-A", "trust",
-                            "-U", "engine_test", "--no-locale"], cwd=root, env=pg_env,
-                           check=True, stdout=subprocess.DEVNULL)
-            launch("postgres", [binaries["postgres"], "-D", str(root / "pg"), "-h", "127.0.0.1",
-                                "-p", str(ports["postgres"]), "-k", str(root)], ports["postgres"], pg_env)
-            launch("redis", [binaries["redis-server"], "--bind", "127.0.0.1", "--port",
-                             str(ports["redis"]), "--save", "", "--appendonly", "no",
-                             "--notify-keyspace-events", "KA"], ports["redis"])
-            launch("nats", [binaries["nats-server"], "-a", "127.0.0.1", "-p", str(ports["nats"]),
-                            "-js", "-sd", str(root / "nats")], ports["nats"])
+            subprocess.run(
+                [
+                    binaries["initdb"],
+                    "-D",
+                    str(root / "pg"),
+                    "-A",
+                    "trust",
+                    "-U",
+                    "engine_test",
+                    "--no-locale",
+                ],
+                cwd=root,
+                env=pg_env,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            launch(
+                "postgres",
+                [
+                    binaries["postgres"],
+                    "-D",
+                    str(root / "pg"),
+                    "-h",
+                    "127.0.0.1",
+                    "-p",
+                    str(ports["postgres"]),
+                    "-k",
+                    str(root),
+                ],
+                ports["postgres"],
+                pg_env,
+            )
+            launch(
+                "redis",
+                [
+                    binaries["redis-server"],
+                    "--bind",
+                    "127.0.0.1",
+                    "--port",
+                    str(ports["redis"]),
+                    "--save",
+                    "",
+                    "--appendonly",
+                    "yes",
+                    "--appendfsync",
+                    "always",
+                    "--notify-keyspace-events",
+                    "KA",
+                ],
+                ports["redis"],
+            )
+            launch(
+                "nats",
+                [
+                    binaries["nats-server"],
+                    "-a",
+                    "127.0.0.1",
+                    "-p",
+                    str(ports["nats"]),
+                    "-js",
+                    "-sd",
+                    str(root / "nats"),
+                ],
+                ports["nats"],
+            )
             launch("qdrant", [binaries["qdrant"]], ports["qdrant"])
+            token = secrets.token_hex(32)
+            lock = Lock()
+
+            class RestartHandler(BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: object) -> None:
+                    pass
+
+                def do_POST(self) -> None:
+                    supplied = self.headers.get("x-test-control-token", "")
+                    name = self.path.removeprefix("/restart/")
+                    if (
+                        not self.path.startswith("/restart/")
+                        or name not in ("redis", "nats", "qdrant")
+                        or not secrets.compare_digest(supplied, token)
+                    ):
+                        self.send_error(403)
+                        return
+                    try:
+                        with lock:
+                            process, command, port, environment = services[name]
+                            process.terminate()
+                            try:
+                                process.wait(timeout=10)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                                process.wait()
+                            launch(name, command, port, environment)
+                        self.send_response(204)
+                        self.end_headers()
+                    except (
+                        OSError,
+                        RuntimeError,
+                        subprocess.SubprocessError,
+                        KeyError,
+                    ):
+                        self.send_error(500)
+
+            control = ThreadingHTTPServer(("127.0.0.1", 0), RestartHandler)
+            Thread(target=control.serve_forever, daemon=True).start()
+            env["VECTORA_TEST_RESTART_CONTROL"] = (
+                f"http://127.0.0.1:{control.server_port}"
+            )
+            env["VECTORA_TEST_RESTART_TOKEN"] = token
             for module in ("messaging", "resilient_ledger", "vector"):
                 test_filter = f"storage::{module}::tests"
                 command = ([str(args.test_binary.resolve()), test_filter, "--test-threads=1"]
@@ -100,6 +216,9 @@ def main():
                 if not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
                     raise RuntimeError(f"Nenhum teste executado para {module}")
         finally:
+            if control is not None:
+                control.shutdown()
+                control.server_close()
             for process in reversed(processes):
                 process.terminate()
                 try:
