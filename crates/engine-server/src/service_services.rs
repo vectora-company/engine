@@ -29,13 +29,7 @@ fn client(state: &AppState) -> Result<ServicesClient, StatusCode> {
     if !(1..=300).contains(&config.timeout_secs) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
-    let metadata =
-        std::fs::metadata(&config.token_file).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    let token =
-        std::fs::read_to_string(&config.token_file).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let token = read_service_token(&config.token_file).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     ServicesClient::new(
         &config.base_url,
         token.trim().to_owned(),
