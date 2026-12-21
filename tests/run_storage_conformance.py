@@ -1,7 +1,7 @@
 """Run storage integration tests with disposable local services."""
 
 # This runner invokes explicitly selected local service binaries and Cargo.
-# ruff: noqa: S603, S607
+# ruff: noqa: S603
 
 import argparse
 import os
@@ -10,6 +10,7 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
@@ -26,12 +27,18 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def ready(port: int, process: subprocess.Popen[bytes]) -> None:
+def ready(port: int, process: subprocess.Popen[bytes], postgres: bool = False) -> None:
     for _ in range(300):
         if process.poll() is not None:
             raise RuntimeError(f"Serviço terminou com código {process.returncode}")
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2) as connection:
+                if postgres:
+                    payload = struct.pack("!I", 196608) + b"user\0engine_test\0database\0postgres\0\0"
+                    connection.sendall(struct.pack("!I", len(payload) + 4) + payload)
+                    if connection.recv(1) != b"R":
+                        time.sleep(0.1)
+                        continue
                 return
         except OSError:
             time.sleep(0.1)
@@ -40,7 +47,8 @@ def ready(port: int, process: subprocess.Popen[bytes]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--test-binary", type=Path)
+    parser.add_argument("--test-binary", type=Path,
+                        help="Executável de testes Rust já compilado para esta revisão")
     args = parser.parse_args()
     names = ("initdb", "postgres", "redis-server", "nats-server", "qdrant")
     binaries = {name: shutil.which(name) for name in names}
@@ -93,7 +101,7 @@ def main() -> None:
             )
             processes.append(process)
             services[name] = (process, command, port, environment)
-            ready(port, process)
+            ready(port, process, postgres=name == "postgres")
 
         try:
             subprocess.run(
@@ -111,6 +119,7 @@ def main() -> None:
                 env=pg_env,
                 check=True,
                 stdout=subprocess.DEVNULL,
+                timeout=120,
             )
             launch(
                 "postgres",
@@ -227,11 +236,22 @@ def main() -> None:
                            if args.test_binary else
                            ["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
                             test_filter, "--", "--test-threads=1"])
-                result = subprocess.run(command, cwd=ROOT, env=env, check=True,
-                                        capture_output=True, text=True, timeout=1800)
+                result = subprocess.run(
+                    command,
+                    cwd=ROOT,
+                    env=env,
+                    check=True, capture_output=True, text=True, timeout=1800,
+                )
                 print(result.stdout, end="", flush=True)
                 if not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
                     raise RuntimeError(f"Nenhum teste executado para {module}")
+        except Exception:
+            for name in services:
+                log_path = root / (name + ".log")
+                if log_path.exists():
+                    print(f"--- {name} ---", flush=True)
+                    print(log_path.read_text(errors="replace")[-4096:], flush=True)
+            raise
         finally:
             if control is not None:
                 control.shutdown()
