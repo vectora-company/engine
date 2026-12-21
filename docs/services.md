@@ -261,3 +261,24 @@ concluída por este teste.
 
 Para o teste de login contra uma conta de teste já existente, configure também
 `VECTORA_TEST_SERVICES_EMAIL` com o email dessa conta.
+
+
+## Migração do OAuth público
+
+O cliente Rust público usa `IntegrationOAuthClient::begin` e
+`IntegrationOAuthClient::poll`. O host mantém a transação privada até
+concluir a autorização e decide onde persistir o token. Para fluxos ligados
+a conta e dispositivo, use `ServicesClient::begin_broker_oauth` e
+`poll_broker_oauth`. A lista de provedores configurados pode ser consultada
+com `oauth_providers`. O catálogo local limita os destinos aceitos.
+
+O cliente valida host, caminho e PKCE dos provedores que usam essa proteção.
+O Services rejeita provedores não configurados. Retentativas automáticas
+são restritas a leituras. Um Retry-After superior a dois segundos, em formato
+de data ou inválido é devolvido ao chamador sem nova tentativa imediata.
+
+Os antigos símbolos Rust `ServiceOAuthStart` e `start_oauth` foram
+substituídos pelo cliente de integrações públicas. Atualize os consumidores
+para manter uma `IntegrationTransaction` entre `begin` e `poll`.
+O cliente de transações públicas é exposto em Rust. Os contratos de catálogo
+e importação disponíveis nos bindings têm suas próprias operações.
