@@ -573,7 +573,27 @@ mod tests {
             }
         }
         assert!(completed);
-        let result = client.complete(request).await.expect("completion");
+        let result = client.complete(request.clone()).await.expect("completion");
         assert!(result.usage.expect("usage").output_tokens > 0);
+
+        // Dropping a stream must release its receiver and allow later requests.
+        let mut cancelled = client.stream(request.clone()).expect("stream");
+        assert!(cancelled.next().await.is_some());
+        drop(cancelled);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            client.complete(request.clone()),
+        )
+        .await
+        .expect("subsequent request timed out")
+        .expect("subsequent completion");
+        assert!(result.usage.is_some());
+
+        let mut oversized = request;
+        oversized.messages = vec![Message::text(
+            MessageRole::User,
+            "long context ".repeat(1024),
+        )];
+        assert!(client.complete(oversized).await.is_err());
     }
 }
