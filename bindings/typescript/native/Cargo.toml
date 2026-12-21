@@ -21,4 +21,4 @@ tokio.workspace = true
 vectora-engine = { version = "0.0.1", path = "../../../crates/vectora-engine" }
 
 [build-dependencies]
-napi-build = "2.6.0"
+napi-build = "2.7.0"
