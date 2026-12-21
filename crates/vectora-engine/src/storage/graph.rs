@@ -18,11 +18,11 @@ const DEFAULT_MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 /// FalkorDB's Redis TLS connector asks rustls for a process default provider.
 /// Other Engine dependencies may enable a second provider, making implicit
 /// selection panic. Respect a provider installed by the host; otherwise use
-/// ring, which is already part of the Engine's async TLS stack.
+/// aws-lc-rs, which is already part of the Engine's async TLS stack.
 fn ensure_rustls_default_provider() {
     static PROVIDER: OnceLock<()> = OnceLock::new();
     PROVIDER.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

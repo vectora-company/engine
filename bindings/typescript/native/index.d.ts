@@ -73,6 +73,12 @@ export declare function conversationEventContractVersion(): number;
 
 export declare function conversationStoreContractVersion(): number;
 
+export declare function decisionEvaluate(
+  configJson: string,
+  purposeJson: string,
+  requestJson: string,
+): Promise<string>;
+
 export declare function embed(
   settingsJson: string,
   requestJson: string,
@@ -131,8 +137,16 @@ export declare function hostIdentityContractVersion(): number;
 
 export declare function imageGenerationContractVersion(): number;
 
-export declare function importSkillMarkdownJson(document: string, kind: string): string;
-export declare function importVectoraOauthVariablesJson(tokenVariable: string, variablesJson: string): string;
+export declare function importSkillMarkdownJson(
+  document: string,
+  kind: string,
+): string;
+
+export declare function importVectoraOauthVariablesJson(
+  tokenVariable: string,
+  variablesJson: string,
+): string;
+
 export declare function kvStoreCompareAndSet(
   configJson: string,
   key: string,
@@ -188,7 +202,6 @@ export declare function kvWatchReceive(
   timeoutMs: number,
 ): Promise<string>;
 
-export declare function decisionEvaluate(configJson: string, purposeJson: string, requestJson: string): Promise<string>
 export declare function layaDecide(
   settingsJson: string,
   requestJson: string,
@@ -439,7 +452,6 @@ export declare function resilientLedgerRebuildProjection(
   postgresUrl?: string | undefined | null,
 ): Promise<string>;
 
-export declare function validateInstalledSkillsJson(candidatesJson: string): string;
 export declare function runContractVersion(): number;
 
 export declare function runCreate(identityJson: string): string;
@@ -448,6 +460,11 @@ export declare function runTransition(
   lifecycleJson: string,
   nextStatus: string,
 ): string;
+
+export declare function servicesCatalog(
+  configJson: string,
+  operationJson: string,
+): Promise<string>;
 
 export declare function sqliteAdmitRun(
   path: string,
@@ -699,6 +716,10 @@ export declare function validateConversationEvent(eventJson: string): string;
 export declare function validateHostIdentityContext(
   contextJson: string,
   nowMs: number,
+): string;
+
+export declare function validateInstalledSkillsJson(
+  candidatesJson: string,
 ): string;
 
 export declare function validateToolResultOutputJson(

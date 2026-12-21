@@ -4187,6 +4187,7 @@ def test_governed_decision_binding_without_configured_rule() -> None:
     assert result["answers"] is None
     assert "private" not in json.dumps(result)
 
+
 def test_import_skill_markdown_contract() -> None:
     from vectora_engine import import_skill_markdown
 
@@ -4201,20 +4202,21 @@ def test_import_skill_markdown_contract() -> None:
     with pytest.raises(RuntimeError):
         import_skill_markdown(document.replace("1.0.0", "bad"))
 
+
 def test_import_vectora_oauth_variables_contract() -> None:
     from vectora_engine import import_vectora_oauth_variables
 
     token = import_vectora_oauth_variables(
         "GOOGLE_ACCESS_TOKEN",
         {
-            "GOOGLE_ACCESS_TOKEN": "access",
-            "GOOGLE_REFRESH_TOKEN": "refresh",
-            "GOOGLE_TOKEN_EXPIRES_AT": "1700000000.25",
+            "GOOGLE_ACCESS_TOKEN": "access",  # nosec B105 - fixture
+            "GOOGLE_REFRESH_TOKEN": "refresh",  # nosec B105 - fixture
+            "GOOGLE_TOKEN_EXPIRES_AT": "1700000000.25",  # nosec B105 - fixture
         },
     )
     assert token == {
-        "access_token": "access",
-        "refresh_token": "refresh",
+        "access_token": "access",  # nosec B105 - fixture
+        "refresh_token": "refresh",  # nosec B105 - fixture
         "expires_at_ms": 1700000000250,
     }
     assert import_vectora_oauth_variables("OTHER_TOKEN", {}) is None
