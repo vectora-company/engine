@@ -7771,6 +7771,7 @@ dependencies = [
  "futures-util",
  "jsonschema",
  "reqwest 0.13.5",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

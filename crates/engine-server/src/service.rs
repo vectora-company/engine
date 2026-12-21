@@ -324,6 +324,8 @@ impl ServerConfig {
         if self.readiness_probes.len() > 32
             || self.readiness_probes.iter().any(|(name, probe)| {
                 name.trim().is_empty()
+                    || name.len() > 128
+                    || probe.url.len() > 2048
                     || !(50..=10_000).contains(&probe.timeout_ms)
                     || reqwest::Url::parse(&probe.url).map_or(true, |url| {
                         !matches!(url.scheme(), "http" | "https")
@@ -479,12 +481,68 @@ struct AppState {
 
 fn read_service_token(path: &Path) -> Option<String> {
     use std::io::Read;
+    #[cfg(target_os = "linux")]
+    let file = {
+        use rustix::fs::{Mode, OFlags, ResolveFlags};
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = path.file_name()?;
+        let dir = rustix::fs::open(
+            parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        // Projected secrets use relative symlinks. Resolve them atomically
+        // beneath the configured directory, including during rotation.
+        let fd = rustix::fs::openat2(
+            &dir,
+            name,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        )
+        .ok()?;
+        std::fs::File::from(fd)
+    };
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let file = {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
+            return None;
+        }
+        std::fs::File::open(path).ok()?
+    };
+    let metadata = file.metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    if !metadata.is_file() || metadata.len() > (MAX_TOKEN_BYTES + 2) as u64 {
+        return None;
+    }
     let mut data = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take((MAX_TOKEN_BYTES + 2) as u64)
+    file.take((MAX_TOKEN_BYTES + 3) as u64)
         .read_to_string(&mut data)
         .ok()?;
+    if data.len() > MAX_TOKEN_BYTES + 2 {
+        return None;
+    }
     let token = data.trim_end_matches(['\r', '\n']).to_owned();
     valid_token(Some(&token)).then_some(token)
 }
@@ -1198,17 +1256,23 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
 /// Probe explicitly configured endpoints with a short cache.
 async fn probe_dependencies(state: &AppState) -> (Value, bool) {
     use futures_util::future::join_all;
-    let mut cache = state.probe_cache.lock().await;
-    if let Some((at, result, ready)) = cache.as_ref()
-        && at.elapsed() < Duration::from_secs(5)
     {
-        return (result.clone(), *ready);
+        let cache = state.probe_cache.lock().await;
+        if let Some((at, result, ready)) = cache.as_ref()
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return (result.clone(), *ready);
+        }
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build();
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()
+    });
     let results = join_all(state.config.readiness_probes.iter().map(|(name, probe)| {
-        let client = client.as_ref().ok();
+        let client = client.as_ref();
         async move {
             let start = std::time::Instant::now();
             let ok = match client {
@@ -1236,7 +1300,7 @@ async fn probe_dependencies(state: &AppState) -> (Value, bool) {
             .map(|(name, value, _)| (name, value))
             .collect(),
     );
-    *cache = Some((std::time::Instant::now(), result.clone(), ready));
+    *state.probe_cache.lock().await = Some((std::time::Instant::now(), result.clone(), ready));
     (result, ready)
 }
 
@@ -1878,7 +1942,13 @@ impl ProviderClient {
             .map_err(|_| ChatError::InvalidResponse)?;
         let mut observed = false;
         while let Some(event) = stream.next().await {
-            let event = event?;
+            let event = event.map_err(|error| {
+                if observed {
+                    ChatError::Protocol("provider stream failed after output")
+                } else {
+                    error
+                }
+            })?;
             if !observed
                 && matches!(
                     &event.event,
@@ -4366,11 +4436,53 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn token_file_rejects_special_files_and_oversized_content() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("engine-token-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("token");
+        std::fs::write(&path, "valid\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_service_token(&path).as_deref(), Some("valid"));
+        let link = dir.join("link");
+        symlink("token", &link).unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(read_service_token(&link).as_deref(), Some("valid"));
+        #[cfg(not(target_os = "linux"))]
+        assert!(read_service_token(&link).is_none());
+        let escape = dir.join("escape");
+        symlink("../outside", &escape).unwrap();
+        assert!(read_service_token(&escape).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_service_token(&path).is_none());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&path, "x".repeat(MAX_TOKEN_BYTES + 3)).unwrap();
+        assert!(read_service_token(&path).is_none());
+        let fifo = dir.join("fifo");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .unwrap();
+        assert!(read_service_token(&fifo).is_none());
+        assert!(read_service_token(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn service_token_file_rotates_without_restart() {
         let mut config = config("rotation");
         let token_file = config.sqlite_path.with_extension("token");
         std::fs::write(&token_file, "test-service-token\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         config.service_token = None;
         config.service_token_file = Some(token_file.clone());
         let app = build_router_with_completions(config, vec![]).unwrap();
