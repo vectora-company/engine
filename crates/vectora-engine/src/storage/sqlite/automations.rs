@@ -471,6 +471,10 @@ impl SqliteLedger {
 #[async_trait::async_trait]
 pub trait AutomationExecutor: Send + Sync {
     async fn before_action(&self, job: &str, index: usize) -> bool;
+    /// Authorize the exact action and its reserved budget under current host policy.
+    async fn authorize_action(&self, context: &AutomationHookContext<'_>) -> bool {
+        self.before_action(context.job, context.index).await
+    }
     async fn execute(
         &self,
         job: &str,
@@ -492,6 +496,199 @@ pub enum ActionOutcome {
     Uncertain,
 }
 
+/// Immutable context for extension hooks. Hooks may restrict execution and observe
+/// results, but cannot grant tool permissions or perform external effects.
+pub struct AutomationHookContext<'a> {
+    pub scope: &'a str,
+    pub job: &'a str,
+    pub recipe_revision: &'a str,
+    pub index: usize,
+    pub action: &'a RecipeAction,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HookDecision {
+    Allow,
+    Deny,
+    Failed,
+}
+
+/// Hooks must be side-effect free. An interrupted hook can be invoked again
+/// before its decision is persisted. Execution policy remains with the host.
+#[async_trait::async_trait]
+pub trait AutomationHook: Send + Sync {
+    fn id(&self) -> &str;
+    fn priority(&self) -> i32 {
+        0
+    }
+    async fn before(&self, _context: &AutomationHookContext<'_>) -> HookDecision {
+        HookDecision::Allow
+    }
+    async fn after(&self, _context: &AutomationHookContext<'_>, _result: &Value) -> HookDecision {
+        HookDecision::Allow
+    }
+}
+
+/// Stable order by priority and identifier. Duplicate identifiers are rejected.
+pub struct AutomationHooks {
+    hooks: Vec<std::sync::Arc<dyn AutomationHook>>,
+    timeout: std::time::Duration,
+}
+
+impl Default for AutomationHooks {
+    fn default() -> Self {
+        Self {
+            hooks: Vec::new(),
+            timeout: std::time::Duration::from_secs(5),
+        }
+    }
+}
+
+impl AutomationHooks {
+    pub fn new(mut hooks: Vec<std::sync::Arc<dyn AutomationHook>>) -> Result<Self, LedgerError> {
+        if hooks.len() > 32 || hooks.iter().any(|hook| !valid(hook.id())) {
+            return Err(LedgerError::InvalidInput);
+        }
+        let ids: BTreeSet<_> = hooks.iter().map(|hook| hook.id()).collect();
+        if ids.len() != hooks.len() {
+            return Err(LedgerError::InvalidInput);
+        }
+        hooks.sort_by(|a, b| (a.priority(), a.id()).cmp(&(b.priority(), b.id())));
+        Ok(Self {
+            hooks,
+            ..Self::default()
+        })
+    }
+
+    /// Bound each asynchronous hook. Timeouts are persisted as failures.
+    pub fn with_timeout(mut self, timeout: std::time::Duration) -> Result<Self, LedgerError> {
+        if timeout.is_zero() || timeout > std::time::Duration::from_secs(30) {
+            return Err(LedgerError::InvalidInput);
+        }
+        self.timeout = timeout;
+        Ok(self)
+    }
+
+    async fn bind(
+        &self,
+        ledger: &tokio::sync::Mutex<SqliteLedger>,
+        scope: &str,
+        job: &AutomationJob,
+    ) -> Result<bool, LedgerError> {
+        let entries: Vec<_> = self
+            .hooks
+            .iter()
+            .map(|hook| (hook.priority(), hook.id()))
+            .collect();
+        let revision_id = blake3::hash(
+            &serde_json::to_vec(&(&job.id, &job.recipe.revision))
+                .map_err(|_| LedgerError::InvalidInput)?,
+        )
+        .to_hex();
+        let aggregate = format!("automation-hooks:{revision_id}");
+        let payload = serde_json::to_value((
+            &job.recipe.revision,
+            self.timeout.as_nanos().to_string(),
+            entries,
+        ))
+        .map_err(|_| LedgerError::InvalidInput)?;
+        let mut ledger = ledger.lock().await;
+        let previous = ledger.read(scope, &aggregate, 0, 1)?;
+        if let Some(event) = previous.first() {
+            return Ok(event.payload == payload);
+        }
+        let id = blake3::hash(
+            &serde_json::to_vec(&(scope, &aggregate)).map_err(|_| LedgerError::InvalidInput)?,
+        )
+        .to_hex()
+        .to_string();
+        ledger.append(EventDraft {
+            scope: scope.into(),
+            aggregate,
+            event_id: id.clone(),
+            idempotency_key: id,
+            event_type: "automation_hook_set.v1".into(),
+            payload,
+            expected_version: 0,
+        })?;
+        Ok(true)
+    }
+
+    async fn run(
+        &self,
+        ledger: &tokio::sync::Mutex<SqliteLedger>,
+        context: &AutomationHookContext<'_>,
+        claim: &str,
+        result: Option<&Value>,
+        deadline: tokio::time::Instant,
+    ) -> Result<bool, LedgerError> {
+        let phase = if result.is_some() { "after" } else { "before" };
+        // Before hooks are evaluated per claim. After hooks are tied to the
+        // completed action and survive a later claim.
+        let generation = if result.is_some() { "completed" } else { claim };
+        for hook in &self.hooks {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            let digest = blake3::hash(
+                &serde_json::to_vec(&(
+                    context.scope,
+                    context.job,
+                    context.recipe_revision,
+                    context.index,
+                    phase,
+                    generation,
+                    hook.id(),
+                ))
+                .map_err(|_| LedgerError::InvalidInput)?,
+            )
+            .to_hex()
+            .to_string();
+            let aggregate = format!("automation-hook:{digest}");
+            let previous = ledger.lock().await.read(context.scope, &aggregate, 0, 1)?;
+            let decision = if let Some(event) = previous.first() {
+                serde_json::from_value::<HookDecision>(event.payload["decision"].clone())
+                    .map_err(|_| LedgerError::Storage)?
+            } else {
+                let started = tokio::time::Instant::now();
+                let hook_deadline = deadline.min(started + self.timeout);
+                let decision = tokio::time::timeout_at(hook_deadline, async {
+                    match result {
+                        Some(result) => hook.after(context, result).await,
+                        None => hook.before(context).await,
+                    }
+                })
+                .await
+                .unwrap_or(HookDecision::Failed);
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(false);
+                }
+                let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                let timestamp_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64;
+                ledger.lock().await.append(EventDraft {
+                    scope: context.scope.into(), aggregate: aggregate.clone(),
+                    event_id: aggregate.clone(), idempotency_key: aggregate,
+                    event_type: "automation_hook.v1".into(),
+                    payload: serde_json::json!({"job":context.job,"revision":context.recipe_revision,
+                        "index":context.index,"phase":phase,"hook":hook.id(),"decision":decision,
+                        "elapsed_ms":elapsed_ms,"timestamp_ms":timestamp_ms}),
+                    expected_version: 0,
+                })?;
+                decision
+            };
+            if decision != HookDecision::Allow {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 /// One dispatch result. Conflicts are expected when another worker claims a job.
 #[derive(Debug)]
 pub struct DispatchResult {
@@ -510,6 +707,43 @@ pub async fn dispatch_due_automations<E: AutomationExecutor>(
     concurrency: usize,
     executor: &E,
 ) -> Result<Vec<DispatchResult>, LedgerError> {
+    dispatch_due_automations_with_hooks(
+        ledger,
+        scope,
+        AutomationDispatchOptions {
+            now_ms,
+            lease_ms,
+            limit,
+            concurrency,
+        },
+        executor,
+        &AutomationHooks::default(),
+    )
+    .await
+}
+
+/// Limits and clock for one dispatch batch.
+#[derive(Clone, Copy, Debug)]
+pub struct AutomationDispatchOptions {
+    pub now_ms: u64,
+    pub lease_ms: u64,
+    pub limit: usize,
+    pub concurrency: usize,
+}
+
+pub async fn dispatch_due_automations_with_hooks<E: AutomationExecutor>(
+    ledger: &tokio::sync::Mutex<SqliteLedger>,
+    scope: &str,
+    options: AutomationDispatchOptions,
+    executor: &E,
+    hooks: &AutomationHooks,
+) -> Result<Vec<DispatchResult>, LedgerError> {
+    let AutomationDispatchOptions {
+        now_ms,
+        lease_ms,
+        limit,
+        concurrency,
+    } = options;
     use futures_util::{StreamExt, stream};
     if lease_ms == 0 || !(1..=32).contains(&concurrency) {
         return Err(LedgerError::InvalidInput);
@@ -523,7 +757,7 @@ pub async fn dispatch_due_automations<E: AutomationExecutor>(
     }
     let results = stream::iter(claims.into_iter().map(|(job, claim)| async move {
         let id = job.job.id;
-        let result = execute_automation(
+        let result = execute_automation_with_hooks(
             ledger,
             AutomationClaim {
                 scope,
@@ -534,6 +768,7 @@ pub async fn dispatch_due_automations<E: AutomationExecutor>(
                 lease_ms,
             },
             executor,
+            hooks,
         )
         .await;
         DispatchResult { id, result }
@@ -551,6 +786,16 @@ pub async fn execute_automation<E: AutomationExecutor>(
     claim_request: AutomationClaim<'_>,
     executor: &E,
 ) -> Result<JobRevision, LedgerError> {
+    execute_automation_with_hooks(ledger, claim_request, executor, &AutomationHooks::default())
+        .await
+}
+
+pub async fn execute_automation_with_hooks<E: AutomationExecutor>(
+    ledger: &tokio::sync::Mutex<SqliteLedger>,
+    claim_request: AutomationClaim<'_>,
+    executor: &E,
+    hooks: &AutomationHooks,
+) -> Result<JobRevision, LedgerError> {
     let AutomationClaim {
         scope,
         id,
@@ -559,6 +804,10 @@ pub async fn execute_automation<E: AutomationExecutor>(
         now_ms,
         lease_ms,
     } = claim_request;
+    if lease_ms == 0 || lease_ms > 3_600_000 {
+        return Err(LedgerError::InvalidInput);
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(lease_ms);
     let mut state = ledger
         .lock()
         .await
@@ -566,10 +815,39 @@ pub async fn execute_automation<E: AutomationExecutor>(
     if state.job.status != JobStatus::Running {
         return Ok(state);
     }
+    if !hooks.bind(ledger, scope, &state.job).await? {
+        return ledger.lock().await.finish_automation(
+            scope,
+            id,
+            state.version,
+            claim,
+            AutomationFinish::Failed(serde_json::json!({"code":"hook_set_mismatch"})),
+        );
+    }
     let mut results = Vec::new();
     for index in 0..state.job.recipe.actions.len() {
         let action = state.job.recipe.actions[index].clone();
+        let revision = state.job.recipe.revision.clone();
+        let context = AutomationHookContext {
+            scope,
+            job: id,
+            recipe_revision: &revision,
+            index,
+            action: &action,
+        };
         if let Some(ActionCheckpoint::Completed { result }) = state.job.checkpoints.get(&index) {
+            if !hooks
+                .run(ledger, &context, claim, Some(result), deadline)
+                .await?
+            {
+                return ledger.lock().await.finish_automation(
+                    scope,
+                    id,
+                    state.version,
+                    claim,
+                    AutomationFinish::Failed(serde_json::json!({"code":"after_hook_failed"})),
+                );
+            }
             results.push(result.clone());
             continue;
         }
@@ -584,13 +862,36 @@ pub async fn execute_automation<E: AutomationExecutor>(
         if latest.version != state.version || latest.job.status != JobStatus::Running {
             return Err(LedgerError::VersionConflict);
         }
-        if !executor.before_action(id, index).await {
+        if !tokio::time::timeout_at(deadline, executor.authorize_action(&context))
+            .await
+            .unwrap_or(false)
+        {
             return ledger.lock().await.finish_automation(
                 scope,
                 id,
                 state.version,
                 claim,
-                AutomationFinish::Failed(serde_json::json!({"code":"hook_denied"})),
+                AutomationFinish::Failed(
+                    serde_json::json!({"code":"executor_authorization_denied"}),
+                ),
+            );
+        }
+        if !hooks.run(ledger, &context, claim, None, deadline).await? {
+            return ledger.lock().await.finish_automation(
+                scope,
+                id,
+                state.version,
+                claim,
+                AutomationFinish::Failed(serde_json::json!({"code":"before_hook_denied"})),
+            );
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return ledger.lock().await.finish_automation(
+                scope,
+                id,
+                state.version,
+                claim,
+                AutomationFinish::Failed(serde_json::json!({"code":"lease_expired_before_action"})),
             );
         }
         state = ledger.lock().await.checkpoint_action(
@@ -603,7 +904,11 @@ pub async fn execute_automation<E: AutomationExecutor>(
                 claim: claim.into(),
             },
         )?;
-        match executor.execute(id, claim, index, &action).await {
+        let outcome =
+            tokio::time::timeout_at(deadline, executor.execute(id, claim, index, &action))
+                .await
+                .unwrap_or(ActionOutcome::Uncertain);
+        match outcome {
             ActionOutcome::Completed(result) => {
                 state = ledger.lock().await.checkpoint_action(
                     scope,
@@ -615,7 +920,27 @@ pub async fn execute_automation<E: AutomationExecutor>(
                         result: result.clone(),
                     },
                 )?;
-                executor.after_action(id, index, &result).await;
+                if tokio::time::timeout_at(deadline, executor.after_action(id, index, &result))
+                    .await
+                    .is_err()
+                {
+                    return ledger
+                        .lock()
+                        .await
+                        .cancel_automation(scope, id, state.version);
+                }
+                if !hooks
+                    .run(ledger, &context, claim, Some(&result), deadline)
+                    .await?
+                {
+                    return ledger.lock().await.finish_automation(
+                        scope,
+                        id,
+                        state.version,
+                        claim,
+                        AutomationFinish::Failed(serde_json::json!({"code":"after_hook_failed"})),
+                    );
+                }
                 results.push(result);
             }
             ActionOutcome::RetrySafe {
@@ -693,6 +1018,347 @@ mod tests {
             checkpoints: BTreeMap::new(),
         }
     }
+    struct TestHook {
+        id: &'static str,
+        priority: i32,
+        deny: bool,
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AutomationHook for TestHook {
+        fn id(&self) -> &str {
+            self.id
+        }
+        fn priority(&self) -> i32 {
+            self.priority
+        }
+        async fn before(&self, context: &AutomationHookContext<'_>) -> HookDecision {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("before:{}:{}", self.id, context.index));
+            if self.deny {
+                HookDecision::Deny
+            } else {
+                HookDecision::Allow
+            }
+        }
+        async fn after(&self, context: &AutomationHookContext<'_>, _: &Value) -> HookDecision {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("after:{}:{}", self.id, context.index));
+            HookDecision::Allow
+        }
+    }
+
+    struct TestExecutor {
+        calls: std::sync::atomic::AtomicUsize,
+        uncertain: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl AutomationExecutor for TestExecutor {
+        async fn before_action(&self, _: &str, _: usize) -> bool {
+            true
+        }
+        async fn execute(&self, _: &str, _: &str, _: usize, _: &RecipeAction) -> ActionOutcome {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.uncertain {
+                ActionOutcome::Uncertain
+            } else {
+                ActionOutcome::Completed(serde_json::json!({"ok":true}))
+            }
+        }
+    }
+
+    fn hook(
+        id: &'static str,
+        priority: i32,
+        deny: bool,
+        log: &std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> std::sync::Arc<dyn AutomationHook> {
+        std::sync::Arc::new(TestHook {
+            id,
+            priority,
+            deny,
+            log: log.clone(),
+        })
+    }
+
+    #[tokio::test]
+    async fn hooks_are_ordered_audited_and_cannot_grant_execution() {
+        let log = Default::default();
+        assert!(
+            AutomationHooks::new(vec![
+                hook("same", 1, false, &log),
+                hook("same", 2, false, &log)
+            ])
+            .is_err()
+        );
+        let hooks =
+            AutomationHooks::new(vec![hook("z", 2, false, &log), hook("a", 1, false, &log)])
+                .unwrap();
+        let ledger = tokio::sync::Mutex::new(SqliteLedger::open(":memory:").unwrap());
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("ordered"))
+            .unwrap();
+        let executor = TestExecutor {
+            calls: 0.into(),
+            uncertain: false,
+        };
+        let result = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "ordered",
+                expected: revision.version,
+                claim: "claim",
+                now_ms: 10,
+                lease_ms: 100,
+            },
+            &executor,
+            &hooks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::Completed);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["before:a:0", "before:z:0", "after:a:0", "after:z:0"]
+        );
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let denied = AutomationHooks::new(vec![hook("deny", 0, true, &log)]).unwrap();
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("denied"))
+            .unwrap();
+        let result = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "denied",
+                expected: revision.version,
+                claim: "claim2",
+                now_ms: 10,
+                lease_ms: 100,
+            },
+            &executor,
+            &denied,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::Failed);
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_runs_after_hook_without_repeating_effect() {
+        let log = Default::default();
+        let hooks = AutomationHooks::new(vec![hook("audit.v1", 0, false, &log)]).unwrap();
+        let ledger = tokio::sync::Mutex::new(SqliteLedger::open(":memory:").unwrap());
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("resume"))
+            .unwrap();
+        let executor = TestExecutor {
+            calls: 0.into(),
+            uncertain: true,
+        };
+        let stopped = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "resume",
+                expected: revision.version,
+                claim: "claim",
+                now_ms: 10,
+                lease_ms: 100,
+            },
+            &executor,
+            &hooks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stopped.job.status, JobStatus::RecoveryRequired);
+        let resumed = ledger
+            .lock()
+            .await
+            .reconcile_automation_action(
+                "scope",
+                "resume",
+                stopped.version,
+                0,
+                Some(serde_json::json!({"ok":true})),
+                20,
+            )
+            .unwrap();
+        let result = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "resume",
+                expected: resumed.version,
+                claim: "claim2",
+                now_ms: 20,
+                lease_ms: 100,
+            },
+            &executor,
+            &hooks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::Completed);
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["before:audit.v1:0", "after:audit.v1:0"]
+        );
+    }
+
+    struct SlowHook;
+    #[async_trait::async_trait]
+    impl AutomationHook for SlowHook {
+        fn id(&self) -> &str {
+            "slow.v1"
+        }
+        async fn before(&self, _: &AutomationHookContext<'_>) -> HookDecision {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            HookDecision::Allow
+        }
+    }
+
+    struct SlowExecutor;
+    #[async_trait::async_trait]
+    impl AutomationExecutor for SlowExecutor {
+        async fn before_action(&self, _: &str, _: usize) -> bool {
+            true
+        }
+        async fn execute(&self, _: &str, _: &str, _: usize, _: &RecipeAction) -> ActionOutcome {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            ActionOutcome::Completed(Value::Null)
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_timeout_fails_closed_and_effect_timeout_requires_reconciliation() {
+        let ledger = tokio::sync::Mutex::new(SqliteLedger::open(":memory:").unwrap());
+        let hooks = AutomationHooks::new(vec![std::sync::Arc::new(SlowHook)])
+            .unwrap()
+            .with_timeout(std::time::Duration::from_millis(1))
+            .unwrap();
+        assert!(
+            AutomationHooks::default()
+                .with_timeout(std::time::Duration::ZERO)
+                .is_err()
+        );
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("slow-hook"))
+            .unwrap();
+        let result = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "slow-hook",
+                expected: revision.version,
+                claim: "claim",
+                now_ms: 10,
+                lease_ms: 1000,
+            },
+            &SlowExecutor,
+            &hooks,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::Failed);
+        assert!(result.job.checkpoints.is_empty());
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("slow-effect"))
+            .unwrap();
+        let result = execute_automation(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "slow-effect",
+                expected: revision.version,
+                claim: "claim",
+                now_ms: 10,
+                lease_ms: 100,
+            },
+            &SlowExecutor,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::RecoveryRequired);
+        assert!(matches!(
+            result.job.checkpoints.get(&0),
+            Some(ActionCheckpoint::Started { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn changed_hook_set_cannot_resume_a_claim() {
+        let log = Default::default();
+        let hooks = AutomationHooks::new(vec![hook("policy.v1", 0, false, &log)]).unwrap();
+        let ledger = tokio::sync::Mutex::new(SqliteLedger::open(":memory:").unwrap());
+        let revision = ledger
+            .lock()
+            .await
+            .schedule_automation("scope", job("changed"))
+            .unwrap();
+        let executor = TestExecutor {
+            calls: 0.into(),
+            uncertain: true,
+        };
+        let stopped = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "changed",
+                expected: revision.version,
+                claim: "claim",
+                now_ms: 10,
+                lease_ms: 100,
+            },
+            &executor,
+            &hooks,
+        )
+        .await
+        .unwrap();
+        let resumed = ledger
+            .lock()
+            .await
+            .reconcile_automation_action("scope", "changed", stopped.version, 0, None, 20)
+            .unwrap();
+        let result = execute_automation_with_hooks(
+            &ledger,
+            AutomationClaim {
+                scope: "scope",
+                id: "changed",
+                expected: resumed.version,
+                claim: "claim2",
+                now_ms: 20,
+                lease_ms: 100,
+            },
+            &executor,
+            &AutomationHooks::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.job.status, JobStatus::Failed);
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn discovery_respects_scope_time_dependencies_and_expired_claims() {
         let mut ledger = SqliteLedger::open(":memory:").unwrap();
