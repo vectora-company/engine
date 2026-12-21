@@ -107,4 +107,7 @@ do cliente foi 11.664 KiB. A medição do servidor não foi coletada.
 A tentativa contra o celular configurado expirou. O peer Tailscale estava
 offline. Repita a suíte com o celular conectado para validar esse ambiente.
 
-Uma capacidade verificada exige uma referência de evidência não vazia no perfil.
+Uma capacidade marcada como `Verified` exige referência de evidência não vazia
+mesmo quando `require_verified` é falso. Nesse modo, `Declared` pode ser aceita
+como declaração explícita do host. Um registro `Verified` sem evidência é inválido
+para roteamento.
