@@ -1,7 +1,8 @@
 //! Durable tool-program execution. Interrupted effects require host reconciliation.
 use super::{EventDraft, SqliteLedger};
 use crate::harness::{
-    ProgramError, ProgramHost, ProgramLimits, ProgramRecord, ToolProgram, execute_tool_program,
+    ProgramError, ProgramHost, ProgramLimits, ProgramRecord, ToolProgram, encoded_size,
+    execute_tool_program,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -231,6 +232,7 @@ pub async fn execute_durable_tool_program<E: ProgramEffects>(
     effects: &E,
     cancelled: watch::Receiver<bool>,
 ) -> Result<Vec<Value>, ProgramError> {
+    encoded_size(program, limits.max_bytes.min(16 * 1024 * 1024))?;
     let hash = digest(program)?;
     let journal = load(&*ledger.lock().await, scope, program, &hash)?;
     for (index, record) in &journal.steps {
