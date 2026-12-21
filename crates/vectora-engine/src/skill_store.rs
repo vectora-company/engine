@@ -292,6 +292,7 @@ impl SqliteSkillStore {
         let mut package = crate::skills::SkillPackage {
             contract_version: crate::skills::SKILL_CONTRACT_VERSION,
             name,
+            description: None,
             version: package_version,
             kind: crate::skills::PackageKind::Skill,
             instructions,
@@ -436,6 +437,7 @@ mod tests {
         let mut package = SkillPackage {
             contract_version: SKILL_CONTRACT_VERSION,
             name: name.into(),
+            description: None,
             version: "1.0.0".into(),
             kind: PackageKind::Skill,
             instructions: text.into(),

@@ -18,6 +18,8 @@ pub enum PackageKind {
 pub struct SkillPackage {
     pub contract_version: u16,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub version: String,
     pub kind: PackageKind,
     pub instructions: String,
@@ -26,6 +28,76 @@ pub struct SkillPackage {
 }
 
 impl SkillPackage {
+    /// Convert a SKILL.md document into a validated package. The caller must
+    /// independently verify the source before installing it in a trusted store.
+    pub fn from_markdown(document: &str, kind: PackageKind) -> Result<Self, SkillError> {
+        #[derive(Deserialize)]
+        struct Header {
+            name: String,
+            description: String,
+            #[serde(default = "default_skill_version")]
+            version: String,
+            #[serde(default)]
+            requires_skills: Option<Requirements>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Requirements {
+            Map(BTreeMap<String, String>),
+            List(Vec<Requirement>),
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Requirement {
+            id: String,
+            #[serde(alias = "constraint")]
+            version: String,
+        }
+        if document.len() > 160 * 1024 {
+            return Err(SkillError::Invalid);
+        }
+        let normalized = document.replace("\r\n", "\n");
+        let (header, body) = normalized
+            .strip_prefix("---\n")
+            .and_then(|s| s.split_once("\n---\n"))
+            .ok_or(SkillError::Invalid)?;
+        if header.len() > 16 * 1024 || body.trim().is_empty() {
+            return Err(SkillError::Invalid);
+        }
+        let header: Header = serde_yaml_ng::from_str(header).map_err(|_| SkillError::Invalid)?;
+        if header.description.trim().is_empty() {
+            return Err(SkillError::Invalid);
+        }
+        let mut dependencies = BTreeMap::new();
+        match header.requires_skills {
+            None => {}
+            Some(Requirements::Map(map)) => dependencies = map,
+            Some(Requirements::List(list)) => {
+                for requirement in list {
+                    if dependencies
+                        .insert(requirement.id, requirement.version)
+                        .is_some()
+                    {
+                        return Err(SkillError::Invalid);
+                    }
+                }
+            }
+        }
+        let mut package = Self {
+            contract_version: SKILL_CONTRACT_VERSION,
+            name: header.name,
+            description: Some(header.description),
+            version: header.version,
+            kind,
+            instructions: body.trim().into(),
+            dependencies,
+            integrity: String::new(),
+        };
+        package.integrity = package.content_digest();
+        package.validate()?;
+        Ok(package)
+    }
+
     /// Hash all content except the integrity field itself.
     pub fn content_digest(&self) -> String {
         let mut content = self.clone();
@@ -36,6 +108,10 @@ impl SkillPackage {
 
     pub fn validate(&self) -> Result<(), SkillError> {
         if self.contract_version != SKILL_CONTRACT_VERSION
+            || self
+                .description
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 4096)
             || !valid_name(&self.name)
             || self.instructions.trim().is_empty()
             || self.instructions.len() > 128 * 1024
@@ -48,6 +124,10 @@ impl SkillPackage {
         }
         Ok(())
     }
+}
+
+fn default_skill_version() -> String {
+    "0.0.1".into()
 }
 
 fn valid_name(s: &str) -> bool {
@@ -242,6 +322,7 @@ mod tests {
         let mut p = SkillPackage {
             contract_version: 1,
             name: name.into(),
+            description: None,
             version: "1.0.0".into(),
             kind: PackageKind::Skill,
             instructions: "instructions".into(),
@@ -254,6 +335,47 @@ mod tests {
         p.integrity = p.content_digest();
         p
     }
+    #[test]
+    fn imports_markdown_with_dependencies_and_rejects_invalid_metadata() {
+        let document = "---\nname: review\ndescription: Review code\nversion: '1.2.0'\nrequires_skills:\n  - id: base\n    constraint: '^1.0.0'\n---\nReview carefully.\n";
+        let package = SkillPackage::from_markdown(document, PackageKind::Skill).unwrap();
+        assert_eq!(package.name, "review");
+        assert_eq!(package.description.as_deref(), Some("Review code"));
+        let common = "---\nname: review\ndescription: Review code\nmetadata:\n  author: example\nallowed-tools: Read\n---\nReview carefully.\n";
+        let imported = SkillPackage::from_markdown(common, PackageKind::Skill).unwrap();
+        assert_eq!(imported.version, "0.0.1");
+        assert_eq!(imported.description.as_deref(), Some("Review code"));
+        assert_eq!(package.dependencies.get("base").unwrap(), "^1.0.0");
+        assert_eq!(package.instructions, "Review carefully.");
+        package.validate().unwrap();
+        assert!(
+            SkillPackage::from_markdown(&document.replace("1.2.0", "invalid"), PackageKind::Skill)
+                .is_err()
+        );
+        assert!(
+            SkillPackage::from_markdown(
+                &document.replace("description: Review code", "description: ''"),
+                PackageKind::Skill
+            )
+            .is_err()
+        );
+        assert!(
+            SkillPackage::from_markdown(
+                &document.replace("name: review", "name: review\nname: other"),
+                PackageKind::Skill
+            )
+            .is_err()
+        );
+        assert!(
+            SkillPackage::from_markdown(
+                &document.replace("id: base", "id: base\n  - id: base\n    version: '^1.0.0'"),
+                PackageKind::Skill
+            )
+            .is_err()
+        );
+        assert!(SkillPackage::from_markdown("No frontmatter", PackageKind::Skill).is_err());
+    }
+
     #[test]
     fn scoped_atomic_resolution_and_integrity() {
         let mut registry = SkillRegistry::default();
@@ -311,6 +433,7 @@ pub fn validate_installed_skills(
             SkillPackage {
                 contract_version: SKILL_CONTRACT_VERSION,
                 name: name.clone(),
+                description: None,
                 version: version.clone(),
                 kind: PackageKind::Skill,
                 instructions: String::new(),
