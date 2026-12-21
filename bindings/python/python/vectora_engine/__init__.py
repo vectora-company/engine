@@ -799,10 +799,15 @@ def import_vectora_oauth_variables(
     token_variable: str, variables: Mapping[str, str]
 ) -> dict[str, Any] | None:
     """Convert one authenticated account's legacy OAuth variables without storing them."""
+    prefix = token_variable.removesuffix("_TOKEN")
+    keys = (
+        (token_variable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT")
+        if token_variable == "GOOGLE_ACCESS_TOKEN"
+        else (token_variable, prefix + "_REFRESH_TOKEN", prefix + "_EXPIRES_AT")
+    )
+    scoped = {key: variables[key] for key in keys if key in variables}
     result = json.loads(
-        _native.import_vectora_oauth_variables_json(
-            token_variable, json.dumps(dict(variables))
-        )
+        _native.import_vectora_oauth_variables_json(token_variable, json.dumps(scoped))
     )
     return None if result is None else dict(result)
 

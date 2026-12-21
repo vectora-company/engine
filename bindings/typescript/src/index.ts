@@ -2439,8 +2439,14 @@ export function importVectoraOAuthVariables(
   tokenVariable: string,
   variables: Record<string, string>,
 ): ImportedOAuthToken | null {
+  const prefix = tokenVariable.endsWith("_TOKEN") ? tokenVariable.slice(0, -6) : tokenVariable;
+  const keys = tokenVariable === "GOOGLE_ACCESS_TOKEN"
+    ? [tokenVariable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT"]
+    : [tokenVariable, `${prefix}_REFRESH_TOKEN`, `${prefix}_EXPIRES_AT`];
+  const scoped = Object.fromEntries(keys.filter((key) => Object.hasOwn(variables, key))
+    .map((key) => [key, variables[key]]));
   return JSON.parse(
-    native.importVectoraOauthVariablesJson(tokenVariable, JSON.stringify(variables)),
+    native.importVectoraOauthVariablesJson(tokenVariable, JSON.stringify(scoped)),
   ) as ImportedOAuthToken | null;
 }
 
