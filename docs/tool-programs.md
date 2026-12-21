@@ -56,3 +56,23 @@ devem executar em processo isolado com limites do sistema operacional.
 O sandbox Linux de workspace oferece limites de CPU, memória, tempo e saída
 para comandos explicitamente autorizados. A disponibilidade depende de
 bubblewrap e dos namespaces do sistema.
+
+## Ferramentas em processo isolado
+
+No Linux, `storage::sqlite::tool_programs::sandbox::SandboxProgramEffects`
+executa ferramentas registradas pelo host no sandbox de workspace. Cada
+ferramenta define executável, argumentos fixos, arquivos permitidos e limites
+de CPU, memória, tempo e saída. A autorização é verificada novamente antes
+da execução. O verificador deve ser repetível e não consumir aprovações.
+
+A entrada padrão recebe um objeto JSON com `idempotency_key` e `arguments`.
+Os argumentos fixos do executável permanecem na linha de comando. A saída
+padrão deve conter um único valor JSON. Falhas de execução exigem reconciliação
+no diário. O sandbox requer bubblewrap, prlimit e namespaces disponíveis.
+A execução falha se o ambiente não oferecer isolamento.
+
+O prazo cobre autorização, efeito e gravação normal. Após um efeito de
+resultado incerto, o diário pode tentar registrar a incerteza por até mais um
+segundo. A queda do emissor do canal de cancelamento interrompe o programa
+por segurança. A execução direta do sandbox distingue falha de execução de
+falha de gravação do diário.
