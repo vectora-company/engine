@@ -117,7 +117,7 @@ class BenchmarkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             executable = root / "engine-cli"
-            executable.write_text(f"#!{sys.executable}\nimport os, json\nprint(json.dumps(dict(os.environ)))\n")
+            executable.write_text("#!/usr/bin/env python3\nimport os, json\nprint(json.dumps(dict(os.environ)))\n")
             executable.chmod(0o700)
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
                        BENCH_MODEL="test", BENCH_API_KEY="operator-secret", OTHER_SECRET="hidden")
