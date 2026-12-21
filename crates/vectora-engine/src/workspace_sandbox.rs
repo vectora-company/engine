@@ -55,6 +55,23 @@ impl crate::workspace::Workspace {
         request: SandboxRequest,
         policy: &SandboxPolicy,
     ) -> Result<SandboxResult, SandboxError> {
+        self.run_sandbox_with_input(request, policy, None).await
+    }
+
+    /// Pass bounded input over stdin so credentials and arguments do not
+    /// appear in the process command line.
+    pub async fn run_sandbox_with_input(
+        &self,
+        request: SandboxRequest,
+        policy: &SandboxPolicy,
+        input: Option<Vec<u8>>,
+    ) -> Result<SandboxResult, SandboxError> {
+        if input
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() > 16 * 1024 * 1024)
+        {
+            return Err(SandboxError::Denied);
+        }
         use crate::chat::{ToolArguments, ToolCall};
         use std::{os::unix::fs::DirBuilderExt, process::Stdio, time::Duration};
         use tokio::io::AsyncReadExt;
@@ -155,12 +172,17 @@ impl crate::workspace::Workspace {
             .arg("--")
             .arg(&request.executable)
             .args(&request.arguments)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| SandboxError::Unavailable)?;
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or(SandboxError::Unavailable)?;
         let stderr = child.stderr.take().ok_or(SandboxError::Unavailable)?;
         let limit = policy.output_bytes;
@@ -177,10 +199,20 @@ impl crate::workspace::Workspace {
             Ok(bytes)
         };
         let result = tokio::time::timeout(Duration::from_millis(policy.timeout_ms), async {
-            let (stdout, stderr, status) = tokio::try_join!(
+            let (stdout, stderr, status, ()) = tokio::try_join!(
                 collect(Box::new(stdout)),
                 collect(Box::new(stderr)),
-                async { child.wait().await.map_err(|_| SandboxError::Unavailable) }
+                async { child.wait().await.map_err(|_| SandboxError::Unavailable) },
+                async move {
+                    use tokio::io::AsyncWriteExt;
+                    if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                        stdin
+                            .write_all(&input)
+                            .await
+                            .map_err(|_| SandboxError::Unavailable)?;
+                    }
+                    Ok(())
+                }
             )?;
             Ok(SandboxResult {
                 exit_code: status.code(),
@@ -200,6 +232,26 @@ impl crate::workspace::Workspace {
                 Err(SandboxError::Timeout)
             }
         }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl crate::workspace::Workspace {
+    pub async fn run_sandbox(
+        &self,
+        _request: SandboxRequest,
+        _policy: &SandboxPolicy,
+    ) -> Result<SandboxResult, SandboxError> {
+        Err(SandboxError::Unavailable)
+    }
+
+    pub async fn run_sandbox_with_input(
+        &self,
+        _request: SandboxRequest,
+        _policy: &SandboxPolicy,
+        _input: Option<Vec<u8>>,
+    ) -> Result<SandboxResult, SandboxError> {
+        Err(SandboxError::Unavailable)
     }
 }
 
