@@ -23,6 +23,73 @@ pub struct OAuthToken {
     pub refresh_pending: bool,
 }
 
+/// Convert the Vectora application's per-user OAuth variable layout to a token.
+/// The host must authenticate the user and store the result in that user's scope.
+/// This function performs no network requests or storage writes.
+pub fn import_vectora_oauth_variables(
+    token_variable: &str,
+    variables: &HashMap<String, String>,
+) -> Result<Option<OAuthToken>, OAuthError> {
+    if token_variable.is_empty()
+        || token_variable.len() > 128
+        || !token_variable
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+    {
+        return Err(OAuthError::Config);
+    }
+    let Some(access) = variables.get(token_variable).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if access.len() > 8192 {
+        return Err(OAuthError::Config);
+    }
+    let (refresh_key, expiry_key) = if token_variable == "GOOGLE_ACCESS_TOKEN" {
+        (
+            "GOOGLE_REFRESH_TOKEN".to_owned(),
+            "GOOGLE_TOKEN_EXPIRES_AT".to_owned(),
+        )
+    } else {
+        let prefix = token_variable
+            .strip_suffix("_TOKEN")
+            .unwrap_or(token_variable);
+        (
+            format!("{prefix}_REFRESH_TOKEN"),
+            format!("{prefix}_EXPIRES_AT"),
+        )
+    };
+    let refresh = variables
+        .get(&refresh_key)
+        .filter(|s| !s.is_empty())
+        .cloned();
+    if refresh.as_ref().is_some_and(|s| s.len() > 8192) {
+        return Err(OAuthError::Config);
+    }
+    let expires_at_ms = variables
+        .get(&expiry_key)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let timestamp: f64 = s.parse().map_err(|_| OAuthError::Config)?;
+            // Vectora integrations may persist Unix seconds or milliseconds.
+            let millis = if timestamp >= 100_000_000_000.0 {
+                timestamp
+            } else {
+                timestamp * 1000.0
+            };
+            if !millis.is_finite() || !(0.0..=253_402_300_799_999.0).contains(&millis) {
+                return Err(OAuthError::Config);
+            }
+            Ok(millis as u64)
+        })
+        .transpose()?;
+    Ok(Some(OAuthToken {
+        access_token: access.clone(),
+        refresh_token: refresh,
+        expires_at_ms,
+        refresh_pending: false,
+    }))
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -656,6 +723,48 @@ impl<S: TokenStore> OAuthManager<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_vectora_oauth_variables_without_cross_provider_fallback() {
+        let variables = HashMap::from([
+            ("GOOGLE_ACCESS_TOKEN".into(), "access".into()),
+            ("GOOGLE_REFRESH_TOKEN".into(), "refresh".into()),
+            ("GOOGLE_TOKEN_EXPIRES_AT".into(), "1700000000.25".into()),
+            ("GITHUB_TOKEN".into(), "github".into()),
+            ("GITHUB_REFRESH_TOKEN".into(), "github-refresh".into()),
+        ]);
+        let google = import_vectora_oauth_variables("GOOGLE_ACCESS_TOKEN", &variables)
+            .unwrap()
+            .unwrap();
+        assert_eq!(google.access_token, "access");
+        assert_eq!(google.refresh_token.as_deref(), Some("refresh"));
+        assert_eq!(google.expires_at_ms, Some(1_700_000_000_250));
+        let mut milliseconds = variables.clone();
+        milliseconds.insert("GOOGLE_TOKEN_EXPIRES_AT".into(), "1700000000250".into());
+        assert_eq!(
+            import_vectora_oauth_variables("GOOGLE_ACCESS_TOKEN", &milliseconds)
+                .unwrap()
+                .unwrap()
+                .expires_at_ms,
+            Some(1_700_000_000_250)
+        );
+        let github = import_vectora_oauth_variables("GITHUB_TOKEN", &variables)
+            .unwrap()
+            .unwrap();
+        assert_eq!(github.refresh_token.as_deref(), Some("github-refresh"));
+        assert!(
+            import_vectora_oauth_variables("OTHER_TOKEN", &variables)
+                .unwrap()
+                .is_none()
+        );
+        assert!(import_vectora_oauth_variables("../TOKEN", &variables).is_err());
+        for expiry in ["NaN", "inf", "-1", "invalid"] {
+            let mut invalid = variables.clone();
+            invalid.insert("GOOGLE_TOKEN_EXPIRES_AT".into(), expiry.into());
+            assert!(import_vectora_oauth_variables("GOOGLE_ACCESS_TOKEN", &invalid).is_err());
+        }
+    }
+
     #[derive(Default)]
     struct Store(
         Mutex<HashMap<CredentialScope, OAuthToken>>,
