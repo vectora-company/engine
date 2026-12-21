@@ -4269,6 +4269,7 @@ mod tests {
         let mut package = SkillPackage {
             contract_version: SKILL_CONTRACT_VERSION,
             name: "review".into(),
+            description: None,
             version: "1.0.0".into(),
             kind: PackageKind::Skill,
             instructions: "Review changes".into(),

@@ -18,6 +18,8 @@ pub enum PackageKind {
 pub struct SkillPackage {
     pub contract_version: u16,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub version: String,
     pub kind: PackageKind,
     pub instructions: String,
@@ -30,15 +32,11 @@ impl SkillPackage {
     /// independently verify the source before installing it in a trusted store.
     pub fn from_markdown(document: &str, kind: PackageKind) -> Result<Self, SkillError> {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Header {
             name: String,
             description: String,
+            #[serde(default = "default_skill_version")]
             version: String,
-            #[serde(default, rename = "category")]
-            _category: Option<String>,
-            #[serde(default, rename = "tags")]
-            _tags: Vec<String>,
             #[serde(default)]
             requires_skills: Option<Requirements>,
         }
@@ -88,6 +86,7 @@ impl SkillPackage {
         let mut package = Self {
             contract_version: SKILL_CONTRACT_VERSION,
             name: header.name,
+            description: Some(header.description),
             version: header.version,
             kind,
             instructions: body.trim().into(),
@@ -109,6 +108,10 @@ impl SkillPackage {
 
     pub fn validate(&self) -> Result<(), SkillError> {
         if self.contract_version != SKILL_CONTRACT_VERSION
+            || self
+                .description
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.len() > 4096)
             || !valid_name(&self.name)
             || self.instructions.trim().is_empty()
             || self.instructions.len() > 128 * 1024
@@ -121,6 +124,10 @@ impl SkillPackage {
         }
         Ok(())
     }
+}
+
+fn default_skill_version() -> String {
+    "0.0.1".into()
 }
 
 fn valid_name(s: &str) -> bool {
@@ -315,6 +322,7 @@ mod tests {
         let mut p = SkillPackage {
             contract_version: 1,
             name: name.into(),
+            description: None,
             version: "1.0.0".into(),
             kind: PackageKind::Skill,
             instructions: "instructions".into(),
@@ -332,6 +340,11 @@ mod tests {
         let document = "---\nname: review\ndescription: Review code\nversion: '1.2.0'\nrequires_skills:\n  - id: base\n    constraint: '^1.0.0'\n---\nReview carefully.\n";
         let package = SkillPackage::from_markdown(document, PackageKind::Skill).unwrap();
         assert_eq!(package.name, "review");
+        assert_eq!(package.description.as_deref(), Some("Review code"));
+        let common = "---\nname: review\ndescription: Review code\nmetadata:\n  author: example\nallowed-tools: Read\n---\nReview carefully.\n";
+        let imported = SkillPackage::from_markdown(common, PackageKind::Skill).unwrap();
+        assert_eq!(imported.version, "0.0.1");
+        assert_eq!(imported.description.as_deref(), Some("Review code"));
         assert_eq!(package.dependencies.get("base").unwrap(), "^1.0.0");
         assert_eq!(package.instructions, "Review carefully.");
         package.validate().unwrap();
@@ -420,6 +433,7 @@ pub fn validate_installed_skills(
             SkillPackage {
                 contract_version: SKILL_CONTRACT_VERSION,
                 name: name.clone(),
+                description: None,
                 version: version.clone(),
                 kind: PackageKind::Skill,
                 instructions: String::new(),
