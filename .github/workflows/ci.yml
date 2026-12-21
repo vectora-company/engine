@@ -171,6 +171,8 @@ jobs:
         run: uv run bandit -s B101 -r utils bindings/python
       - name: Python tests
         run: uv run pytest
+      - name: Shared host conformance
+        run: uv run python tests/run_active_host_conformance.py --host Python
 
   typescript-bindings:
     name: TypeScript bindings
@@ -200,6 +202,8 @@ jobs:
         run: pnpm --dir bindings/typescript typecheck
       - name: Tests
         run: pnpm --dir bindings/typescript test
+      - name: Shared host conformance
+        run: python tests/run_active_host_conformance.py --host TypeScript
 
   go-bindings:
     name: Go client / ${{ matrix.os }}
