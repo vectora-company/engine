@@ -111,3 +111,10 @@ Uma capacidade marcada como `Verified` exige referência de evidência não vazi
 mesmo quando `require_verified` é falso. Nesse modo, `Declared` pode ser aceita
 como declaração explícita do host. Um registro `Verified` sem evidência é inválido
 para roteamento.
+
+### Revalidação do crate completo
+
+Na revisão `1afd7c3`, o teste opt-in com os pesos e tokenizer de referência
+acima passou novamente em Linux CPU. O exemplo registrou 708 ms de carga,
+6.430 ms de geração e 285.684 KiB de pico RSS. Trata-se de uma amostra local.
+O servidor no celular precisa estar conectado para repetir a validação remota.
