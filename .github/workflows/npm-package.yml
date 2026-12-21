@@ -98,7 +98,8 @@ jobs:
           archive="$(node -p "Object.values(JSON.parse(require('fs').readFileSync('pack.json', 'utf8')))[0].filename")"
           npm publish --dry-run --ignore-scripts --access public
           temp="$(mktemp -d)"
-          npm install --prefix "$temp" --ignore-scripts --no-audit --no-fund "$PWD/$archive"
+          npm install --prefix "$temp" --ignore-scripts --omit=optional --no-audit --no-fund \
+            "$PWD/$archive" "$PWD"/vectora-engine-linux-x64-gnu-*.tgz
           cd "$temp"
           node --input-type=module -e 'const engine = await import("@vectora/engine"); if (engine.chatContractVersion() !== 1) process.exit(1)'
       - uses: actions/upload-artifact@v4
