@@ -110,25 +110,14 @@ impl ServicesClient {
         let start: Start = serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
         let authorization_url =
             Url::parse(&start.authorization_url).map_err(|_| ServicesError::Response)?;
-        let expected_host = super::oauth_integrations::authorization_host(provider)
-            .ok_or(ServicesError::Invalid)?;
+        super::oauth_integrations::authorization_host(provider).ok_or(ServicesError::Invalid)?;
         let states: Vec<_> = authorization_url
             .query_pairs()
             .filter(|(k, _)| k == "state")
             .collect();
-        let challenges: Vec<_> = authorization_url
-            .query_pairs()
-            .filter(|(k, _)| k == "code_challenge_method")
-            .collect();
         if !valid_state(&start.state)
             || start.expires_ms <= now()?
-            || authorization_url.scheme() != "https"
-            || authorization_url.host_str() != Some(expected_host)
-            || authorization_url.port().is_some()
-            || !authorization_url.username().is_empty()
-            || authorization_url.password().is_some()
-            || authorization_url.fragment().is_some()
-            || (!challenges.is_empty() && (challenges.len() != 1 || challenges[0].1 != "S256"))
+            || !super::oauth_integrations::valid_authorization_url(&authorization_url, provider)
             || states.len() != 1
             || states[0].1 != start.state
         {
