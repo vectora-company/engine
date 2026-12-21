@@ -39,12 +39,7 @@ impl SkillPackage {
             || !valid_name(&self.name)
             || self.instructions.trim().is_empty()
             || self.instructions.len() > 128 * 1024
-            || Version::parse(&self.version).is_err()
-            || self.dependencies.len() > 128
-            || self
-                .dependencies
-                .iter()
-                .any(|(name, req)| !valid_name(name) || VersionReq::parse(req).is_err())
+            || !valid_metadata(&self.name, &self.version, &self.dependencies)
         {
             return Err(SkillError::Invalid);
         }
@@ -60,6 +55,16 @@ fn valid_name(s: &str) -> bool {
         && s.len() <= 128
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+fn valid_metadata(name: &str, version: &str, dependencies: &BTreeMap<String, String>) -> bool {
+    valid_name(name)
+        && version.len() <= 128
+        && Version::parse(version).is_ok()
+        && dependencies.len() <= 128
+        && dependencies.iter().all(|(name, req)| {
+            valid_name(name) && req.len() <= 256 && VersionReq::parse(req).is_ok()
+        })
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -87,6 +92,9 @@ pub struct SkillRegistry {
 impl SkillRegistry {
     pub fn install(&mut self, scope: &str, packages: Vec<SkillPackage>) -> Result<(), SkillError> {
         if scope.trim().is_empty() || scope.len() > 256 || scope.chars().any(char::is_control) {
+            return Err(SkillError::Invalid);
+        }
+        if packages.len() > 256 {
             return Err(SkillError::Invalid);
         }
         let mut next = self.scopes.get(scope).cloned().unwrap_or_default();
@@ -170,6 +178,9 @@ impl SkillRegistry {
         scope: &str,
         selected: &[String],
     ) -> Result<Vec<SkillPackage>, SkillError> {
+        if selected.len() > 256 {
+            return Err(SkillError::Invalid);
+        }
         let packages = self
             .scopes
             .get(scope)
@@ -227,7 +238,7 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn package(name: &str, deps: &[(&str, &str)]) -> SkillPackage {
+    pub(super) fn package(name: &str, deps: &[(&str, &str)]) -> SkillPackage {
         let mut p = SkillPackage {
             contract_version: 1,
             name: name.into(),
@@ -292,12 +303,7 @@ pub fn validate_installed_skills(
     }
     let mut packages = BTreeMap::new();
     for (name, (version, dependencies)) in candidates {
-        if !valid_name(name)
-            || Version::parse(version).is_err()
-            || dependencies
-                .iter()
-                .any(|(n, r)| !valid_name(n) || VersionReq::parse(r).is_err())
-        {
+        if !valid_metadata(name, version, dependencies) {
             return Err(SkillError::Invalid);
         }
         packages.insert(
@@ -330,6 +336,30 @@ pub fn validate_installed_skills(
 #[cfg(test)]
 mod installed_tests {
     use super::*;
+    #[test]
+    fn metadata_limits_are_shared_by_packages_and_host_validation() {
+        let mut p = super::tests::package("a", &[]);
+        p.version = "1".repeat(129);
+        p.integrity = p.content_digest();
+        assert_eq!(p.validate(), Err(SkillError::Invalid));
+        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
+        assert_eq!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Invalid)
+        );
+
+        let mut p = super::tests::package("a", &[]);
+        p.dependencies
+            .insert("b".into(), format!("{}1", " ".repeat(256)));
+        p.integrity = p.content_digest();
+        assert_eq!(p.validate(), Err(SkillError::Invalid));
+        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
+        assert_eq!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Invalid)
+        );
+    }
+
     #[test]
     fn validates_installed_dependencies_in_order() {
         let mut candidates = BTreeMap::new();
