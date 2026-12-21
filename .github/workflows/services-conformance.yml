@@ -1,0 +1,56 @@
+name: Services conformance
+
+on:
+  pull_request:
+    paths:
+      - "crates/vectora-engine/src/services/**"
+      - "tests/run_services_worker_conformance.py"
+      - ".github/workflows/services-conformance.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/vectora-engine/src/services/**"
+      - "tests/run_services_worker_conformance.py"
+      - ".github/workflows/services-conformance.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    name: Local Services Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "11.5.0"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Protocol Buffers compiler
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b
+        with:
+          version: "36.2"
+          repo-token: ${{ github.token }}
+      - name: Prepare pinned Services Worker
+        run: |
+          git init "$RUNNER_TEMP/services"
+          git -C "$RUNNER_TEMP/services" remote add origin https://github.com/vectora-company/services.git
+          git -C "$RUNNER_TEMP/services" fetch --depth 1 origin 8d9e8e96d00845f3fa6354328b4caa632972b53c
+          git -C "$RUNNER_TEMP/services" checkout --detach FETCH_HEAD
+          pnpm --dir "$RUNNER_TEMP/services" install --frozen-lockfile
+      - name: Exercise the local Worker
+        run: python tests/run_services_worker_conformance.py --services "$RUNNER_TEMP/services"
