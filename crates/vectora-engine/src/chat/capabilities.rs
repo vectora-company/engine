@@ -66,7 +66,10 @@ impl CapabilityMatrix {
             .required
             .iter()
             .all(|operation| match profile.operations.get(operation) {
-                Some(Support::Verified) => true,
+                Some(Support::Verified) => profile
+                    .evidence
+                    .as_deref()
+                    .is_some_and(|e| !e.trim().is_empty()),
                 Some(Support::Declared) => !policy.require_verified,
                 _ => false,
             })
@@ -105,5 +108,34 @@ mod tests {
         assert!(matrix.permits("local:model", &policy));
         policy.max_request_cost_micros = Some(11);
         assert!(!matrix.permits("local:model", &policy));
+    }
+    #[test]
+    fn verified_capabilities_require_evidence_and_cost_ceiling_requires_a_bound() {
+        let mut profile = ModelProfile {
+            operations: [(ModelOperation::ToolCalls, Support::Verified)].into(),
+            max_request_cost_micros: None,
+            device: "cpu".into(),
+            evidence: None,
+        };
+        let policy = RoutingPolicy {
+            required: [ModelOperation::ToolCalls].into(),
+            require_verified: true,
+            max_request_cost_micros: Some(100),
+            allowed_models: ["local:model".into()].into(),
+        };
+        let permits = |profile: ModelProfile| {
+            CapabilityMatrix {
+                models: [("local:model".into(), profile)].into(),
+            }
+            .permits("local:model", &policy)
+        };
+        assert!(!permits(profile.clone()));
+        profile.evidence = Some("  ".into());
+        profile.max_request_cost_micros = Some(50);
+        assert!(!permits(profile.clone()));
+        profile.evidence = Some("integration-test:tools-v1".into());
+        assert!(permits(profile.clone()));
+        profile.max_request_cost_micros = None;
+        assert!(!permits(profile));
     }
 }
