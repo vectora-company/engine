@@ -1,4 +1,4 @@
-//! Optional confidential OAuth broker. The host obtains consent before starting
+//! Account and device bound OAuth broker. The host obtains consent before starting
 //! and stores returned credentials in its protected token store.
 use super::{ServicesClient, ServicesError};
 use crate::oauth::OAuthToken;
@@ -110,25 +110,16 @@ impl ServicesClient {
         let start: Start = serde_json::from_slice(&body).map_err(|_| ServicesError::Response)?;
         let authorization_url =
             Url::parse(&start.authorization_url).map_err(|_| ServicesError::Response)?;
-        let expected_host = match provider {
-            "github" => "github.com",
-            "gitlab" => "gitlab.com",
-            "google" => "accounts.google.com",
-            _ => unreachable!(),
-        };
+        super::oauth_integrations::authorization_host(provider).ok_or(ServicesError::Invalid)?;
+        let states: Vec<_> = authorization_url
+            .query_pairs()
+            .filter(|(k, _)| k == "state")
+            .collect();
         if !valid_state(&start.state)
             || start.expires_ms <= now()?
-            || authorization_url.scheme() != "https"
-            || authorization_url.host_str() != Some(expected_host)
-            || !authorization_url.username().is_empty()
-            || authorization_url.password().is_some()
-            || authorization_url.fragment().is_some()
-            || !authorization_url
-                .query_pairs()
-                .any(|(k, v)| k == "code_challenge_method" && v == "S256")
-            || !authorization_url
-                .query_pairs()
-                .any(|(k, v)| k == "state" && v == start.state)
+            || !super::oauth_integrations::valid_authorization_url(&authorization_url, provider)
+            || states.len() != 1
+            || states[0].1 != start.state
         {
             return Err(ServicesError::Response);
         }
@@ -253,13 +244,25 @@ impl ServicesClient {
             .await
             .map_err(|_| ServicesError::Transport)?
             .ok_or(ServicesError::NotFound)?;
+        if current.refresh_pending {
+            return Err(ServicesError::ExchangeUncertain);
+        }
         let refresh = current
             .refresh_token
             .as_deref()
             .ok_or(ServicesError::Forbidden)?;
-        let updated = self
+        let mut pending = current.clone();
+        pending.refresh_pending = true;
+        store
+            .save(&scope, &pending)
+            .await
+            .map_err(|_| ServicesError::Transport)?;
+        let mut updated = self
             .refresh_broker_oauth(&identity.provider, &identity.device, refresh, consent)
             .await?;
+        if updated.refresh_token.is_none() {
+            updated.refresh_token = current.refresh_token;
+        }
         crate::oauth::persist_credential(store, &scope, &updated)
             .await
             .map_err(ServicesError::CredentialPersistence)?;
