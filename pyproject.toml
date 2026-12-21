@@ -9,12 +9,15 @@ dev = [
   "bandit>=1.9.4",
   "maturin>=1.16.0,<2",
   "pytest>=9.2.0",
-  "ruff>=0.17.5",
-  "ty>=0.0.105",
+  "ruff>=0.17.8",
+  "ty>=1.5.0",
 ]
 
 [tool.uv]
 package = false
+
+[tool.uv.workspace]
+members = ["bindings/python"]
 
 [tool.pytest.ini_options]
 testpaths = ["utils", "bindings/python"]

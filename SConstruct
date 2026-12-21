@@ -11,6 +11,10 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(Dir(".").abspath, "utils"))
+from update_bindings import update_go, update_typescript
 
 
 ROOT = Dir(".").abspath
@@ -375,7 +379,8 @@ def _update(target, source, env):
         return
     _run("cargo", "update")
     _run("uv", "lock", "--upgrade")
-    _pnpm("update", "--latest", cwd=os.path.join(ROOT, "bindings", "typescript"))
+    update_typescript(Path(ROOT), _pnpm, latest=False)
+    update_go(Path(ROOT), _run)
 
 
 def _cargo_upgrade_command(*args: str) -> list[str]:
@@ -421,7 +426,8 @@ def _upgrade_latest() -> None:
 
     _upgrade_python_requirements(ROOT)
 
-    _pnpm("update", "--latest", cwd=os.path.join(ROOT, "bindings", "typescript"))
+    update_typescript(Path(ROOT), _pnpm, latest=True)
+    update_go(Path(ROOT), _run)
 
 
 def _simulate_update(*, latest: bool = False) -> None:
@@ -467,17 +473,10 @@ def _simulate_update(*, latest: bool = False) -> None:
         _run("cargo", "update", "--dry-run")
         print("Simulating Python dependency updates (uv.lock is not written).")
         _run("uv", "lock", "--upgrade", "--dry-run")
-    print(
-        "Checking TypeScript dependency updates (read-only; latest column "
-        "includes major updates)."
-    )
-    _pnpm(
-        "outdated",
-        "--long",
-        "--format",
-        "json",
-        cwd=os.path.join(ROOT, "bindings", "typescript"),
-    )
+    print("Simulating TypeScript dependency updates in a temporary directory.")
+    update_typescript(Path(ROOT), _pnpm, latest=latest, simulate=True)
+    print("Simulating Go module updates in a temporary directory.")
+    update_go(Path(ROOT), _run, simulate=True)
 
 
 def _clean(target, source, env):
@@ -538,7 +537,11 @@ O primeiro uso instala cargo-edit no toolchain do usuário. Revise manifests e
 lockfiles, rode `scons lint` e `scons tests`, e recue individualmente qualquer
 dependência incompatível. `arrow-array`, `arrow-schema` e `lance-arrow` ficam
 alinhados à versão consumida pelo LanceDB; `rusqlite` fica alinhado ao
-`libsqlite3-sys` exigido pelo SQLx SQLite. `--simulate` mostra o plano sem editar
+`libsqlite3-sys` exigido pelo SQLx SQLite. O Go também executa `go get -u` e
+`go mod tidy`; versões major com novos caminhos de importação exigem migração
+explícita. Isso mantém os módulos sem alterar o código Go congelado.
+`--simulate` resolve Python, TypeScript e Go em diretórios temporários e mostra
+o plano Rust sem editar
 manifests ou lockfiles. Pins de imagens de serviços e NATS sidecar continuam
 gerenciados no SConstruct e não são alterados pelo alvo update.
 

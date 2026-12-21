@@ -9,7 +9,7 @@ use std::{
 use candle_core::{Device, Tensor, quantized::gguf_file};
 use candle_transformers::{generation::LogitsProcessor, models::quantized_llama};
 use serde::Deserialize;
-use tokenizers::Tokenizer;
+use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 use tokio::sync::mpsc;
 
 use super::{
@@ -141,7 +141,7 @@ impl CandleClient {
             ))?;
         let model = quantized_llama::ModelWeights::from_gguf(content, &mut file, &Device::Cpu)
             .map_err(|_| ChatError::InvalidConfiguration("unsupported Llama GGUF weights"))?;
-        let tokenizer = Tokenizer::from_file(&settings.tokenizer)
+        let tokenizer = tokenizers::from_file(&settings.tokenizer)
             .map_err(|_| ChatError::InvalidConfiguration("invalid Candle tokenizer"))?;
         if tokenizer.id_to_token(eos).is_none() {
             return Err(ChatError::InvalidConfiguration(
@@ -333,6 +333,18 @@ struct GenerationLimits {
     end_of_turn: Option<u32>,
 }
 
+fn encode_prompt(tokenizer: &Tokenizer, prompt: &str) -> Result<Vec<u32>, ChatError> {
+    let encodings = tokenizer
+        .encode(prompt, &EncodeOptions::no_specials())
+        .wait()
+        .map_err(|_| ChatError::InvalidRequest("tokenization failed"))?;
+    let encoding = encodings
+        .into_iter()
+        .next()
+        .ok_or(ChatError::Protocol("tokenizer returned no encoding"))?;
+    Ok(encoding.ids().to_vec())
+}
+
 fn generate(
     model: &Mutex<quantized_llama::ModelWeights>,
     tokenizer: &Tokenizer,
@@ -348,10 +360,7 @@ fn generate(
         eos,
         end_of_turn,
     } = limits;
-    let encoding = tokenizer
-        .encode(prompt, false)
-        .map_err(|_| ChatError::InvalidRequest("tokenization failed"))?;
-    let mut tokens = encoding.get_ids().to_vec();
+    let mut tokens = encode_prompt(tokenizer, prompt)?;
     let input = tokens.len();
     if input == 0 || input.checked_add(max).is_none_or(|n| n > context) {
         return Err(ChatError::InvalidRequest(
@@ -394,7 +403,7 @@ fn generate(
         tokens.push(next);
         generated.push(next);
         let decoded = tokenizer
-            .decode(&generated, true)
+            .decode(&generated, &DecodeOptions::default())
             .map_err(|_| ChatError::Protocol("Candle decoding failed"))?;
         if tools.is_some() {
             continue;
@@ -415,7 +424,7 @@ fn generate(
     }
     if let Some(tools) = tools {
         let decoded = tokenizer
-            .decode(&generated, true)
+            .decode(&generated, &DecodeOptions::default())
             .map_err(|_| ChatError::Protocol("Candle decoding failed"))?;
         let output: ToolResponse = serde_json::from_str(&decoded)
             .map_err(|_| ChatError::Protocol("invalid Candle tool response"))?;
@@ -517,6 +526,25 @@ mod tests {
         assert!(
             serde_json::from_str::<ToolResponse>(r#"{"content":"ok","unexpected":true}"#).is_err()
         );
+    }
+
+    #[test]
+    fn tokenizer_loads_legacy_model_and_preserves_prompt_tokens() {
+        let json = r#"{
+            "version": "1.0", "truncation": null, "padding": null,
+            "added_tokens": [], "normalizer": null,
+            "pre_tokenizer": {"type": "Whitespace"},
+            "post_processor": null, "decoder": null,
+            "model": {"type": "WordLevel", "vocab": {"[UNK]": 0, "hello": 1, "world": 2}, "unk_token": "[UNK]"}
+        }"#;
+        let tokenizer = tokenizers::from_str(json).expect("legacy tokenizer");
+        let ids = encode_prompt(&tokenizer, "hello world").expect("encode prompt");
+        assert_eq!(ids, vec![1, 2]);
+        assert_eq!(
+            tokenizer.decode(&ids, &DecodeOptions::default()).unwrap(),
+            "hello world"
+        );
+        assert!(tokenizers::from_str("{invalid").is_err());
     }
 
     #[test]
