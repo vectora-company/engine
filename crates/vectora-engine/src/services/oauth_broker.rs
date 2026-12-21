@@ -309,6 +309,50 @@ mod tests {
         ));
     }
     #[tokio::test]
+    async fn broker_refuses_unconfigured_provider_before_start() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let size = stream.read(&mut request).await.unwrap();
+            let request = std::str::from_utf8(&request[..size]).unwrap();
+            assert!(request.starts_with("GET /oauth/integrations/providers "));
+            let body = r#"{"providers":["slack"]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            drop(stream);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let client = ServicesClient::new(
+            &format!("http://{address}"),
+            "test".into(),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .begin_broker_oauth(
+                    "github",
+                    "00000000-0000-4000-8000-000000000001",
+                    BrokerConsent::Allow
+                )
+                .await,
+            Err(ServicesError::Invalid)
+        ));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn broker_completes_and_refreshes_with_bound_claim() {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
