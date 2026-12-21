@@ -67,6 +67,8 @@ pub enum ProgramError {
     Denied,
     #[error("host recording failed")]
     Recording,
+    #[error("tool execution failed")]
+    Execution,
     #[error("tool effect requires reconciliation at step {0}")]
     Uncertain(usize),
 }
