@@ -31,7 +31,7 @@ lancedb = { version = "0.42", default-features = false }
 lance-arrow = "=15.0.0"
 redis = { version = "1.8", features = ["tokio-comp"] }
 reqwest = { workspace = true, features = ["form"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "ring", "std", "tls12"] }
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 semver = "1"

@@ -802,7 +802,7 @@ def import_vectora_oauth_variables(
     prefix = token_variable.removesuffix("_TOKEN")
     keys = (
         (token_variable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT")
-        if token_variable == "GOOGLE_ACCESS_TOKEN"
+        if prefix == "GOOGLE_ACCESS"
         else (token_variable, prefix + "_REFRESH_TOKEN", prefix + "_EXPIRES_AT")
     )
     scoped = {key: variables[key] for key in keys if key in variables}
