@@ -1,5 +1,5 @@
 {
-  "name": "@vectora/engine",
+  "name": "@vectora-ai/engine",
   "version": "0.1.0",
   "description": "TypeScript bindings for the Vectora Engine Rust core",
   "license": "AGPL-3.0-only",
@@ -29,7 +29,7 @@
   "packageManager": "pnpm@11.5.0",
   "napi": {
     "binaryName": "vectora_engine",
-    "packageName": "@vectora/engine",
+    "packageName": "@vectora-ai/engine",
     "targets": [
       "x86_64-unknown-linux-gnu",
       "aarch64-unknown-linux-gnu",

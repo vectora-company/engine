@@ -101,7 +101,7 @@ jobs:
           npm install --prefix "$temp" --ignore-scripts --omit=optional --no-audit --no-fund \
             "$PWD/$archive" "$PWD"/vectora-engine-linux-x64-gnu-*.tgz
           cd "$temp"
-          node --input-type=module -e 'const engine = await import("@vectora/engine"); if (engine.chatContractVersion() !== 1) process.exit(1)'
+          node --input-type=module -e 'const engine = await import("@vectora-ai/engine"); if (engine.chatContractVersion() !== 1) process.exit(1)'
       - uses: actions/upload-artifact@v4
         with:
           name: verified-npm-package
