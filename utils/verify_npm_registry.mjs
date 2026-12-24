@@ -83,7 +83,7 @@ try {
   await run(npm, ["install", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund",
     manifest.name + "@" + manifest.version, platformManifest.name + "@" + manifest.version], temp, env);
   await run(process.execPath, ["--input-type=module", "-e",
-    'const engine = await import("@vectora/engine"); if (engine.chatContractVersion() !== 1 || !Array.isArray(engine.validateInstalledSkills({}))) throw Error("invalid native contract")'
+    'const engine = await import("@vectora-ai/engine"); if (engine.chatContractVersion() !== 1 || !Array.isArray(engine.validateInstalledSkills({}))) throw Error("invalid native contract")'
   ], temp, env);
 } finally {
   server.close();

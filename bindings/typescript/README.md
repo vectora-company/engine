@@ -1,6 +1,6 @@
 # Binding TypeScript e Node.js
 
-O pacote `@vectora/engine` expõe para TypeScript/Node parte das APIs Rust do crate `vectora-engine`, por meio de um addon nativo N-API. `src/index.ts` fornece a superfície de alto nível, enquanto `native/src/lib.rs` converte chamadas e valores para o core. A camada não mantém clientes de provider ou loop de agente independentes.
+O pacote `@vectora-ai/engine` expõe para TypeScript/Node parte das APIs Rust do crate `vectora-engine`, por meio de um addon nativo N-API. `src/index.ts` fornece a superfície de alto nível, enquanto `native/src/lib.rs` converte chamadas e valores para o core. A camada não mantém clientes de provider ou loop de agente independentes.
 
 ## Superfície e estrutura
 
@@ -43,7 +43,7 @@ binding. Configure `MODEL_BASE_URL`, `MODEL_API_KEY` e `MODEL_ID` no ambiente
 do processo de trabalho.
 
 ```js
-import { chatStream } from "@vectora/engine";
+import { chatStream } from "@vectora-ai/engine";
 
 const stream = chatStream(
   { base_url: process.env.MODEL_BASE_URL, api_key: process.env.MODEL_API_KEY },
@@ -68,11 +68,11 @@ Dados sensíveis de respostas do provider são redigidos. Repetições de opera�
 
 ## Versão e distribuição
 
-O manifest deste checkout declara `@vectora/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote principal (`dist` e loaders e declarações nativos). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.
+O manifest deste checkout declara `@vectora-ai/engine` versão `0.1.0`, licença AGPL-3.0-only e os arquivos incluídos no pacote principal (`dist` e loaders e declarações nativos). O build local e os targets não provam publicação no npm. Verifique releases e CI antes de anunciar uma versão ou compatibilidade de plataforma.
 
 ## Distribuição npm
 
-O pacote `@vectora/engine` contém o JavaScript e as declarações TypeScript.
+O pacote `@vectora-ai/engine` contém o JavaScript e as declarações TypeScript.
 Os addons N-API são distribuídos em pacotes opcionais por plataforma para
 Linux glibc x64/ARM64, Windows x64 e macOS x64/ARM64.
 A versão do pacote é independente da versão do workspace Rust. A compatibilidade
