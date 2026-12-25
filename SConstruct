@@ -234,9 +234,13 @@ def _install_nats_sidecar() -> None:
 
 
 def _configure_build_cache() -> None:
-    """Share Cargo artifacts between core and language binding builds."""
+    """Share Cargo artifacts without retaining incremental compilation state."""
     os.environ.setdefault("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
-    os.environ.setdefault("CARGO_INCREMENTAL", "1")
+    # Incremental compilation is inappropriate for this workspace's large
+    # native/test artifacts: every changed fingerprint leaves multi-gigabyte
+    # copies under target/**/build. Keep one reusable target directory, but
+    # make Cargo produce replaceable non-incremental artifacts.
+    os.environ["CARGO_INCREMENTAL"] = "0"
 
 
 def _build_core(target, source, env):

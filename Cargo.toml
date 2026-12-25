@@ -39,3 +39,10 @@ napi-derive = "3.8.0"
 
 [profile.release]
 strip = "symbols"
+incremental = false
+
+[profile.dev]
+incremental = false
+
+[profile.test]
+incremental = false
