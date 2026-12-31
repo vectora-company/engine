@@ -270,65 +270,6 @@ impl ResourcePolicy {
     }
 }
 
-#[cfg(test)]
-mod resource_tests {
-    use super::*;
-    #[test]
-    fn paths_and_origins_require_exact_owner_and_boundaries() {
-        let policy = ResourcePolicy {
-            scope_id: "a".into(),
-            revision: "1".into(),
-            tools: [
-                (
-                    "read".into(),
-                    ResourceToolRule {
-                        owner: "files".into(),
-                        rule: ResourceRule::WorkspacePath {
-                            argument: "path".into(),
-                            prefixes: vec!["src".into()],
-                        },
-                    },
-                ),
-                (
-                    "fetch".into(),
-                    ResourceToolRule {
-                        owner: "http".into(),
-                        rule: ResourceRule::HttpsOrigin {
-                            argument: "url".into(),
-                            origins: vec!["https://example.org".into()],
-                        },
-                    },
-                ),
-            ]
-            .into(),
-        };
-        let owners = [
-            ("read".into(), "files".into()),
-            ("fetch".into(), "http".into()),
-        ]
-        .into();
-        let call = |name: &str, key: &str, value: &str| ToolCall {
-            id: "call".into(),
-            name: name.into(),
-            arguments: ToolArguments::from_json(&serde_json::json!({(key): value}).to_string()),
-        };
-        assert!(policy.allows(&call("read", "path", "src/main.rs"), &owners));
-        for path in [
-            "../secret",
-            "src/../secret",
-            "src-other/file",
-            "/src/file",
-            "src\\\\file",
-        ] {
-            assert!(!policy.allows(&call("read", "path", path), &owners));
-        }
-        assert!(policy.allows(&call("fetch", "url", "https://example.org/a"), &owners));
-        assert!(!policy.allows(&call("fetch", "url", "https://example.org.evil/a"), &owners));
-        assert!(!policy.allows(&call("fetch", "url", "https://user@example.org/a"), &owners));
-        assert!(!policy.allows(&call("read", "path", "src/main.rs"), &BTreeMap::new()));
-    }
-}
-
 /// Resource-aware authorization. The host supplies the actual registry ownership
 /// and must enforce filesystem and network restrictions at the execution boundary.
 #[allow(clippy::too_many_arguments)]
@@ -1064,5 +1005,64 @@ mod tests {
             evaluate(&run, &call, &contract, &snapshot(), &[expired], 1000),
             Err(ToolPolicyError::InvalidApproval)
         );
+    }
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    #[test]
+    fn paths_and_origins_require_exact_owner_and_boundaries() {
+        let policy = ResourcePolicy {
+            scope_id: "a".into(),
+            revision: "1".into(),
+            tools: [
+                (
+                    "read".into(),
+                    ResourceToolRule {
+                        owner: "files".into(),
+                        rule: ResourceRule::WorkspacePath {
+                            argument: "path".into(),
+                            prefixes: vec!["src".into()],
+                        },
+                    },
+                ),
+                (
+                    "fetch".into(),
+                    ResourceToolRule {
+                        owner: "http".into(),
+                        rule: ResourceRule::HttpsOrigin {
+                            argument: "url".into(),
+                            origins: vec!["https://example.org".into()],
+                        },
+                    },
+                ),
+            ]
+            .into(),
+        };
+        let owners = [
+            ("read".into(), "files".into()),
+            ("fetch".into(), "http".into()),
+        ]
+        .into();
+        let call = |name: &str, key: &str, value: &str| ToolCall {
+            id: "call".into(),
+            name: name.into(),
+            arguments: ToolArguments::from_json(&serde_json::json!({(key): value}).to_string()),
+        };
+        assert!(policy.allows(&call("read", "path", "src/main.rs"), &owners));
+        for path in [
+            "../secret",
+            "src/../secret",
+            "src-other/file",
+            "/src/file",
+            "src\\\\file",
+        ] {
+            assert!(!policy.allows(&call("read", "path", path), &owners));
+        }
+        assert!(policy.allows(&call("fetch", "url", "https://example.org/a"), &owners));
+        assert!(!policy.allows(&call("fetch", "url", "https://example.org.evil/a"), &owners));
+        assert!(!policy.allows(&call("fetch", "url", "https://user@example.org/a"), &owners));
+        assert!(!policy.allows(&call("read", "path", "src/main.rs"), &BTreeMap::new()));
     }
 }

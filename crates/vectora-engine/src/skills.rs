@@ -315,6 +315,90 @@ fn resolve(
     Ok(())
 }
 
+/// Validate an installed set with one version per skill and return dependency order.
+pub fn validate_installed_skills(
+    candidates: &BTreeMap<String, (String, BTreeMap<String, String>)>,
+) -> Result<Vec<String>, SkillError> {
+    if candidates.len() > 256 {
+        return Err(SkillError::Invalid);
+    }
+    let mut packages = BTreeMap::new();
+    for (name, (version, dependencies)) in candidates {
+        if !valid_metadata(name, version, dependencies) {
+            return Err(SkillError::Invalid);
+        }
+        packages.insert(
+            name.clone(),
+            SkillPackage {
+                contract_version: SKILL_CONTRACT_VERSION,
+                name: name.clone(),
+                description: None,
+                version: version.clone(),
+                kind: PackageKind::Skill,
+                instructions: String::new(),
+                dependencies: dependencies.clone(),
+                integrity: String::new(),
+            },
+        );
+    }
+    let mut order = Vec::new();
+    let mut visited = BTreeSet::new();
+    for name in packages.keys() {
+        resolve(
+            &packages,
+            name,
+            &mut BTreeSet::new(),
+            &mut visited,
+            &mut order,
+        )?;
+    }
+    Ok(order.into_iter().map(|p| p.name).collect())
+}
+
+#[cfg(test)]
+mod installed_tests {
+    use super::*;
+    #[test]
+    fn metadata_limits_are_shared_by_packages_and_host_validation() {
+        let mut p = super::tests::package("a", &[]);
+        p.version = "1".repeat(129);
+        p.integrity = p.content_digest();
+        assert_eq!(p.validate(), Err(SkillError::Invalid));
+        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
+        assert_eq!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Invalid)
+        );
+
+        let mut p = super::tests::package("a", &[]);
+        p.dependencies
+            .insert("b".into(), format!("{}1", " ".repeat(256)));
+        p.integrity = p.content_digest();
+        assert_eq!(p.validate(), Err(SkillError::Invalid));
+        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
+        assert_eq!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Invalid)
+        );
+    }
+
+    #[test]
+    fn validates_installed_dependencies_in_order() {
+        let mut candidates = BTreeMap::new();
+        candidates.insert(
+            "a".into(),
+            ("1.0.0".into(), [("b".into(), "^1.0.0".into())].into()),
+        );
+        candidates.insert("b".into(), ("1.1.0".into(), BTreeMap::new()));
+        assert_eq!(validate_installed_skills(&candidates).unwrap(), ["b", "a"]);
+        candidates.get_mut("b").unwrap().0 = "2.0.0".into();
+        assert!(matches!(
+            validate_installed_skills(&candidates),
+            Err(SkillError::Version(_))
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,90 +495,6 @@ mod tests {
         ));
         assert!(matches!(
             registry.install("two", vec![package("a", &[("b", "^2")]), package("b", &[])]),
-            Err(SkillError::Version(_))
-        ));
-    }
-}
-
-/// Validate an installed set with one version per skill and return dependency order.
-pub fn validate_installed_skills(
-    candidates: &BTreeMap<String, (String, BTreeMap<String, String>)>,
-) -> Result<Vec<String>, SkillError> {
-    if candidates.len() > 256 {
-        return Err(SkillError::Invalid);
-    }
-    let mut packages = BTreeMap::new();
-    for (name, (version, dependencies)) in candidates {
-        if !valid_metadata(name, version, dependencies) {
-            return Err(SkillError::Invalid);
-        }
-        packages.insert(
-            name.clone(),
-            SkillPackage {
-                contract_version: SKILL_CONTRACT_VERSION,
-                name: name.clone(),
-                description: None,
-                version: version.clone(),
-                kind: PackageKind::Skill,
-                instructions: String::new(),
-                dependencies: dependencies.clone(),
-                integrity: String::new(),
-            },
-        );
-    }
-    let mut order = Vec::new();
-    let mut visited = BTreeSet::new();
-    for name in packages.keys() {
-        resolve(
-            &packages,
-            name,
-            &mut BTreeSet::new(),
-            &mut visited,
-            &mut order,
-        )?;
-    }
-    Ok(order.into_iter().map(|p| p.name).collect())
-}
-
-#[cfg(test)]
-mod installed_tests {
-    use super::*;
-    #[test]
-    fn metadata_limits_are_shared_by_packages_and_host_validation() {
-        let mut p = super::tests::package("a", &[]);
-        p.version = "1".repeat(129);
-        p.integrity = p.content_digest();
-        assert_eq!(p.validate(), Err(SkillError::Invalid));
-        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
-        assert_eq!(
-            validate_installed_skills(&candidates),
-            Err(SkillError::Invalid)
-        );
-
-        let mut p = super::tests::package("a", &[]);
-        p.dependencies
-            .insert("b".into(), format!("{}1", " ".repeat(256)));
-        p.integrity = p.content_digest();
-        assert_eq!(p.validate(), Err(SkillError::Invalid));
-        let candidates = [(p.name.clone(), (p.version.clone(), p.dependencies.clone()))].into();
-        assert_eq!(
-            validate_installed_skills(&candidates),
-            Err(SkillError::Invalid)
-        );
-    }
-
-    #[test]
-    fn validates_installed_dependencies_in_order() {
-        let mut candidates = BTreeMap::new();
-        candidates.insert(
-            "a".into(),
-            ("1.0.0".into(), [("b".into(), "^1.0.0".into())].into()),
-        );
-        candidates.insert("b".into(), ("1.1.0".into(), BTreeMap::new()));
-        assert_eq!(validate_installed_skills(&candidates).unwrap(), ["b", "a"]);
-        candidates.get_mut("b").unwrap().0 = "2.0.0".into();
-        assert!(matches!(
-            validate_installed_skills(&candidates),
             Err(SkillError::Version(_))
         ));
     }

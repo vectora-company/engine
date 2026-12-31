@@ -720,6 +720,14 @@ impl<S: TokenStore> OAuthManager<S> {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod secret_service;
+#[cfg(target_os = "linux")]
+pub use secret_service::SecretServiceTokenStore;
+
+mod device;
+pub use device::DeviceAuthorization;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1250,11 +1258,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(target_os = "linux")]
-mod secret_service;
-#[cfg(target_os = "linux")]
-pub use secret_service::SecretServiceTokenStore;
-
-mod device;
-pub use device::DeviceAuthorization;
