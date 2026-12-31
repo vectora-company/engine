@@ -2377,6 +2377,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-core"
+version = "0.0.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8137,6 +8144,7 @@ dependencies = [
  "bytes",
  "candle-core",
  "candle-transformers",
+ "engine-core",
  "falkordb",
  "futures-core",
  "futures-util",
