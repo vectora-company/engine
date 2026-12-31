@@ -28,6 +28,9 @@ pub struct Capability {
     pub state: CapabilityState,
     /// Versão do contrato da capacidade.
     pub contract_version: u32,
+    /// Limitação documentada para uma capacidade parcial.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limitation: Option<&'static str>,
 }
 
 impl Capability {
@@ -36,14 +39,20 @@ impl Capability {
             id,
             state: CapabilityState::Implemented,
             contract_version,
+            limitation: None,
         }
     }
 
-    pub const fn partial(id: &'static str, contract_version: u32) -> Self {
+    pub const fn partial(
+        id: &'static str,
+        contract_version: u32,
+        limitation: &'static str,
+    ) -> Self {
         Self {
             id,
             state: CapabilityState::Partial,
             contract_version,
+            limitation: Some(limitation),
         }
     }
 
@@ -52,6 +61,7 @@ impl Capability {
             id,
             state: CapabilityState::Absent,
             contract_version,
+            limitation: None,
         }
     }
 }
@@ -100,6 +110,9 @@ pub struct Registry {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegistryError {
+    MissingLimitation {
+        capability: &'static str,
+    },
     DuplicateModule(&'static str),
     DuplicateCapability {
         module: &'static str,
@@ -115,6 +128,9 @@ pub enum RegistryError {
 impl std::fmt::Display for RegistryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::MissingLimitation { capability } => {
+                write!(f, "capacidade parcial sem limitação: {capability}")
+            }
             Self::DuplicateModule(name) => write!(f, "módulo duplicado no registro: {name}"),
             Self::DuplicateCapability { module, capability } => {
                 write!(f, "capacidade duplicada em {module}: {capability}")
@@ -145,6 +161,15 @@ impl Registry {
                 return Err(RegistryError::EmptyModule(module.name));
             }
             for (cap_index, capability) in module.capabilities.iter().enumerate() {
+                if capability.state == CapabilityState::Partial
+                    && capability
+                        .limitation
+                        .is_none_or(|value| value.trim().is_empty())
+                {
+                    return Err(RegistryError::MissingLimitation {
+                        capability: capability.id,
+                    });
+                }
                 let prefix = capability.id.split('.').next().unwrap_or_default();
                 if prefix != module.name || !capability.id.contains('.') {
                     return Err(RegistryError::CapabilityOutsideModule {
@@ -218,7 +243,7 @@ mod tests {
         crate_name: None,
         capabilities: &[
             Capability::implemented("chat.stream", 1),
-            Capability::partial("chat.hitl", 1),
+            Capability::partial("chat.hitl", 1, "Aprovação depende do host"),
             Capability::absent("chat.subagents", 1),
         ],
     };
@@ -234,7 +259,7 @@ mod tests {
             crate_name: None,
             capabilities: &[
                 Capability::implemented("chat.stream", 1),
-                Capability::partial("chat.stream", 1),
+                Capability::partial("chat.stream", 1, "Exemplo"),
             ],
         };
         assert_eq!(
@@ -286,5 +311,18 @@ mod tests {
         assert_eq!(registry.absent(), vec![("chat", "chat.subagents")]);
         assert_eq!(CHAT.state_of("chat.hitl"), Some(CapabilityState::Partial));
         assert_eq!(CHAT.state_of("chat.inexistente"), None);
+    }
+
+    #[test]
+    fn partial_capabilities_require_a_nonempty_limitation() {
+        const INVALID: ModuleDescriptor = ModuleDescriptor {
+            name: "chat",
+            crate_name: None,
+            capabilities: &[Capability::partial("chat.stream", 1, "  ")],
+        };
+        assert!(matches!(
+            Registry::new(vec![INVALID]),
+            Err(RegistryError::MissingLimitation { .. })
+        ));
     }
 }
