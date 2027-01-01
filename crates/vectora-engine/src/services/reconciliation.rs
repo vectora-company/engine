@@ -148,7 +148,6 @@ pub fn reconcile_resources(
     Ok(actions)
 }
 
-
 /// The host owns local formats and durable sync metadata. Mutations must compare
 /// the current digest with `expected` atomically before changing local data.
 pub trait LocalSyncStore {
