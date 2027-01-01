@@ -106,27 +106,31 @@
     "completion": {
       "contract_version": 1,
       "content": "",
-      "tool_calls": [{
-        "id": "conformance-write-call",
-        "name": "write_file",
-        "arguments": {"state": "object", "value": {"path": "src/main.rs"}}
-      }]
+      "tool_calls": [
+        {
+          "id": "conformance-write-call",
+          "name": "write_file",
+          "arguments": { "state": "object", "value": { "path": "src/main.rs" } }
+        }
+      ]
     },
-    "contracts": [{
-      "contract_version": 1,
-      "schema_version": "write.v1",
-      "name": "write_file",
-      "input_schema": {
-        "type": "object",
-        "properties": {"path": {"type": "string"}},
-        "required": ["path"],
-        "additionalProperties": false
-      },
-      "required_capability": "file.write",
-      "timeout_ms": 5000,
-      "effect": "external_effect",
-      "idempotency": "requires_key"
-    }],
+    "contracts": [
+      {
+        "contract_version": 1,
+        "schema_version": "write.v1",
+        "name": "write_file",
+        "input_schema": {
+          "type": "object",
+          "properties": { "path": { "type": "string" } },
+          "required": ["path"],
+          "additionalProperties": false
+        },
+        "required_capability": "file.write",
+        "timeout_ms": 5000,
+        "effect": "external_effect",
+        "idempotency": "requires_key"
+      }
+    ],
     "snapshot": {
       "contract_version": 1,
       "run_id": "conformance-policy-run",
@@ -157,7 +161,7 @@
       "event_id": "conformance-event-1",
       "idempotency_key": "conformance-event-key-1",
       "event_type": "run_started",
-      "payload": {"source": "shared_fixture"},
+      "payload": { "source": "shared_fixture" },
       "expected_version": 0
     },
     "expected_sequence": 1

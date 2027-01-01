@@ -288,10 +288,21 @@ export interface ChatCompletion {
 
 /** Stable categories supplied by the Rust chat runtime. */
 export type ChatErrorCode =
-  | "invalid_request" | "contract_version" | "authentication" | "quota"
-  | "rate_limited" | "provider" | "server" | "overloaded" | "capability"
-  | "fallback_exhausted" | "connection" | "timeout" | "response_too_large"
-  | "protocol" | "cancelled";
+  | "invalid_request"
+  | "contract_version"
+  | "authentication"
+  | "quota"
+  | "rate_limited"
+  | "provider"
+  | "server"
+  | "overloaded"
+  | "capability"
+  | "fallback_exhausted"
+  | "connection"
+  | "timeout"
+  | "response_too_large"
+  | "protocol"
+  | "cancelled";
 
 export class EngineChatError extends Error {
   readonly code: ChatErrorCode;
@@ -305,7 +316,10 @@ export class EngineChatError extends Error {
 function parseChatValue<T>(serialized: string): T {
   const value = JSON.parse(serialized);
   if (value && typeof value === "object" && "__vectora_error" in value) {
-    const failure = value.__vectora_error as { code: ChatErrorCode; message: string };
+    const failure = value.__vectora_error as {
+      code: ChatErrorCode;
+      message: string;
+    };
     throw new EngineChatError(failure.code, failure.message);
   }
   return value as T;
@@ -1132,7 +1146,10 @@ interface NativeBinding {
     aggregate: string,
   ): Promise<string>;
   importSkillMarkdownJson(document: string, kind: string): string;
-  importVectoraOauthVariablesJson(tokenVariable: string, variablesJson: string): string;
+  importVectoraOauthVariablesJson(
+    tokenVariable: string,
+    variablesJson: string,
+  ): string;
   validateInstalledSkillsJson(candidatesJson: string): string;
   runContractVersion(): number;
   evidenceGateContractVersion(): number;
@@ -1296,7 +1313,11 @@ interface NativeBinding {
     requestJson: string,
   ): Promise<string>;
   layaHealth(settingsJson: string): Promise<string>;
-  decisionEvaluate(configJson: string, purposeJson: string, requestJson: string): Promise<string>;
+  decisionEvaluate(
+    configJson: string,
+    purposeJson: string,
+    requestJson: string,
+  ): Promise<string>;
   layaDecide(settingsJson: string, requestJson: string): Promise<string>;
   llamaServerSynthesize(
     settingsJson: string,
@@ -1835,16 +1856,24 @@ export interface ServicesCatalogConfig {
 export type ServicesCatalogOperation =
   | { operation: "account" | "organizations" | "installed" }
   | { operation: "list"; kind: ServicesLibraryKind; query?: string | null }
-  | { operation: "install"; kind: ServicesLibraryKind; slug: string; version: string };
+  | {
+      operation: "install";
+      kind: ServicesLibraryKind;
+      slug: string;
+      version: string;
+    };
 
 /** Access the Services catalog with an explicitly identified account and cache. */
 export async function servicesCatalog(
   config: ServicesCatalogConfig,
   operation: ServicesCatalogOperation,
 ): Promise<JsonValue> {
-  return JSON.parse(await native.servicesCatalog(
-    JSON.stringify(config), JSON.stringify(operation),
-  )) as JsonValue;
+  return JSON.parse(
+    await native.servicesCatalog(
+      JSON.stringify(config),
+      JSON.stringify(operation),
+    ),
+  ) as JsonValue;
 }
 
 /** Execute one portable graph operation or a parameterized FalkorDB Cypher query. */
@@ -2424,7 +2453,9 @@ export function importSkillMarkdown(
   document: string,
   kind: "skill" | "recipe" = "skill",
 ): SkillPackage {
-  return JSON.parse(native.importSkillMarkdownJson(document, kind)) as SkillPackage;
+  return JSON.parse(
+    native.importSkillMarkdownJson(document, kind),
+  ) as SkillPackage;
 }
 
 export type ImportedOAuthToken = {
@@ -2439,14 +2470,23 @@ export function importVectoraOAuthVariables(
   tokenVariable: string,
   variables: Record<string, string>,
 ): ImportedOAuthToken | null {
-  const prefix = tokenVariable.endsWith("_TOKEN") ? tokenVariable.slice(0, -6) : tokenVariable;
-  const keys = tokenVariable === "GOOGLE_ACCESS_TOKEN"
-    ? [tokenVariable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT"]
-    : [tokenVariable, `${prefix}_REFRESH_TOKEN`, `${prefix}_EXPIRES_AT`];
-  const scoped = Object.fromEntries(keys.filter((key) => Object.hasOwn(variables, key))
-    .map((key) => [key, variables[key]]));
+  const prefix = tokenVariable.endsWith("_TOKEN")
+    ? tokenVariable.slice(0, -6)
+    : tokenVariable;
+  const keys =
+    tokenVariable === "GOOGLE_ACCESS_TOKEN"
+      ? [tokenVariable, "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRES_AT"]
+      : [tokenVariable, `${prefix}_REFRESH_TOKEN`, `${prefix}_EXPIRES_AT`];
+  const scoped = Object.fromEntries(
+    keys
+      .filter((key) => Object.hasOwn(variables, key))
+      .map((key) => [key, variables[key]]),
+  );
   return JSON.parse(
-    native.importVectoraOauthVariablesJson(tokenVariable, JSON.stringify(scoped)),
+    native.importVectoraOauthVariablesJson(
+      tokenVariable,
+      JSON.stringify(scoped),
+    ),
   ) as ImportedOAuthToken | null;
 }
 
@@ -2454,7 +2494,9 @@ export function importVectoraOAuthVariables(
 export function validateInstalledSkills(
   candidates: Record<string, [string, Record<string, string>]>,
 ): string[] {
-  return JSON.parse(native.validateInstalledSkillsJson(JSON.stringify(candidates))) as string[];
+  return JSON.parse(
+    native.validateInstalledSkillsJson(JSON.stringify(candidates)),
+  ) as string[];
 }
 
 /** Version of the experimental run lifecycle contract. */
@@ -3182,8 +3224,14 @@ export async function layaHealth(settings: LayaSettings): Promise<LayaHealth> {
   ) as LayaHealth;
 }
 
-export type DecisionPurpose = "tool_risk" | "task_routing" | "subagent_routing" |
-  "goal_progress" | "context_retention" | "evidence_support" | "retry_disposition";
+export type DecisionPurpose =
+  | "tool_risk"
+  | "task_routing"
+  | "subagent_routing"
+  | "goal_progress"
+  | "context_retention"
+  | "evidence_support"
+  | "retry_disposition";
 export type DecisionMode = "shadow" | "advisory" | "enforced";
 export interface DecisionRule {
   provider: string;
@@ -3195,28 +3243,58 @@ export interface DecisionRule {
   on_failure: "abstain" | "require_human";
 }
 export interface DecisionConfig {
-  providers: Record<string, { remote?: boolean; client: {
-    protocol: "laya" | "llama_server"; settings: LayaSettings | LlamaServerSettings;
-  } }>;
+  providers: Record<
+    string,
+    {
+      remote?: boolean;
+      client: {
+        protocol: "laya" | "llama_server";
+        settings: LayaSettings | LlamaServerSettings;
+      };
+    }
+  >;
   rules: Partial<Record<DecisionPurpose, DecisionRule>>;
 }
 export type DecisionValue =
-  | { kind: "choice"; choice: string; confidence: number; probabilities: Record<string, number> }
-  | { kind: "score"; score: number; confidence: number; probabilities: number[] }
+  | {
+      kind: "choice";
+      choice: string;
+      confidence: number;
+      probabilities: Record<string, number>;
+    }
+  | {
+      kind: "score";
+      score: number;
+      confidence: number;
+      probabilities: number[];
+    }
   | { kind: "noul"; probability: number };
 export interface DecisionEvaluation {
   audit: {
-    purpose: DecisionPurpose; provider: string | null; model: string | null;
-    mode: DecisionMode | null; status: string; confidence: number | null;
-    elapsed_ms: number; require_human: boolean;
+    purpose: DecisionPurpose;
+    provider: string | null;
+    model: string | null;
+    mode: DecisionMode | null;
+    status: string;
+    confidence: number | null;
+    elapsed_ms: number;
+    require_human: boolean;
   };
   answers: Record<string, DecisionValue> | null;
   observed_answers: Record<string, DecisionValue> | null;
 }
-export async function decisionEvaluate(config: DecisionConfig, purpose: DecisionPurpose,
-  request: DecisionRequest): Promise<DecisionEvaluation> {
-  return JSON.parse(await native.decisionEvaluate(JSON.stringify(config),
-    JSON.stringify(purpose), JSON.stringify(request))) as DecisionEvaluation;
+export async function decisionEvaluate(
+  config: DecisionConfig,
+  purpose: DecisionPurpose,
+  request: DecisionRequest,
+): Promise<DecisionEvaluation> {
+  return JSON.parse(
+    await native.decisionEvaluate(
+      JSON.stringify(config),
+      JSON.stringify(purpose),
+      JSON.stringify(request),
+    ),
+  ) as DecisionEvaluation;
 }
 
 /** Send a typed decision to Laya's native, text-only `/v1/systemone` API. */
@@ -3483,10 +3561,12 @@ export async function* chatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.chatStreamStart(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.chatStreamStart(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3503,10 +3583,12 @@ export async function* chatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.chatStreamStartEphemeral(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.chatStreamStartEphemeral(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3524,10 +3606,12 @@ export async function* llamaServerChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.llamaServerChatStreamStart(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.llamaServerChatStreamStart(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3544,10 +3628,12 @@ export async function* llamaServerChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.llamaServerChatStreamStartEphemeral(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.llamaServerChatStreamStartEphemeral(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3565,10 +3651,12 @@ export async function* nativeChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.nativeChatStreamStart(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.nativeChatStreamStart(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3585,10 +3673,12 @@ export async function* nativeChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.nativeChatStreamStartEphemeral(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.nativeChatStreamStartEphemeral(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3606,10 +3696,12 @@ export async function* fallbackChatStream(
   request: ChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.fallbackChatStreamStart(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.fallbackChatStreamStart(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);
@@ -3626,10 +3718,12 @@ export async function* fallbackChatStreamEphemeral(
   request: EphemeralChatRequest,
   mediaContext?: MediaExecutionContext,
 ): AsyncGenerator<ChatEvent> {
-  const id = chatStreamId(await native.fallbackChatStreamStartEphemeral(
-    encodeMediaSettings(settings, mediaContext),
-    JSON.stringify(request),
-  ));
+  const id = chatStreamId(
+    await native.fallbackChatStreamStartEphemeral(
+      encodeMediaSettings(settings, mediaContext),
+      JSON.stringify(request),
+    ),
+  );
   try {
     for (;;) {
       const event = await native.chatStreamNext(id);

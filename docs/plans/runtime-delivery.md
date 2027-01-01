@@ -6,28 +6,28 @@ Cada PR novo parte do topo da stack existente. O histórico dos PRs existentes p
 
 ## Engine
 
-| Referência | Entrega e evidência necessária |
-| --- | --- |
-| #210, #186 | Coordenar admissão e mensagens de sessão com idempotência; recuperar runs e efeitos incertos após queda. Testar conflitos, reinício e CLI/servidor. |
-| #211, #187 | Persistir resumos versionados e projeções, preservar instruções, mídia e pares de ferramentas; testar compactações sucessivas e falha de sumarização. |
-| #212 | Unificar tentativas de provider, passos lógicos, streaming e reconciliação no fluxo compartilhado. Testar falha antes e depois de deltas e efeitos. |
-| #213 | Revalidar identidade, recurso e aprovação no momento do efeito; testar revogação, colisões, timeout e saídas grandes. |
-| #214 | Completar edição e execução seguras, garantias por plataforma, cancelamento e testes de corrida. Documentar dependências e recusar plataformas sem garantia. |
-| #215 | Contabilizar orçamento acumulado, reconciliar reserva/admissão e acompanhar cancelamento de toda a árvore. Testar concorrência e queda em cada transição. |
-| #216, #182 | Gerenciar conexão MCP, backoff, credenciais e catálogos suportados, com testes de servidores reais stdio/HTTP e respostas tardias. |
-| #217, #180 | Persistir transações OAuth e tratar troca ou gravação de token incerta, refresh concorrente, revogação e Device Flow. Testar falhas entre etapas e isolamento. |
-| #218, #185 | Recuperar sessões ACP e streams com cursor, validar identidade e erros, integrar clientes reais e documentar limites de mídia/MCP. |
-| #219, #181 | Persistir receitas e procedência, reproduzir snapshots e integrar descoberta e hooks nos hosts. Testar ciclos, confiança e atualização. |
-| #220, #184 | Matriz de modelos e templates Candle/provider com limites, streaming e cancelamento; executar referências reais e integração llama.cpp no celular. |
-| #221 | Verificar cada operação por backend, backup, migração, restauração e concorrência multiprocesso; declarar diferenças de PostgreSQL e testar backends reais. |
-| #222 | Métricas por run, fila, primeiro token, ferramenta, aprovação e custo; identidade do host, rotação, isolamento, readiness e logs. |
-| #223 | Despachante de agendamentos e checkpoints por ação, concessões, hooks e recuperação segura. Testar duplicação, cancelamento e queda após efeito. |
-| #224 | Persistir e recuperar programas declarativos por passo; impor limites e autorização por chamada no executor e hosts. Testar falhas e cancelamento. |
-| #225 | Executar bateria comum e padrão de Engine, Goose e OpenCode, com tarefas de código, modelos e cinco repetições; guardar dados brutos, limites e versões. |
-| #226, #20, #2 | Validar fluxos e migração entre Rust, Python, TypeScript e Go conforme capacidades, distribuição npm e matriz de plataformas. |
-| #58 | Validar referências de mídia, digest, fallback e resultados de ferramentas por provider e host. |
-| #227 | Completar conta, dispositivo, OAuth direto e intermediado, catálogo, instalação, buckets, backup/sync e gateway/relay opcionais. Testar isolamento, revogação e operação offline. |
-| #179, #188 | Reconciliar todas as filhas e evidências. Migração de consumidores requer mudanças nos produtos e validação própria. |
+| Referência    | Entrega e evidência necessária                                                                                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| #210, #186    | Coordenar admissão e mensagens de sessão com idempotência; recuperar runs e efeitos incertos após queda. Testar conflitos, reinício e CLI/servidor.                               |
+| #211, #187    | Persistir resumos versionados e projeções, preservar instruções, mídia e pares de ferramentas; testar compactações sucessivas e falha de sumarização.                             |
+| #212          | Unificar tentativas de provider, passos lógicos, streaming e reconciliação no fluxo compartilhado. Testar falha antes e depois de deltas e efeitos.                               |
+| #213          | Revalidar identidade, recurso e aprovação no momento do efeito; testar revogação, colisões, timeout e saídas grandes.                                                             |
+| #214          | Completar edição e execução seguras, garantias por plataforma, cancelamento e testes de corrida. Documentar dependências e recusar plataformas sem garantia.                      |
+| #215          | Contabilizar orçamento acumulado, reconciliar reserva/admissão e acompanhar cancelamento de toda a árvore. Testar concorrência e queda em cada transição.                         |
+| #216, #182    | Gerenciar conexão MCP, backoff, credenciais e catálogos suportados, com testes de servidores reais stdio/HTTP e respostas tardias.                                                |
+| #217, #180    | Persistir transações OAuth e tratar troca ou gravação de token incerta, refresh concorrente, revogação e Device Flow. Testar falhas entre etapas e isolamento.                    |
+| #218, #185    | Recuperar sessões ACP e streams com cursor, validar identidade e erros, integrar clientes reais e documentar limites de mídia/MCP.                                                |
+| #219, #181    | Persistir receitas e procedência, reproduzir snapshots e integrar descoberta e hooks nos hosts. Testar ciclos, confiança e atualização.                                           |
+| #220, #184    | Matriz de modelos e templates Candle/provider com limites, streaming e cancelamento; executar referências reais e integração llama.cpp no celular.                                |
+| #221          | Verificar cada operação por backend, backup, migração, restauração e concorrência multiprocesso; declarar diferenças de PostgreSQL e testar backends reais.                       |
+| #222          | Métricas por run, fila, primeiro token, ferramenta, aprovação e custo; identidade do host, rotação, isolamento, readiness e logs.                                                 |
+| #223          | Despachante de agendamentos e checkpoints por ação, concessões, hooks e recuperação segura. Testar duplicação, cancelamento e queda após efeito.                                  |
+| #224          | Persistir e recuperar programas declarativos por passo; impor limites e autorização por chamada no executor e hosts. Testar falhas e cancelamento.                                |
+| #225          | Executar bateria comum e padrão de Engine, Goose e OpenCode, com tarefas de código, modelos e cinco repetições; guardar dados brutos, limites e versões.                          |
+| #226, #20, #2 | Validar fluxos e migração entre Rust, Python, TypeScript e Go conforme capacidades, distribuição npm e matriz de plataformas.                                                     |
+| #58           | Validar referências de mídia, digest, fallback e resultados de ferramentas por provider e host.                                                                                   |
+| #227          | Completar conta, dispositivo, OAuth direto e intermediado, catálogo, instalação, buckets, backup/sync e gateway/relay opcionais. Testar isolamento, revogação e operação offline. |
+| #179, #188    | Reconciliar todas as filhas e evidências. Migração de consumidores requer mudanças nos produtos e validação própria.                                                              |
 
 ## Vectora Services
 

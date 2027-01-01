@@ -3,15 +3,8 @@
   "kernel": "7.3.8-arch1-1",
   "clock_ticks": 100,
   "repetitions": 5,
-  "agents": [
-    "engine",
-    "goose",
-    "opencode"
-  ],
-  "tasks": [
-    "arithmetic",
-    "reasoning"
-  ],
+  "agents": ["engine", "goose", "opencode"],
+  "tasks": ["arithmetic", "reasoning"],
   "versions": {
     "engine": "engine-cli 0.0.1",
     "goose": "1.63.0",

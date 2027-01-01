@@ -4462,14 +4462,18 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(&path, "x".repeat(MAX_TOKEN_BYTES + 3)).unwrap();
         assert!(read_service_token(&path).is_none());
-        let fifo = dir.join("fifo");
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .unwrap();
-        assert!(read_service_token(&fifo).is_none());
+        // rustix does not expose mkfifoat on Apple platforms.
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            let fifo = dir.join("fifo");
+            rustix::fs::mkfifoat(
+                rustix::fs::CWD,
+                &fifo,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )
+            .unwrap();
+            assert!(read_service_token(&fifo).is_none());
+        }
         assert!(read_service_token(&dir).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }

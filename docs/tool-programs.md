@@ -18,7 +18,6 @@ e bloqueia efeitos incertos até reconciliação explícita.
 `reconcile_tool_program_step` exige que o executor anterior esteja parado e
 que o host tenha verificado o resultado ou autorizado a repetição.
 
-
 ## CLI
 
 ```sh
@@ -29,7 +28,7 @@ engine-cli program run ./programs.sqlite workspace ./program.json ./config.json
 {
   "version": 1,
   "id": "example",
-  "steps": [{"tool": "calculator", "arguments": {"expression": "2+2"}}]
+  "steps": [{ "tool": "calculator", "arguments": { "expression": "2+2" } }]
 }
 ```
 

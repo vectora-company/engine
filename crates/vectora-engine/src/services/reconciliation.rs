@@ -148,46 +148,6 @@ pub fn reconcile_resources(
     Ok(actions)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn detects_conflicts_and_never_deletes_without_a_base() {
-        let key = ResourceKey {
-            kind: ResourceKind::Skills,
-            id: "skill".into(),
-        };
-        let a = "a".repeat(64);
-        let b = "b".repeat(64);
-        let c = "c".repeat(64);
-        let remote = vec![ResourceRevision {
-            kind: "skills".into(),
-            resource_id: "skill".into(),
-            revision: 2,
-            digest: Some(c),
-            size_bytes: 1,
-            deleted: 0,
-            created_ms: 1,
-        }];
-        let local = BTreeMap::from([(key.clone(), b)]);
-        let base = BTreeMap::from([(
-            key.clone(),
-            SyncBase {
-                revision: 1,
-                digest: Some(a),
-            },
-        )]);
-        assert_eq!(
-            reconcile_resources(&local, &base, &remote).unwrap()[&key],
-            SyncAction::Conflict
-        );
-        assert!(matches!(
-            reconcile_resources(&BTreeMap::new(), &BTreeMap::new(), &remote).unwrap()[&key],
-            SyncAction::Download { .. }
-        ));
-    }
-}
-
 /// The host owns local formats and durable sync metadata. Mutations must compare
 /// the current digest with `expected` atomically before changing local data.
 pub trait LocalSyncStore {
@@ -320,5 +280,45 @@ impl super::ServicesClient {
             report.applied.push(key);
         }
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detects_conflicts_and_never_deletes_without_a_base() {
+        let key = ResourceKey {
+            kind: ResourceKind::Skills,
+            id: "skill".into(),
+        };
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let c = "c".repeat(64);
+        let remote = vec![ResourceRevision {
+            kind: "skills".into(),
+            resource_id: "skill".into(),
+            revision: 2,
+            digest: Some(c),
+            size_bytes: 1,
+            deleted: 0,
+            created_ms: 1,
+        }];
+        let local = BTreeMap::from([(key.clone(), b)]);
+        let base = BTreeMap::from([(
+            key.clone(),
+            SyncBase {
+                revision: 1,
+                digest: Some(a),
+            },
+        )]);
+        assert_eq!(
+            reconcile_resources(&local, &base, &remote).unwrap()[&key],
+            SyncAction::Conflict
+        );
+        assert!(matches!(
+            reconcile_resources(&BTreeMap::new(), &BTreeMap::new(), &remote).unwrap()[&key],
+            SyncAction::Download { .. }
+        ));
     }
 }

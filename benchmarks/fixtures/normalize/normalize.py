@@ -1,2 +1,2 @@
-def normalize_tags(tags):
+def normalize_tags(tags: list[str]) -> list[str]:
     raise NotImplementedError

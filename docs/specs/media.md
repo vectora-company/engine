@@ -19,13 +19,13 @@ do modelo e perfil do provider, com padrão conservador. A capacidade depende do
 modelo e da operação. A tabela mostra o perfil geral do adapter, sujeito a essas
 regras.
 
-| Provider | Visão | PDF | Áudio | Vídeo | Imagem em resultado de tool |
-| --- | --- | --- | --- | --- | --- |
-| Anthropic | Sim | Sim | Não | Não | Sim |
-| Google/Gemini | Sim | Sim | Sim | Sim | Sim |
-| OpenAI | Sim | Sim | Indefinido | Não | Sim |
-| Cohere | Indefinido | Não | Não | Não | Não |
-| Outros | Indefinido | Indefinido | Indefinido | Indefinido | Indefinido |
+| Provider      | Visão      | PDF        | Áudio      | Vídeo      | Imagem em resultado de tool |
+| ------------- | ---------- | ---------- | ---------- | ---------- | --------------------------- |
+| Anthropic     | Sim        | Sim        | Não        | Não        | Sim                         |
+| Google/Gemini | Sim        | Sim        | Sim        | Sim        | Sim                         |
+| OpenAI        | Sim        | Sim        | Indefinido | Não        | Sim                         |
+| Cohere        | Indefinido | Não        | Não        | Não        | Não                         |
+| Outros        | Indefinido | Indefinido | Indefinido | Indefinido | Indefinido                  |
 
 A preparação escolhe envio nativo, imagens derivadas, texto ou referência.
 Cada decisão registra modo e motivo sem incluir bytes. A conversão de páginas,

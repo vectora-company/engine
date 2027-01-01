@@ -24,7 +24,6 @@ Para cancelar, envie `expected` a `POST /v1/automations/{id}/cancel`.
 Uma tarefa em execução cancelada ou com concessão expirada exige reconciliação
 do host antes de qualquer repetição.
 
-
 ## Worker da CLI
 
 O worker executa apenas ferramentas locais classificadas como leitura pela
@@ -45,7 +44,13 @@ Exemplo de `job.json`
   "id": "example",
   "recipe": {
     "revision": "v1",
-    "actions": [{"tool": "calculator", "arguments": {"expression": "2+2"}, "budget": 1}]
+    "actions": [
+      {
+        "tool": "calculator",
+        "arguments": { "expression": "2+2" },
+        "budget": 1
+      }
+    ]
   },
   "dependencies": [],
   "due_ms": 0,
