@@ -99,7 +99,7 @@ jobs:
           npm publish --dry-run --ignore-scripts --access public
           temp="$(mktemp -d)"
           npm install --prefix "$temp" --ignore-scripts --omit=optional --no-audit --no-fund \
-            "$PWD/$archive" "$PWD"/vectora-engine-linux-x64-gnu-*.tgz
+            "$PWD/$archive" "$PWD"/vectora-ai-engine-linux-x64-gnu-*.tgz
           cd "$temp"
           node --input-type=module -e 'const engine = await import("@vectora-ai/engine"); if (engine.chatContractVersion() !== 1) process.exit(1)'
       - uses: actions/upload-artifact@v4
@@ -139,5 +139,5 @@ jobs:
           mkdir smoke
           cd smoke
           platform="$(node -p '({"linux:x64":"linux-x64-gnu","linux:arm64":"linux-arm64-gnu","win32:x64":"win32-x64-msvc","darwin:x64":"darwin-x64","darwin:arm64":"darwin-arm64"})[process.platform + ":" + process.arch]')"
-          npm install --ignore-scripts --omit=optional --no-audit --no-fund ../artifacts/vectora-engine-[0-9]*.tgz "../artifacts/vectora-engine-${platform}-"*.tgz
+          npm install --ignore-scripts --omit=optional --no-audit --no-fund ../artifacts/vectora-ai-engine-[0-9]*.tgz "../artifacts/vectora-ai-engine-${platform}-"*.tgz
           node ../utils/smoke_npm_package.mjs
