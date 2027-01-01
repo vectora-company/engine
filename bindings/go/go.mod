@@ -1,3 +1,3 @@
-module github.com/vectora-company/engine/bindings/go
+module github.com/vectora-workspace-ai/engine/bindings/go
 
 go 1.23

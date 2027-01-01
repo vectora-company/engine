@@ -1,6 +1,6 @@
 # Cliente Go da Engine
 
-O módulo `github.com/vectora-company/engine/bindings/go` conecta aplicações Go ao
+O módulo `github.com/vectora-workspace-ai/engine/bindings/go` conecta aplicações Go ao
 `engine-server` por HTTP e SSE. A execução de modelos, ferramentas, políticas e
 persistência permanece no runtime Rust do servidor.
 

@@ -1,6 +1,6 @@
 # Segurança
 
-Reporte vulnerabilidades por um GitHub Security Advisory privado do repositório: <https://github.com/vectora-company/engine/security/advisories/new>. Não abra issue pública nem publique exploit, credenciais, dados pessoais ou detalhes que permitam reproduzir um problema antes de coordenar a correção.
+Reporte vulnerabilidades por um GitHub Security Advisory privado do repositório: <https://github.com/vectora-workspace-ai/engine/security/advisories/new>. Não abra issue pública nem publique exploit, credenciais, dados pessoais ou detalhes que permitam reproduzir um problema antes de coordenar a correção.
 
 Inclua no advisory, quando disponíveis, a revisão afetada, impacto, pré-condições, passos mínimos de reprodução, saída observada e mitigação conhecida. Remova tokens, URLs autenticadas, nomes/dados de usuários e payloads confidenciais. A equipe deve reconhecer o relato, coordenar validação e correção com o relator e acordar divulgação depois que houver mitigação adequada.
 
