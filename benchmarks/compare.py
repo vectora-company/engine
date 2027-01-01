@@ -2,6 +2,7 @@
 """Linux process-tree benchmark runner with an OpenAI-compatible usage proxy."""
 
 import argparse
+import contextlib
 import http.server
 import json
 import os
@@ -16,9 +17,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
 
-def process_tree(root):
+def process_tree(root: int) -> dict[str, int | None]:
     processes = {}
     for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
         try:
@@ -60,16 +62,16 @@ def process_tree(root):
             written += int(io.get("write_bytes", 0))
         except (OSError, ValueError):
             pass
-    return dict(
-        rss_bytes=rss,
-        pss_bytes=pss if pss_available else None,
-        cpu_ticks=ticks,
-        read_bytes=read,
-        written_bytes=written,
-    )
+    return {
+        "rss_bytes": rss,
+        "pss_bytes": pss if pss_available else None,
+        "cpu_ticks": ticks,
+        "read_bytes": read,
+        "written_bytes": written,
+    }
 
 
-def cgroup_memory(root):
+def cgroup_memory(root: int) -> int | None:
     try:
         entry = next(
             line
@@ -89,16 +91,18 @@ def cgroup_memory(root):
 class UsageProxy(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, upstream, key, stream_usage=True):
+    def __init__(self, upstream: str, key: str, stream_usage: bool = True) -> None:
         super().__init__(("127.0.0.1", 0), ProxyHandler)
         self.upstream = upstream.rstrip("/")
         self.key = key
         self.stream_usage = stream_usage
-        self.events = []
+        self.events: list[dict[str, Any]] = []
         self.lock = threading.Lock()
 
 
-def prepare_proxy_request(path, body, stream_usage=False):
+def prepare_proxy_request(
+    path: str, body: bytes | None, stream_usage: bool = False
+) -> tuple[str, bytes | None, bool]:
     """Normalize common-mode tools and request usage from compatible servers."""
     common = path.startswith("/common/")
     if common:
@@ -126,16 +130,16 @@ def prepare_proxy_request(path, body, stream_usage=False):
 
 
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *_):
+    def log_message(self, *_: object) -> None:
         pass
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         self.forward()
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         self.forward()
 
-    def forward(self):
+    def forward(self) -> None:
         started = time.monotonic()
         length = int(self.headers.get("Content-Length", "0"))
         if length > 16 * 1024 * 1024:
@@ -152,7 +156,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
         if self.server.key:
             headers["Authorization"] = "Bearer " + self.server.key
-        request = urllib.request.Request(
+        request = urllib.request.Request(  # noqa: S310 - upstream configurado pelo operador do benchmark
             self.server.upstream + path, data=body, headers=headers, method=self.command
         )
         event = {
@@ -164,7 +168,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         }
         try:
             try:
-                response = urllib.request.urlopen(request, timeout=600)
+                response = urllib.request.urlopen(request, timeout=600)  # noqa: S310 - idem, proxy local do benchmark
             except urllib.error.HTTPError as error:
                 response = error
             with response:
@@ -197,7 +201,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 self.server.events.append(event)
 
     @staticmethod
-    def inspect(data, event, started):
+    def inspect(data: bytes, event: dict[str, Any], started: float) -> None:
         try:
             obj = json.loads(data)
             if obj.get("usage"):
@@ -213,7 +217,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def cost(usage, prices):
+def cost(usage: dict[str, Any] | None, prices: dict[str, float] | None) -> float | None:
     if not usage or not prices:
         return None
     prompt = usage.get("prompt_tokens", 0)
@@ -227,7 +231,15 @@ def cost(usage, prices):
     ) / 1_000_000
 
 
-def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=None):
+def run_case(
+    command: list[str],
+    prompt: str,
+    pattern: str,
+    endpoint: str,
+    timeout: float,
+    fixture: str | None = None,
+    verify: list[str] | None = None,
+) -> dict[str, Any]:
     adapter = str(pathlib.Path(__file__).resolve().with_name("adapter.py"))
     args = [
         part.replace("{prompt}", prompt)
@@ -240,7 +252,7 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
     with tempfile.TemporaryDirectory(prefix="engine-bench-") as directory:
         if fixture:
             shutil.copytree(fixture, directory, dirs_exist_ok=True)
-        with subprocess.Popen(
+        with subprocess.Popen(  # noqa: S603 - comando do agente vem da config do operador
             args,
             cwd=directory,
             stdout=subprocess.PIPE,
@@ -249,7 +261,7 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
         ) as process:
             output = []
 
-            def collect():
+            def collect() -> None:
                 output.append(process.communicate())
 
             thread = threading.Thread(target=collect, daemon=True)
@@ -259,10 +271,8 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                 sample["cgroup_memory_bytes"] = cgroup_memory(process.pid)
                 samples.append(sample)
                 if time.monotonic() - before > timeout:
-                    try:
+                    with contextlib.suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
                     break
                 thread.join(0.2)
             thread.join()
@@ -278,7 +288,7 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                         if target.is_symlink() or target.exists():
                             target.unlink()
                         shutil.copyfile(original, target)
-                with subprocess.Popen(
+                with subprocess.Popen(  # noqa: S603 - comando de verificação da config do operador
                     verify,
                     cwd=directory,
                     stdout=subprocess.PIPE,
@@ -293,10 +303,8 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                             "stderr": err.decode(errors="replace"),
                         }
                     except subprocess.TimeoutExpired:
-                        try:
+                        with contextlib.suppress(ProcessLookupError):
                             os.killpg(check.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
                         check.communicate()
                         verification = {"exit_code": None, "error": "timeout"}
             workspace_bytes = 0
@@ -334,12 +342,12 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
             }
 
 
-def binary_version(name):
+def binary_version(name: str) -> str | None:
     executable = shutil.which(name)
     if not executable:
         return None
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - executável resolvido via shutil.which
             [executable, "--version"], capture_output=True, timeout=10, check=False
         )
         if result.returncode != 0:
@@ -349,7 +357,7 @@ def binary_version(name):
         return None
 
 
-def distribution(values):
+def distribution(values: list[float]) -> dict[str, float] | None:
     """Nearest-rank percentiles of observed samples, without interpolation."""
     if not values:
         return None
@@ -364,7 +372,7 @@ def distribution(values):
     }
 
 
-def summarize(results):
+def summarize(results: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     summary = {}
     for result in results:
         key = "/".join(str(result[k]) for k in ("mode", "agent", "task"))
@@ -438,8 +446,16 @@ def summarize(results):
 
 
 def run_attempt(
-    upstream, key, config, config_dir, mode, name, command, task, iteration
-):
+    upstream: str,
+    key: str,
+    config: dict[str, Any],
+    config_dir: pathlib.Path,
+    mode: str,
+    name: str,
+    command: list[str],
+    task: dict[str, Any],
+    iteration: int,
+) -> dict[str, Any]:
     # Each attempt owns a proxy so concurrent requests cannot mix usage or costs.
     proxy = UsageProxy(upstream, key, config.get("stream_usage", True))
     thread = threading.Thread(
@@ -484,7 +500,7 @@ def run_attempt(
     return result
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("config", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
@@ -500,7 +516,9 @@ def main():
         parser.error("concurrency must be an integer between 1 and 32")
     args.output.mkdir(parents=True, exist_ok=False)
 
-    def attempt(job):
+    def attempt(
+        job: tuple[str, str, list[str], dict[str, Any], int],
+    ) -> dict[str, Any]:
         mode, name, command, task, iteration = job
         return run_attempt(
             upstream,
@@ -564,8 +582,8 @@ def main():
                         "opencode": "opencode",
                     }.items()
                 },
-                "engine_revision": subprocess.run(
-                    ["git", "rev-parse", "HEAD"],
+                "engine_revision": subprocess.run(  # noqa: S603 - git resolvido via shutil.which
+                    [shutil.which("git") or "git", "rev-parse", "HEAD"],
                     cwd=pathlib.Path(__file__).resolve().parents[1],
                     capture_output=True,
                     text=True,

@@ -2,10 +2,12 @@
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -19,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--services", type=Path, required=True)
     parser.add_argument(
@@ -45,8 +47,8 @@ def main():
             f"VECTORA_OAUTH_SECRET={secrets.token_hex(32)}\n"
         )
         (root / ".dev.vars").chmod(0o600)
-        revision = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+        revision = subprocess.run(  # noqa: S603 - git resolvido via shutil.which
+            [shutil.which("git") or "git", "rev-parse", "HEAD"],
             cwd=services,
             check=True,
             capture_output=True,
@@ -77,8 +79,8 @@ def main():
         )
         state = root / "state"
 
-        def wrangle(*command):
-            subprocess.run(
+        def wrangle(*command: str) -> None:
+            subprocess.run(  # noqa: S603 - wrangler do checkout informado pelo operador
                 [str(wrangler), *command, "--local", "--persist-to", str(state)],
                 cwd=root,
                 env=env,
@@ -94,7 +96,10 @@ def main():
             secrets.token_hex(16),
             secrets.token_bytes(16),
         )
-        b64 = lambda value: base64.b64encode(value).decode()
+
+        def b64(value: bytes) -> str:
+            return base64.b64encode(value).decode()
+
         digest = f"pbkdf2$100000${b64(salt)}${b64(hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 100000))}"
         seed = root / "seed.sql"
         seed.write_text(
@@ -108,7 +113,7 @@ def main():
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
         with (root / "worker.log").open("w") as log:
-            worker = subprocess.Popen(
+            worker = subprocess.Popen(  # noqa: S603 - wrangler local do checkout informado
                 [
                     str(wrangler),
                     "dev",
@@ -131,7 +136,7 @@ def main():
                     if worker.poll() is not None:
                         raise RuntimeError("Worker local terminou antes de iniciar")
                     try:
-                        urllib.request.urlopen(url + "/auth/me", timeout=1).close()
+                        urllib.request.urlopen(url + "/auth/me", timeout=1).close()  # noqa: S310 - worker local em 127.0.0.1
                         break
                     except urllib.error.HTTPError as error:
                         if error.code == 401:
@@ -142,9 +147,9 @@ def main():
                 else:
                     raise RuntimeError("Worker local não iniciou")
                 jwk = json.loads(
-                    subprocess.check_output(
+                    subprocess.check_output(  # noqa: S603 - script fixo, sem entrada externa
                         [
-                            "node",
+                            shutil.which("node") or "node",
                             "-e",
                             "const c=require('node:crypto'); const k=c.generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey.export({format:'jwk'}); process.stdout.write(JSON.stringify(k));",
                         ],
@@ -155,7 +160,7 @@ def main():
                 )
                 # Only the public coordinates belong to the Services enrollment contract.
                 jwk = {key: jwk[key] for key in ("kty", "crv", "x", "y")}
-                request = urllib.request.Request(
+                request = urllib.request.Request(  # noqa: S310 - worker local em 127.0.0.1
                     url + "/engine-devices",
                     method="POST",
                     data=json.dumps(
@@ -166,7 +171,7 @@ def main():
                         "Content-Type": "application/json",
                     },
                 )
-                with urllib.request.urlopen(request, timeout=10) as response:
+                with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - worker local em 127.0.0.1
                     if response.status != 201:
                         raise RuntimeError("Falha ao registrar dispositivo local")
                 test_env = dict(
@@ -195,7 +200,7 @@ def main():
                         ]
                         if args.test_binary
                         else [
-                            "cargo",
+                            shutil.which("cargo") or "cargo",
                             "test",
                             "-p",
                             "vectora-engine",
@@ -208,22 +213,21 @@ def main():
                             "--test-threads=1",
                         ]
                     )
-                    result = subprocess.run(
+                    result = subprocess.run(  # noqa: S603 - binário de teste informado ou cargo do repo
                         command,
                         cwd=ROOT,
                         env=test_env,
                         capture_output=True,
                         text=True,
                         timeout=1800,
+                        check=False,
                     )
                     print(result.stdout, end="", flush=True)
                     if result.returncode or "1 passed; 0 failed" not in result.stdout:
                         raise RuntimeError(f"Falha em {test}: {result.stderr}")
             finally:
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(worker.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
                 try:
                     worker.wait(timeout=10)
                 except subprocess.TimeoutExpired:

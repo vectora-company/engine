@@ -69,4 +69,4 @@ elif agent == "opencode":
     argv = ["opencode", "run", "--model", "bench/" + model, prompt]
 else:
     raise SystemExit("unknown benchmark agent")
-os.execvpe(argv[0], argv, env)
+os.execvpe(argv[0], argv, env)  # noqa: S606 - argv fixo por agente conhecido, sem shell

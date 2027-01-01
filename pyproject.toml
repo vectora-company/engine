@@ -45,3 +45,5 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "utils/test_*.py" = ["ANN001", "ANN201", "ANN202", "S101", "S108", "PT018"]
 "bindings/python/tests/*.py" = ["S101"]
+"benchmarks/test_*.py" = ["S101"]
+"benchmarks/fixtures/**/test_*.py" = ["S101"]

@@ -2,6 +2,7 @@ import importlib.util
 import json
 import pathlib
 import unittest
+from typing import Any
 
 spec = importlib.util.spec_from_file_location(
     "compare", pathlib.Path(__file__).with_name("compare.py")
@@ -11,7 +12,7 @@ spec.loader.exec_module(compare)
 
 
 class BenchmarkTests(unittest.TestCase):
-    def test_common_mode_removes_tool_definitions(self):
+    def test_common_mode_removes_tool_definitions(self) -> None:
         body = json.dumps(
             {
                 "model": "test",
@@ -23,41 +24,41 @@ class BenchmarkTests(unittest.TestCase):
         path, cleaned, common = compare.prepare_proxy_request(
             "/common/v1/chat/completions", body
         )
-        self.assertTrue(common)
-        self.assertEqual(path, "/v1/chat/completions")
-        self.assertEqual(json.loads(cleaned), {"model": "test"})
+        assert common
+        assert path == "/v1/chat/completions"
+        assert json.loads(cleaned) == {"model": "test"}
         path, unchanged, common = compare.prepare_proxy_request(
             "/v1/chat/completions", body
         )
-        self.assertFalse(common)
-        self.assertEqual(unchanged, body)
+        assert not common
+        assert unchanged == body
 
-    def test_stream_usage_is_requested_only_when_enabled(self):
+    def test_stream_usage_is_requested_only_when_enabled(self) -> None:
         body = json.dumps({"stream": True, "stream_options": {"other": 1}}).encode()
         _, updated, _ = compare.prepare_proxy_request(
             "/v1/chat/completions", body, True
         )
-        self.assertEqual(
-            json.loads(updated)["stream_options"], {"other": 1, "include_usage": True}
-        )
+        assert json.loads(updated)["stream_options"] == {
+            "other": 1,
+            "include_usage": True,
+        }
         _, unchanged, _ = compare.prepare_proxy_request(
             "/v1/chat/completions", body, False
         )
-        self.assertNotIn("include_usage", json.loads(unchanged)["stream_options"])
+        assert "include_usage" not in json.loads(unchanged)["stream_options"]
 
-    def test_cache_is_not_billed_twice(self):
+    def test_cache_is_not_billed_twice(self) -> None:
         usage = {
             "prompt_tokens": 100,
             "completion_tokens": 10,
             "prompt_tokens_details": {"cached_tokens": 40},
         }
-        self.assertAlmostEqual(
-            compare.cost(usage, {"input": 2, "cache": 1, "output": 3}),
-            (60 * 2 + 40 + 10 * 3) / 1_000_000,
-        )
-        self.assertIsNone(compare.cost(None, None))
+        result = compare.cost(usage, {"input": 2, "cache": 1, "output": 3})
+        assert result is not None
+        assert abs(result - (60 * 2 + 40 + 10 * 3) / 1_000_000) < 1e-12
+        assert compare.cost(None, None) is None
 
-    def test_stream_usage_and_first_token(self):
+    def test_stream_usage_and_first_token(self) -> None:
         import time
 
         event = {"first_token_seconds": None, "usage": None}
@@ -69,18 +70,18 @@ class BenchmarkTests(unittest.TestCase):
         compare.ProxyHandler.inspect(
             b'{"usage":{"prompt_tokens":5},"choices":[]}', event, start
         )
-        self.assertIsNotNone(first)
-        self.assertEqual(event["first_token_seconds"], first)
-        self.assertEqual(event["usage"]["prompt_tokens"], 5)
+        assert first is not None
+        assert event["first_token_seconds"] == first
+        assert event["usage"]["prompt_tokens"] == 5
 
-    def test_command_runs_in_fresh_workspace(self):
+    def test_command_runs_in_fresh_workspace(self) -> None:
         result = compare.run_case(
             ["python3", "-c", "print(391)"], "", r"^391", "unused", 5
         )
-        self.assertTrue(result["approved"])
-        self.assertEqual(result["exit_code"], 0)
+        assert result["approved"]
+        assert result["exit_code"] == 0
 
-    def test_verification_runs_before_workspace_is_removed(self):
+    def test_verification_runs_before_workspace_is_removed(self) -> None:
         import tempfile
 
         with tempfile.TemporaryDirectory() as fixture:
@@ -100,12 +101,12 @@ class BenchmarkTests(unittest.TestCase):
                 fixture,
                 ["python3", "-m", "unittest", "discover"],
             )
-            self.assertFalse(result["approved"])
-            self.assertNotEqual(result["verification"]["exit_code"], 0)
+            assert not result["approved"]
+            assert result["verification"]["exit_code"] != 0
 
-    def test_summary_preserves_missing_metrics_and_distributions(self):
-        self.assertIsNone(compare.distribution([]))
-        self.assertEqual(compare.distribution(list(range(1, 21)))["p95"], 19)
+    def test_summary_preserves_missing_metrics_and_distributions(self) -> None:
+        assert compare.distribution([]) is None
+        assert compare.distribution(list(range(1, 21)))["p95"] == 19
         report = compare.summarize(
             [
                 {
@@ -129,21 +130,21 @@ class BenchmarkTests(unittest.TestCase):
                 }
             ]
         )["common/engine/test"]
-        self.assertEqual(report["failed_processes"], 1)
-        self.assertIsNone(report["distributions"]["pss_bytes"])
-        self.assertEqual(report["reported_usage"]["cached_input_tokens"], 4)
-        self.assertIsNone(report["cost_per_approved"])
+        assert report["failed_processes"] == 1
+        assert report["distributions"]["pss_bytes"] is None
+        assert report["reported_usage"]["cached_input_tokens"] == 4
+        assert report["cost_per_approved"] is None
 
-    def test_concurrent_attempts_have_independent_proxies(self):
+    def test_concurrent_attempts_have_independent_proxies(self) -> None:
         import http.server
         import threading
         from concurrent.futures import ThreadPoolExecutor
 
         class Upstream(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *_):
+            def log_message(self, *_: object) -> None:
                 pass
 
-            def do_POST(self):
+            def do_POST(self) -> None:
                 self.rfile.read(int(self.headers["Content-Length"]))
                 body = (
                     b'{"usage":{"prompt_tokens":3,"completion_tokens":2},"choices":[]}'
@@ -164,7 +165,7 @@ class BenchmarkTests(unittest.TestCase):
                 "import urllib.request; urllib.request.urlopen(urllib.request.Request('{endpoint}/chat/completions', data=b\"{}\")).read(); print(391)",
             ]
 
-            def attempt(index):
+            def attempt(index: int) -> dict[str, Any]:
                 return compare.run_attempt(
                     f"http://127.0.0.1:{server.server_port}",
                     "",
@@ -179,18 +180,16 @@ class BenchmarkTests(unittest.TestCase):
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 rows = list(pool.map(attempt, range(5)))
-            self.assertTrue(
-                all(row["approved"] and len(row["requests"]) == 1 for row in rows)
-            )
-            self.assertTrue(
-                all(row["requests"][0]["usage"]["prompt_tokens"] == 3 for row in rows)
+            assert all(row["approved"] and len(row["requests"]) == 1 for row in rows)
+            assert all(
+                row["requests"][0]["usage"]["prompt_tokens"] == 3 for row in rows
             )
         finally:
             server.shutdown()
             server.server_close()
             thread.join()
 
-    def test_agent_environment_excludes_operator_secrets(self):
+    def test_agent_environment_excludes_operator_secrets(self) -> None:
         import os
         import subprocess
         import sys
@@ -208,9 +207,9 @@ class BenchmarkTests(unittest.TestCase):
                 PATH=str(root) + os.pathsep + os.environ["PATH"],
                 BENCH_MODEL="test",
                 BENCH_API_KEY="operator-secret",
-                OTHER_SECRET="hidden",
+                OTHER_SECRET="hidden",  # noqa: S106 - segredo falso para testar isolamento de ambiente
             )
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S603 - sys.executable e adapter do próprio repo
                 [
                     sys.executable,
                     str(pathlib.Path(compare.__file__).with_name("adapter.py")),
@@ -227,16 +226,16 @@ class BenchmarkTests(unittest.TestCase):
                 timeout=10,
             )
             actual = json.loads(result.stdout)
-            self.assertNotIn("BENCH_API_KEY", actual)
-            self.assertNotIn("OTHER_SECRET", actual)
-            self.assertEqual(actual["ENGINE_API_KEY"], "benchmark-proxy")
+            assert "BENCH_API_KEY" not in actual
+            assert "OTHER_SECRET" not in actual
+            assert actual["ENGINE_API_KEY"] == "benchmark-proxy"
 
-    def test_example_configuration(self):
+    def test_example_configuration(self) -> None:
         config = json.loads(
             pathlib.Path(__file__).with_name("example.json").read_text()
         )
-        self.assertEqual(set(config["agents"]), {"engine", "goose", "opencode"})
-        self.assertGreaterEqual(config["repetitions"], 5)
+        assert set(config["agents"]) == {"engine", "goose", "opencode"}
+        assert config["repetitions"] >= 5
 
 
 if __name__ == "__main__":
