@@ -430,98 +430,6 @@ impl ChatRequest {
     }
 }
 
-#[cfg(test)]
-mod request_boundary_tests {
-    use super::*;
-
-    fn request_with(part: ContentPart) -> ChatRequest {
-        let mut request = ChatRequest::new("model", vec![Message::text(MessageRole::User, "")]);
-        request.messages[0].content = MessageContent::Parts(vec![part]);
-        request
-    }
-
-    fn png_inline() -> ContentPart {
-        ContentPart::Inline(InlineMedia {
-            kind: MediaKind::Image,
-            mime_type: "image/jpeg".into(),
-            name: "pixel.jpg".into(),
-            data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8V8AAAAASUVORK5CYII=".into(),
-        })
-    }
-
-    #[test]
-    fn persistable_request_rejects_inline_bytes_and_data_urls() {
-        assert!(PersistableChatRequest::new(request_with(png_inline())).is_err());
-        assert!(
-            PersistableChatRequest::new(request_with(ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: "data:image/png;base64,iVBORw0KGgo=".into(),
-                    detail: None
-                },
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn ephemeral_request_enforces_aggregate_bytes_and_asset_count() {
-        let mut request = request_with(png_inline());
-        request.messages[0].content = MessageContent::Parts(vec![png_inline(), png_inline()]);
-        let mut request = EphemeralChatRequest::new(request);
-        assert!(request.validate_with_limits(1024, Some(1), None).is_err());
-
-        let mut request = EphemeralChatRequest::new(request_with(png_inline()));
-        assert!(request.validate_with_limits(1024, None, Some(0)).is_err());
-
-        let mut request = request_with(png_inline());
-        request.messages[0].content = MessageContent::Parts(vec![png_inline(), png_inline()]);
-        let mut request = EphemeralChatRequest::new(request);
-        assert!(request.validate_with_limits(1024, None, Some(1)).is_err());
-    }
-
-    #[test]
-    fn ephemeral_request_validates_bytes_and_canonicalizes_mime() {
-        let mut request = EphemeralChatRequest::new(request_with(png_inline()));
-        request.validate(1024).unwrap();
-        let MessageContent::Parts(parts) = &request.messages[0].content else {
-            panic!()
-        };
-        let ContentPart::Inline(media) = &parts[0] else {
-            panic!()
-        };
-        assert_eq!(media.mime_type, "image/png");
-    }
-
-    #[test]
-    fn ephemeral_request_rejects_wrong_category_and_oversize_payload() {
-        let mut wrong_kind =
-            EphemeralChatRequest::new(request_with(ContentPart::Inline(InlineMedia {
-                kind: MediaKind::Audio,
-                mime_type: "audio/wav".into(),
-                name: "x".into(),
-                data_base64: "aGVsbG8=".into(),
-            })));
-        assert!(wrong_kind.validate(1024).is_err());
-        let mut oversized = EphemeralChatRequest::new(request_with(png_inline()));
-        assert!(oversized.validate(1).is_err());
-    }
-
-    #[test]
-    fn ephemeral_data_urls_are_decoded_and_mime_checked() {
-        let part = ContentPart::ImageUrl { image_url: ImageUrl {
-            url: "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8V8AAAAASUVORK5CYII=".into(), detail: None,
-        }};
-        let mut request = EphemeralChatRequest::new(request_with(part));
-        request.validate(1024).unwrap();
-        let MessageContent::Parts(parts) = &request.messages[0].content else {
-            panic!()
-        };
-        let ContentPart::ImageUrl { image_url } = &parts[0] else {
-            panic!()
-        };
-        assert!(image_url.url.starts_with("data:image/png;base64,"));
-    }
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -623,5 +531,98 @@ impl ChatEvent {
             contract_version: CHAT_CONTRACT_VERSION,
             event,
         }
+    }
+}
+
+#[cfg(test)]
+mod request_boundary_tests {
+    use super::*;
+
+    fn request_with(part: ContentPart) -> ChatRequest {
+        let mut request = ChatRequest::new("model", vec![Message::text(MessageRole::User, "")]);
+        request.messages[0].content = MessageContent::Parts(vec![part]);
+        request
+    }
+
+    fn png_inline() -> ContentPart {
+        ContentPart::Inline(InlineMedia {
+            kind: MediaKind::Image,
+            mime_type: "image/jpeg".into(),
+            name: "pixel.jpg".into(),
+            data_base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8V8AAAAASUVORK5CYII=".into(),
+        })
+    }
+
+    #[test]
+    fn persistable_request_rejects_inline_bytes_and_data_urls() {
+        assert!(PersistableChatRequest::new(request_with(png_inline())).is_err());
+        assert!(
+            PersistableChatRequest::new(request_with(ContentPart::ImageUrl {
+                image_url: ImageUrl {
+                    url: "data:image/png;base64,iVBORw0KGgo=".into(),
+                    detail: None
+                },
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ephemeral_request_enforces_aggregate_bytes_and_asset_count() {
+        let mut request = request_with(png_inline());
+        request.messages[0].content = MessageContent::Parts(vec![png_inline(), png_inline()]);
+        let mut request = EphemeralChatRequest::new(request);
+        assert!(request.validate_with_limits(1024, Some(1), None).is_err());
+
+        let mut request = EphemeralChatRequest::new(request_with(png_inline()));
+        assert!(request.validate_with_limits(1024, None, Some(0)).is_err());
+
+        let mut request = request_with(png_inline());
+        request.messages[0].content = MessageContent::Parts(vec![png_inline(), png_inline()]);
+        let mut request = EphemeralChatRequest::new(request);
+        assert!(request.validate_with_limits(1024, None, Some(1)).is_err());
+    }
+
+    #[test]
+    fn ephemeral_request_validates_bytes_and_canonicalizes_mime() {
+        let mut request = EphemeralChatRequest::new(request_with(png_inline()));
+        request.validate(1024).unwrap();
+        let MessageContent::Parts(parts) = &request.messages[0].content else {
+            panic!()
+        };
+        let ContentPart::Inline(media) = &parts[0] else {
+            panic!()
+        };
+        assert_eq!(media.mime_type, "image/png");
+    }
+
+    #[test]
+    fn ephemeral_request_rejects_wrong_category_and_oversize_payload() {
+        let mut wrong_kind =
+            EphemeralChatRequest::new(request_with(ContentPart::Inline(InlineMedia {
+                kind: MediaKind::Audio,
+                mime_type: "audio/wav".into(),
+                name: "x".into(),
+                data_base64: "aGVsbG8=".into(),
+            })));
+        assert!(wrong_kind.validate(1024).is_err());
+        let mut oversized = EphemeralChatRequest::new(request_with(png_inline()));
+        assert!(oversized.validate(1).is_err());
+    }
+
+    #[test]
+    fn ephemeral_data_urls_are_decoded_and_mime_checked() {
+        let part = ContentPart::ImageUrl { image_url: ImageUrl {
+            url: "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8V8AAAAASUVORK5CYII=".into(), detail: None,
+        }};
+        let mut request = EphemeralChatRequest::new(request_with(part));
+        request.validate(1024).unwrap();
+        let MessageContent::Parts(parts) = &request.messages[0].content else {
+            panic!()
+        };
+        let ContentPart::ImageUrl { image_url } = &parts[0] else {
+            panic!()
+        };
+        assert!(image_url.url.starts_with("data:image/png;base64,"));
     }
 }
