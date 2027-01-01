@@ -8,6 +8,8 @@
 /// Version of this crate's public package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use engine_core::registry;
+
 pub mod acp;
 pub mod chat;
 pub mod context_window;

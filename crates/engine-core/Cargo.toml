@@ -1,0 +1,14 @@
+[package]
+name = "engine-core"
+version.workspace = true
+description = "Núcleo da Engine: registro de módulos e capacidades"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lib]
+path = "src/lib.rs"

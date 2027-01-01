@@ -13,6 +13,8 @@ O workspace organiza quatro domínios principais no core:
 | Harness      | `src/harness.rs`, `src/harness/` | Identidade de run, lifecycle, eventos, dispatch/policy, coordenação modelo/tool e avaliação de verificação.                |
 | Storage      | `src/storage.rs`, `src/storage/` | Catálogo de capabilities, ledger e stores SQLite, projeção PostgreSQL e adapters vetoriais, de mensageria e graph.         |
 
+O crate `crates/engine-core` é a crate principal: guarda o registro de módulos e capacidades (`ModuleDescriptor`, `Capability`, `Registry`), sem importar os módulos. Cada módulo declara capacidades com estado (implementada, parcial ou ausente) e versão de contrato; estado no registro é declaração de contrato, não disponibilidade em runtime. Os módulos internos atuais ainda vivem em `crates/vectora-engine`, que reexporta o registro; a quebra deles em crates próprias segue esse mapa.
+
 Os bindings são fachadas nativas e não runtimes alternativos. A CLI reutiliza APIs do core, mas mantém seu fluxo de configuração e sua interação próprios.
 
 ## Frameworks Rust e runtime assíncrono
