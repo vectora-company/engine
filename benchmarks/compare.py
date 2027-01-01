@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Linux process-tree benchmark runner with an OpenAI-compatible usage proxy."""
+
 import argparse
 import http.server
 import json
@@ -22,8 +23,11 @@ def process_tree(root):
     for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
         try:
             raw = path.read_text()
-            fields = raw[raw.rfind(")") + 2:].split()
-            processes[int(path.parent.name)] = (int(fields[1]), int(fields[11]) + int(fields[12]))
+            fields = raw[raw.rfind(")") + 2 :].split()
+            processes[int(path.parent.name)] = (
+                int(fields[1]),
+                int(fields[11]) + int(fields[12]),
+            )
         except (OSError, ValueError, IndexError):
             continue
     selected = {root}
@@ -41,31 +45,43 @@ def process_tree(root):
         base = pathlib.Path("/proc") / str(pid)
         try:
             status = (base / "status").read_text()
-            match = re.search(r"^VmRSS:\s+(\d+)", status, re.M)
+            match = re.search(r"^VmRSS:\s+(\d+)", status, re.MULTILINE)
             rss += int(match.group(1)) * 1024 if match else 0
             rollup = (base / "smaps_rollup").read_text()
-            match = re.search(r"^Pss:\s+(\d+)", rollup, re.M)
+            match = re.search(r"^Pss:\s+(\d+)", rollup, re.MULTILINE)
             pss += int(match.group(1)) * 1024 if match else 0
         except OSError:
             pss_available = False
         try:
-            io = dict(line.split(": ", 1) for line in (base / "io").read_text().splitlines())
+            io = dict(
+                line.split(": ", 1) for line in (base / "io").read_text().splitlines()
+            )
             read += int(io.get("read_bytes", 0))
             written += int(io.get("write_bytes", 0))
         except (OSError, ValueError):
             pass
-    return dict(rss_bytes=rss, pss_bytes=pss if pss_available else None,
-                cpu_ticks=ticks, read_bytes=read, written_bytes=written)
+    return dict(
+        rss_bytes=rss,
+        pss_bytes=pss if pss_available else None,
+        cpu_ticks=ticks,
+        read_bytes=read,
+        written_bytes=written,
+    )
 
 
 def cgroup_memory(root):
     try:
-        entry = next(line for line in pathlib.Path(f"/proc/{root}/cgroup").read_text().splitlines()
-                     if line.startswith("0::"))
+        entry = next(
+            line
+            for line in pathlib.Path(f"/proc/{root}/cgroup").read_text().splitlines()
+            if line.startswith("0::")
+        )
         relative = pathlib.PurePosixPath(entry[3:]).relative_to("/")
         if ".." in relative.parts:
             return None
-        return int((pathlib.Path("/sys/fs/cgroup") / relative / "memory.current").read_text())
+        return int(
+            (pathlib.Path("/sys/fs/cgroup") / relative / "memory.current").read_text()
+        )
     except (OSError, ValueError, StopIteration):
         return None
 
@@ -92,7 +108,13 @@ def prepare_proxy_request(path, body, stream_usage=False):
         if not isinstance(data, dict):
             raise ValueError("invalid completion request")
         if common:
-            for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
+            for field in (
+                "tools",
+                "tool_choice",
+                "parallel_tool_calls",
+                "functions",
+                "function_call",
+            ):
                 data.pop(field, None)
         if stream_usage and data.get("stream"):
             options = data.get("stream_options") or {}
@@ -121,17 +143,25 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         body = self.rfile.read(length) if length else None
         try:
-            path, body, common = prepare_proxy_request(self.path, body, self.server.stream_usage)
+            path, body, common = prepare_proxy_request(
+                self.path, body, self.server.stream_usage
+            )
         except (ValueError, UnicodeError):
             self.send_error(400)
             return
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
         if self.server.key:
             headers["Authorization"] = "Bearer " + self.server.key
-        request = urllib.request.Request(self.server.upstream + path,
-                                         data=body, headers=headers, method=self.command)
-        event = {"method": self.command, "path": path.split("?")[0], "common": common, "usage": None,
-                 "first_token_seconds": None}
+        request = urllib.request.Request(
+            self.server.upstream + path, data=body, headers=headers, method=self.command
+        )
+        event = {
+            "method": self.command,
+            "path": path.split("?")[0],
+            "common": common,
+            "usage": None,
+            "first_token_seconds": None,
+        }
         try:
             try:
                 response = urllib.request.urlopen(request, timeout=600)
@@ -174,7 +204,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 event["usage"] = obj["usage"]
             for choice in obj.get("choices", []):
                 delta = choice.get("delta", choice.get("message", {}))
-                if any(delta.get(k) for k in ("content", "tool_calls", "reasoning_content")):
+                if any(
+                    delta.get(k) for k in ("content", "tool_calls", "reasoning_content")
+                ):
                     if event["first_token_seconds"] is None:
                         event["first_token_seconds"] = time.monotonic() - started
         except (ValueError, AttributeError, TypeError):
@@ -188,24 +220,38 @@ def cost(usage, prices):
     output = usage.get("completion_tokens", 0)
     cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0)
     cached = min(max(cached or 0, 0), prompt)
-    return ((prompt - cached) * prices["input"] + cached * prices["cache"]
-            + output * prices["output"]) / 1_000_000
+    return (
+        (prompt - cached) * prices["input"]
+        + cached * prices["cache"]
+        + output * prices["output"]
+    ) / 1_000_000
 
 
 def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=None):
     adapter = str(pathlib.Path(__file__).resolve().with_name("adapter.py"))
-    args = [part.replace("{prompt}", prompt).replace("{endpoint}", endpoint).replace("{adapter}", adapter)
-            for part in command]
+    args = [
+        part.replace("{prompt}", prompt)
+        .replace("{endpoint}", endpoint)
+        .replace("{adapter}", adapter)
+        for part in command
+    ]
     before = time.monotonic()
     samples = []
     with tempfile.TemporaryDirectory(prefix="engine-bench-") as directory:
         if fixture:
             shutil.copytree(fixture, directory, dirs_exist_ok=True)
-        with subprocess.Popen(args, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              start_new_session=True) as process:
+        with subprocess.Popen(
+            args,
+            cwd=directory,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as process:
             output = []
+
             def collect():
                 output.append(process.communicate())
+
             thread = threading.Thread(target=collect, daemon=True)
             thread.start()
             while thread.is_alive():
@@ -232,12 +278,20 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                         if target.is_symlink() or target.exists():
                             target.unlink()
                         shutil.copyfile(original, target)
-                with subprocess.Popen(verify, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                      start_new_session=True) as check:
+                with subprocess.Popen(
+                    verify,
+                    cwd=directory,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                ) as check:
                     try:
                         out, err = check.communicate(timeout=min(timeout, 60))
-                        verification = {"exit_code": check.returncode, "stdout": out.decode(errors="replace"),
-                                        "stderr": err.decode(errors="replace")}
+                        verification = {
+                            "exit_code": check.returncode,
+                            "stdout": out.decode(errors="replace"),
+                            "stderr": err.decode(errors="replace"),
+                        }
                     except subprocess.TimeoutExpired:
                         try:
                             os.killpg(check.pid, signal.SIGKILL)
@@ -247,7 +301,9 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                         verification = {"exit_code": None, "error": "timeout"}
             workspace_bytes = 0
             for root, directories, files in os.walk(directory, followlinks=False):
-                directories[:] = [name for name in directories if name != ".benchmark-home"]
+                directories[:] = [
+                    name for name in directories if name != ".benchmark-home"
+                ]
                 for name in files:
                     if name == ".engine-benchmark.json":
                         continue
@@ -257,13 +313,25 @@ def run_case(command, prompt, pattern, endpoint, timeout, fixture=None, verify=N
                             workspace_bytes += path.stat().st_size
                     except OSError:
                         pass
-            approved = process.returncode == 0 and bool(re.search(pattern, text, re.S))
+            approved = process.returncode == 0 and bool(
+                re.search(pattern, text, re.DOTALL)
+            )
             if verify:
-                approved = approved and verification is not None and verification["exit_code"] == 0
-            return {"exit_code": process.returncode, "duration_seconds": duration,
-                    "approved": approved, "verification": verification,
-                    "stdout": text, "stderr": stderr.decode(errors="replace"), "samples": samples,
-                    "workspace_bytes": workspace_bytes}
+                approved = (
+                    approved
+                    and verification is not None
+                    and verification["exit_code"] == 0
+                )
+            return {
+                "exit_code": process.returncode,
+                "duration_seconds": duration,
+                "approved": approved,
+                "verification": verification,
+                "stdout": text,
+                "stderr": stderr.decode(errors="replace"),
+                "samples": samples,
+                "workspace_bytes": workspace_bytes,
+            }
 
 
 def binary_version(name):
@@ -271,7 +339,9 @@ def binary_version(name):
     if not executable:
         return None
     try:
-        result = subprocess.run([executable, "--version"], capture_output=True, timeout=10, check=False)
+        result = subprocess.run(
+            [executable, "--version"], capture_output=True, timeout=10, check=False
+        )
         if result.returncode != 0:
             return None
         return (result.stdout + result.stderr).decode(errors="replace").strip()[:1024]
@@ -284,9 +354,14 @@ def distribution(values):
     if not values:
         return None
     import math
+
     ordered = sorted(values)
-    return {"min": ordered[0], "p50": statistics.median(ordered),
-            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1], "max": ordered[-1]}
+    return {
+        "min": ordered[0],
+        "p50": statistics.median(ordered),
+        "p95": ordered[math.ceil(0.95 * len(ordered)) - 1],
+        "max": ordered[-1],
+    }
 
 
 def summarize(results):
@@ -299,51 +374,90 @@ def summarize(results):
         approved = sum(r["approved"] for r in rows)
         durations = [r["duration_seconds"] for r in rows if "duration_seconds" in r]
         costs = [r["cost"] for r in rows if r.get("cost") is not None]
-        peaks = [max((s["rss_bytes"] for s in r.get("samples", [])), default=0) for r in rows]
-        first = [e["first_token_seconds"] for r in rows for e in r.get("requests", [])
-                 if e.get("first_token_seconds") is not None]
+        peaks = [
+            max((s["rss_bytes"] for s in r.get("samples", [])), default=0) for r in rows
+        ]
+        first = [
+            e["first_token_seconds"]
+            for r in rows
+            for e in r.get("requests", [])
+            if e.get("first_token_seconds") is not None
+        ]
         metrics = {}
-        for field in ("pss_bytes", "cgroup_memory_bytes", "cpu_ticks", "read_bytes", "written_bytes"):
+        for field in (
+            "pss_bytes",
+            "cgroup_memory_bytes",
+            "cpu_ticks",
+            "read_bytes",
+            "written_bytes",
+        ):
             observed = []
             for row in rows:
-                samples = [s[field] for s in row.get("samples", []) if s.get(field) is not None]
+                samples = [
+                    s[field] for s in row.get("samples", []) if s.get(field) is not None
+                ]
                 if samples:
                     observed.append(max(samples))
             metrics[field] = distribution(observed)
-        usage = [e["usage"] for r in rows for e in r.get("requests", []) if e.get("usage")]
-        report[key] = {"attempts": len(rows), "approved": approved,
-                       "failed_processes": sum(r.get("exit_code", 1) != 0 for r in rows),
-                       "median_seconds": statistics.median(durations) if durations else None,
-                       "median_peak_rss_bytes": statistics.median(peaks),
-                       "median_first_token_seconds": statistics.median(first) if first else None,
-                       "distributions": {"seconds": distribution(durations),
-                                         "peak_rss_bytes": distribution(peaks),
-                                         "workspace_bytes": distribution([r["workspace_bytes"] for r in rows if "workspace_bytes" in r]),
-                                         "first_token_seconds": distribution(first),
-                                         **metrics},
-                       "reported_usage": {
-                           "requests": len(usage),
-                           "input_tokens": sum(u.get("prompt_tokens", 0) for u in usage),
-                           "output_tokens": sum(u.get("completion_tokens", 0) for u in usage),
-                           "cached_input_tokens": sum((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0 for u in usage)
-                       },
-                       "cost_per_attempt": sum(costs) / len(rows) if len(costs) == len(rows) else None,
-                       "cost_per_approved": sum(costs) / approved if approved and len(costs) == len(rows) else None}
+        usage = [
+            e["usage"] for r in rows for e in r.get("requests", []) if e.get("usage")
+        ]
+        report[key] = {
+            "attempts": len(rows),
+            "approved": approved,
+            "failed_processes": sum(r.get("exit_code", 1) != 0 for r in rows),
+            "median_seconds": statistics.median(durations) if durations else None,
+            "median_peak_rss_bytes": statistics.median(peaks),
+            "median_first_token_seconds": statistics.median(first) if first else None,
+            "distributions": {
+                "seconds": distribution(durations),
+                "peak_rss_bytes": distribution(peaks),
+                "workspace_bytes": distribution(
+                    [r["workspace_bytes"] for r in rows if "workspace_bytes" in r]
+                ),
+                "first_token_seconds": distribution(first),
+                **metrics,
+            },
+            "reported_usage": {
+                "requests": len(usage),
+                "input_tokens": sum(u.get("prompt_tokens", 0) for u in usage),
+                "output_tokens": sum(u.get("completion_tokens", 0) for u in usage),
+                "cached_input_tokens": sum(
+                    (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+                    for u in usage
+                ),
+            },
+            "cost_per_attempt": sum(costs) / len(rows)
+            if len(costs) == len(rows)
+            else None,
+            "cost_per_approved": sum(costs) / approved
+            if approved and len(costs) == len(rows)
+            else None,
+        }
     return report
 
 
-def run_attempt(upstream, key, config, config_dir, mode, name, command, task, iteration):
+def run_attempt(
+    upstream, key, config, config_dir, mode, name, command, task, iteration
+):
     # Each attempt owns a proxy so concurrent requests cannot mix usage or costs.
     proxy = UsageProxy(upstream, key, config.get("stream_usage", True))
-    thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread = threading.Thread(
+        target=proxy.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
     thread.start()
     endpoint = f"http://127.0.0.1:{proxy.server_port}/v1"
     try:
         try:
-            result = run_case(command, task["prompt"], task["pattern"], endpoint,
-                              config.get("timeout_seconds", 600),
-                              str(config_dir / task["fixture"]) if task.get("fixture") else None,
-                              task.get("verify"))
+            result = run_case(
+                command,
+                task["prompt"],
+                task["pattern"],
+                endpoint,
+                config.get("timeout_seconds", 600),
+                str(config_dir / task["fixture"]) if task.get("fixture") else None,
+                task.get("verify"),
+            )
         except OSError as error:
             result = {"approved": False, "error": type(error).__name__}
         with proxy.lock:
@@ -352,11 +466,21 @@ def run_attempt(upstream, key, config, config_dir, mode, name, command, task, it
         proxy.shutdown()
         proxy.server_close()
         thread.join()
-    costs = [cost(e.get("usage"), config.get("prices")) for e in events
-             if e["method"] == "POST" and "completion" in e["path"]]
-    result.update(agent=name, mode=mode, task=task["id"], repetition=iteration,
-                  requests=events, cost=sum(c for c in costs if c is not None)
-                  if costs and all(c is not None for c in costs) else None)
+    costs = [
+        cost(e.get("usage"), config.get("prices"))
+        for e in events
+        if e["method"] == "POST" and "completion" in e["path"]
+    ]
+    result.update(
+        agent=name,
+        mode=mode,
+        task=task["id"],
+        repetition=iteration,
+        requests=events,
+        cost=sum(c for c in costs if c is not None)
+        if costs and all(c is not None for c in costs)
+        else None,
+    )
     return result
 
 
@@ -378,16 +502,28 @@ def main():
 
     def attempt(job):
         mode, name, command, task, iteration = job
-        return run_attempt(upstream, key, config, args.config.parent, mode, name,
-                           command, task, iteration)
+        return run_attempt(
+            upstream,
+            key,
+            config,
+            args.config.parent,
+            mode,
+            name,
+            command,
+            task,
+            iteration,
+        )
 
-    jobs = [(mode, name, commands[mode], task, iteration)
-            for mode in ("common", "default")
-            for name, commands in config["agents"].items()
-            for task in config["tasks"]
-            if mode in task.get("modes", ["common", "default"])
-            for iteration in range(repetitions)]
+    jobs = [
+        (mode, name, commands[mode], task, iteration)
+        for mode in ("common", "default")
+        for name, commands in config["agents"].items()
+        for task in config["tasks"]
+        if mode in task.get("modes", ["common", "default"])
+        for iteration in range(repetitions)
+    ]
     from concurrent.futures import ThreadPoolExecutor, as_completed
+
     results = []
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         futures = {pool.submit(attempt, job): job for job in jobs}
@@ -396,27 +532,53 @@ def main():
             try:
                 result = future.result()
             except Exception as error:
-                result = {"agent": name, "mode": mode, "task": task["id"],
-                          "repetition": iteration, "approved": False,
-                          "error": type(error).__name__}
+                result = {
+                    "agent": name,
+                    "mode": mode,
+                    "task": task["id"],
+                    "repetition": iteration,
+                    "approved": False,
+                    "error": type(error).__name__,
+                }
             results.append(result)
             with (args.output / "results.jsonl").open("a") as file:
                 file.write(json.dumps(result, ensure_ascii=False) + "\n")
     results.sort(key=lambda r: (r["mode"], r["agent"], r["task"], r["repetition"]))
     report = summarize(results)
     (args.output / "summary.json").write_text(json.dumps(report, indent=2))
-    (args.output / "environment.json").write_text(json.dumps(
-        {"platform": os.uname().sysname, "kernel": os.uname().release,
-         "clock_ticks": os.sysconf("SC_CLK_TCK"), "repetitions": repetitions,
-         "concurrency": concurrency,
-         "agents": list(config["agents"]), "tasks": [t["id"] for t in config["tasks"]],
-         "versions": {name: binary_version(binary) for name, binary in
-                      {"engine": "engine-cli", "goose": "goose", "opencode": "opencode"}.items()},
-         "engine_revision": subprocess.run(
-             ["git", "rev-parse", "HEAD"], cwd=pathlib.Path(__file__).resolve().parents[1],
-             capture_output=True, text=True, timeout=10, check=False
-         ).stdout.strip() or None,
-         "model": os.environ.get("BENCH_MODEL")}, indent=2) + "\n")
+    (args.output / "environment.json").write_text(
+        json.dumps(
+            {
+                "platform": os.uname().sysname,
+                "kernel": os.uname().release,
+                "clock_ticks": os.sysconf("SC_CLK_TCK"),
+                "repetitions": repetitions,
+                "concurrency": concurrency,
+                "agents": list(config["agents"]),
+                "tasks": [t["id"] for t in config["tasks"]],
+                "versions": {
+                    name: binary_version(binary)
+                    for name, binary in {
+                        "engine": "engine-cli",
+                        "goose": "goose",
+                        "opencode": "opencode",
+                    }.items()
+                },
+                "engine_revision": subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=pathlib.Path(__file__).resolve().parents[1],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                ).stdout.strip()
+                or None,
+                "model": os.environ.get("BENCH_MODEL"),
+            },
+            indent=2,
+        )
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

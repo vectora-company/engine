@@ -50,13 +50,13 @@ interrompe e inicia o processo local, grava durante a interrupção e verifica a
 reconciliação da outbox após o retorno. O controle aceita apenas operações
 fixas nos processos criados pelo script e exige um token efêmero.
 
-| Operação | Backend | Limite |
-| --- | --- | --- |
-| Ledger durável e recuperação | SQLite + PostgreSQL | SQLite é a autoridade; a projeção pode ficar pendente |
-| KV e filas | Redis, NATS JetStream | Watch Redis exige notificações; retenção limita replay |
-| Pub/sub | Redis, NATS Core | Entrega efêmera |
-| Vetores | LanceDB, Qdrant | Similaridade e filtros conforme o contrato; sem paridade de índices |
-| Graph | FalkorDB | Cypher limitado ao dialeto suportado; fora desta bateria |
+| Operação                     | Backend               | Limite                                                              |
+| ---------------------------- | --------------------- | ------------------------------------------------------------------- |
+| Ledger durável e recuperação | SQLite + PostgreSQL   | SQLite é a autoridade; a projeção pode ficar pendente               |
+| KV e filas                   | Redis, NATS JetStream | Watch Redis exige notificações; retenção limita replay              |
+| Pub/sub                      | Redis, NATS Core      | Entrega efêmera                                                     |
+| Vetores                      | LanceDB, Qdrant       | Similaridade e filtros conforme o contrato; sem paridade de índices |
+| Graph                        | FalkorDB              | Cypher limitado ao dialeto suportado; fora desta bateria            |
 
 A execução local de referência usou PostgreSQL 17.12, Redis 7.4.2, NATS
 2.11.8 e Qdrant 1.15.5. A disponibilidade desses serviços no ambiente do

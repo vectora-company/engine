@@ -6,17 +6,17 @@
 
 O processo lê o caminho TOML do primeiro argumento ou de `VECTORA_ENGINE_SERVER_CONFIG`. Variáveis de ambiente substituem os campos correspondentes do arquivo:
 
-| Variável | Campo TOML | Default |
-| --- | --- | --- |
-| `VECTORA_ENGINE_SERVER_BIND` | `bind` | `127.0.0.1:8787` |
-| `VECTORA_ENGINE_SERVER_SCOPE_ID` | `scope_id` | `vectora-engine-server` |
-| `VECTORA_ENGINE_SERVER_SQLITE_PATH` | `sqlite_path` | `engine-server.sqlite3` |
-| `VECTORA_ENGINE_SERVER_TOKEN` | `service_token` | obrigatório |
-| `VECTORA_ENGINE_SERVER_MAX_BODY_BYTES` | `max_body_bytes` | `1048576` |
-| `VECTORA_ENGINE_SERVER_MAX_CONCURRENT_RUNS` | `max_concurrent_runs` | `64` |
-| `VECTORA_ENGINE_SERVER_MAX_TOOL_CALLS` | `max_tool_calls_per_turn` | `32` |
-| `VECTORA_ENGINE_SERVER_PROVIDER_TIMEOUT_SECS` | `provider_timeout_secs` | `300` |
-| `VECTORA_ENGINE_SERVER_PROVIDER_ALLOWLIST` | providers/modelos permitidos | não definido; usa o TOML |
+| Variável                                      | Campo TOML                   | Default                  |
+| --------------------------------------------- | ---------------------------- | ------------------------ |
+| `VECTORA_ENGINE_SERVER_BIND`                  | `bind`                       | `127.0.0.1:8787`         |
+| `VECTORA_ENGINE_SERVER_SCOPE_ID`              | `scope_id`                   | `vectora-engine-server`  |
+| `VECTORA_ENGINE_SERVER_SQLITE_PATH`           | `sqlite_path`                | `engine-server.sqlite3`  |
+| `VECTORA_ENGINE_SERVER_TOKEN`                 | `service_token`              | obrigatório              |
+| `VECTORA_ENGINE_SERVER_MAX_BODY_BYTES`        | `max_body_bytes`             | `1048576`                |
+| `VECTORA_ENGINE_SERVER_MAX_CONCURRENT_RUNS`   | `max_concurrent_runs`        | `64`                     |
+| `VECTORA_ENGINE_SERVER_MAX_TOOL_CALLS`        | `max_tool_calls_per_turn`    | `32`                     |
+| `VECTORA_ENGINE_SERVER_PROVIDER_TIMEOUT_SECS` | `provider_timeout_secs`      | `300`                    |
+| `VECTORA_ENGINE_SERVER_PROVIDER_ALLOWLIST`    | providers/modelos permitidos | não definido; usa o TOML |
 
 Exemplo TOML:
 
@@ -58,15 +58,15 @@ As regras opcionais de decisão e seus endpoints estão descritos em [Modelos de
 
 O documento OpenAPI fica em `GET /openapi.json`. Erros do servidor usam JSON com `code`, mensagem segura e `request_id`. Endpoints de controle:
 
-| Método e rota | Comportamento |
-| --- | --- |
-| `POST /v1/runs` | Persiste admission/lifecycle, policy e loop antes de retornar `202`; chave idempotente e identidade precisam ser estáveis. |
-| `GET /v1/runs/{run_id}` | Retorna apenas IDs de correlação, estado, sequência e provider/modelo. |
-| `GET /v1/runs/{run_id}/events` | Reproduz eventos persistidos por SSE e continua consultando o log até um estado terminal. `Last-Event-ID` retoma após um evento armazenado; gaps são enviados com o nome `gap`. |
-| `POST /v1/runs/{run_id}/tool-results/{tool_call_id}` | Confere run, turno, call ID, tool, schema de saída, tamanho e efeito declarado pelo adapter antes de persistir e avançar o loop. Repetição idêntica é idempotente; conteúdo divergente conflita. |
-| `POST /v1/runs/{run_id}/reconcile/{tool_call_id}` | Registra o resultado de uma reconciliação feita pelo consumidor para uma chamada em `recovery_required`. Exige um `ToolResult` correlacionado com `effect_state` conhecido; não executa nem repete o adapter. |
-| `POST /v1/runs/{run_id}/approvals/{approval_id}` | Registra grant validado e limitado ao binding; recusa ou grant inválido não libera execução. |
-| `POST /v1/runs/{run_id}/cancel` | Persiste cancelamento local; chamada remota ou adapter possivelmente ativo leva a `recovery_required`. |
+| Método e rota                                        | Comportamento                                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/runs`                                      | Persiste admission/lifecycle, policy e loop antes de retornar `202`; chave idempotente e identidade precisam ser estáveis.                                                                                    |
+| `GET /v1/runs/{run_id}`                              | Retorna apenas IDs de correlação, estado, sequência e provider/modelo.                                                                                                                                        |
+| `GET /v1/runs/{run_id}/events`                       | Reproduz eventos persistidos por SSE e continua consultando o log até um estado terminal. `Last-Event-ID` retoma após um evento armazenado; gaps são enviados com o nome `gap`.                               |
+| `POST /v1/runs/{run_id}/tool-results/{tool_call_id}` | Confere run, turno, call ID, tool, schema de saída, tamanho e efeito declarado pelo adapter antes de persistir e avançar o loop. Repetição idêntica é idempotente; conteúdo divergente conflita.              |
+| `POST /v1/runs/{run_id}/reconcile/{tool_call_id}`    | Registra o resultado de uma reconciliação feita pelo consumidor para uma chamada em `recovery_required`. Exige um `ToolResult` correlacionado com `effect_state` conhecido; não executa nem repete o adapter. |
+| `POST /v1/runs/{run_id}/approvals/{approval_id}`     | Registra grant validado e limitado ao binding; recusa ou grant inválido não libera execução.                                                                                                                  |
+| `POST /v1/runs/{run_id}/cancel`                      | Persiste cancelamento local; chamada remota ou adapter possivelmente ativo leva a `recovery_required`.                                                                                                        |
 
 O request de run inclui `identity`, `request`, `provider`, `model`, `tools` e policy opcional. O provider e modelo são escolhidos apenas da allowlist configurada; endpoint, headers e credenciais não podem vir no request. Tool schemas são self-contained JSON Schema e os argumentos são validados pelo harness antes de serem incluídos em `tool_call_requested`.
 
@@ -96,7 +96,7 @@ O header `Idempotency-Key` precisa corresponder a `identity.idempotency_key` no 
   "request": {
     "contract_version": 1,
     "model": "gpt-4.1-mini",
-    "messages": [{"role": "user", "content": "Olá"}]
+    "messages": [{ "role": "user", "content": "Olá" }]
   },
   "provider": "openai",
   "model": "gpt-4.1-mini",
@@ -129,11 +129,11 @@ required = false
 
 As rotas abaixo exigem o bearer de serviço.
 
-| Rota | Conteúdo |
-| --- | --- |
-| `GET /v1/operations/status` | Contadores e duração agregada de admissão, provider, ferramentas e aprovações, tokens, custo informado pelo provider e recuperações. |
-| `GET /v1/operations/dependencies` | Estado dos probes por nome, duração e obrigatoriedade. |
-| `GET /v1/runs/{run_id}/operations` | Identidade da run, escopo, política, versão, flags e seleções de modelo persistidas. |
+| Rota                               | Conteúdo                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /v1/operations/status`        | Contadores e duração agregada de admissão, provider, ferramentas e aprovações, tokens, custo informado pelo provider e recuperações. |
+| `GET /v1/operations/dependencies`  | Estado dos probes por nome, duração e obrigatoriedade.                                                                               |
+| `GET /v1/runs/{run_id}/operations` | Identidade da run, escopo, política, versão, flags e seleções de modelo persistidas.                                                 |
 
 As métricas são locais ao processo e reiniciam com ele. Admissão é imediata, sem fila interna. Rejeições por capacidade são contadas separadamente. A duração de ferramenta e aprovação é medida enquanto o processo permanece ativo, portanto um reinício pode perder a amostra. O custo informado é somado quando o valor é válido. O contrato não identifica a moeda. A soma pode misturar unidades de providers diferentes e não deve ser usada como valor financeiro consolidado.
 

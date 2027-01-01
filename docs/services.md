@@ -263,7 +263,6 @@ concluída por este teste.
 Para o teste de login contra uma conta de teste já existente, configure também
 `VECTORA_TEST_SERVICES_EMAIL` com o email dessa conta.
 
-
 ## Migração do OAuth público
 
 O cliente Rust público usa `IntegrationOAuthClient::begin` e

@@ -32,9 +32,14 @@ def ready(port: int, process: subprocess.Popen[bytes], postgres: bool = False) -
         if process.poll() is not None:
             raise RuntimeError(f"Serviço terminou com código {process.returncode}")
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2) as connection:
+            with socket.create_connection(
+                ("127.0.0.1", port), timeout=0.2
+            ) as connection:
                 if postgres:
-                    payload = struct.pack("!I", 196608) + b"user\0engine_test\0database\0postgres\0\0"
+                    payload = (
+                        struct.pack("!I", 196608)
+                        + b"user\0engine_test\0database\0postgres\0\0"
+                    )
                     connection.sendall(struct.pack("!I", len(payload) + 4) + payload)
                     if connection.recv(1) != b"R":
                         time.sleep(0.1)
@@ -47,8 +52,11 @@ def ready(port: int, process: subprocess.Popen[bytes], postgres: bool = False) -
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--test-binary", type=Path,
-                        help="Executável de testes Rust já compilado para esta revisão")
+    parser.add_argument(
+        "--test-binary",
+        type=Path,
+        help="Executável de testes Rust já compilado para esta revisão",
+    )
     args = parser.parse_args()
     names = ("initdb", "postgres", "redis-server", "nats-server", "qdrant")
     binaries = {name: shutil.which(name) for name in names}
@@ -60,13 +68,32 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="engine-storage-") as directory:
         root = Path(directory)
         ports = {name: free_port() for name in ("postgres", "redis", "nats", "qdrant")}
-        base_env = {key: value for key, value in os.environ.items()
-                    if key in {"PATH", "HOME", "TMPDIR", "LANG", "RUSTUP_HOME", "CARGO_HOME", "LD_LIBRARY_PATH"}
-                    or key.startswith("LC_")}
+        base_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key
+            in {
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "LANG",
+                "RUSTUP_HOME",
+                "CARGO_HOME",
+                "LD_LIBRARY_PATH",
+            }
+            or key.startswith("LC_")
+        }
         for name in ("postgres", "redis-server", "nats-server", "qdrant"):
-            result = subprocess.run([binaries[name], "--version"], capture_output=True, text=True,
-                                    timeout=15, check=True)
-            print(f"{name}: {(result.stdout or result.stderr).strip()[:512]}", flush=True)
+            result = subprocess.run(
+                [binaries[name], "--version"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            print(
+                f"{name}: {(result.stdout or result.stderr).strip()[:512]}", flush=True
+            )
         pg_env = base_env.copy()
         # Some portable PostgreSQL distributions ship libraries beside bin/.
         lib = Path(binaries["postgres"]).resolve().parent.parent / "lib"
@@ -232,15 +259,29 @@ def main() -> None:
             env["VECTORA_TEST_RESTART_TOKEN"] = token
             for module in ("messaging", "resilient_ledger", "vector"):
                 test_filter = f"storage::{module}::tests"
-                command = ([str(args.test_binary.resolve()), test_filter, "--test-threads=1"]
-                           if args.test_binary else
-                           ["cargo", "test", "-p", "vectora-engine", "--lib", "--locked",
-                            test_filter, "--", "--test-threads=1"])
+                command = (
+                    [str(args.test_binary.resolve()), test_filter, "--test-threads=1"]
+                    if args.test_binary
+                    else [
+                        "cargo",
+                        "test",
+                        "-p",
+                        "vectora-engine",
+                        "--lib",
+                        "--locked",
+                        test_filter,
+                        "--",
+                        "--test-threads=1",
+                    ]
+                )
                 result = subprocess.run(
                     command,
                     cwd=ROOT,
                     env=env,
-                    check=True, capture_output=True, text=True, timeout=1800,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=1800,
                 )
                 print(result.stdout, end="", flush=True)
                 if not re.search(r"test result: ok\. [1-9]\d* passed", result.stdout):
