@@ -63,6 +63,8 @@ fn registry_capabilities_are_consistent() {
             assert_eq!(module.crate_name, Some("engine-core"));
         } else if module.name == "delegation" {
             assert_eq!(module.crate_name, Some("engine-delegation"));
+        } else if module.name == "llm" {
+            assert_eq!(module.crate_name, Some("engine-llm"));
         } else if module.name == "oauth" {
             assert_eq!(module.crate_name, Some("engine-oauth"));
         } else {

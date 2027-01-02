@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::chat::{MediaExecutionContext, MediaKind, MediaRef, classify, sha256_hex};
+use engine_media::{MediaExecutionContext, MediaKind, MediaRef, classify, sha256_hex};
 
 use super::{LlmError, http::ProviderHttpClient, http::ProviderHttpSettings};
 
@@ -292,13 +292,13 @@ fn extension(mime_type: &str) -> &'static str {
     }
 }
 
-fn map_media_error(error: crate::chat::MediaError) -> LlmError {
+fn map_media_error(error: engine_media::MediaError) -> LlmError {
     match error {
-        crate::chat::MediaError::TooLarge => LlmError::ResponseTooLarge,
-        crate::chat::MediaError::UnsupportedType | crate::chat::MediaError::Integrity => {
+        engine_media::MediaError::TooLarge => LlmError::ResponseTooLarge,
+        engine_media::MediaError::UnsupportedType | engine_media::MediaError::Integrity => {
             LlmError::InvalidResponse
         }
-        crate::chat::MediaError::Unavailable => {
+        engine_media::MediaError::Unavailable => {
             LlmError::InvalidConfiguration("media store does not support generated assets")
         }
     }
@@ -315,7 +315,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::chat::{CapabilityResolver, MediaError, MediaStore};
+    use engine_media::{CapabilityResolver, MediaError, MediaStore};
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/Vb8AAAAASUVORK5CYII=";
 

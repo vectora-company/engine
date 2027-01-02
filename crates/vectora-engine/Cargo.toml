@@ -14,6 +14,7 @@ candle = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
 [dependencies]
 engine-core = { version = "0.0.1", path = "../engine-core" }
 engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
+engine-llm = { version = "0.0.1", path = "../engine-llm" }
 engine-media = { version = "0.0.1", path = "../engine-media" }
 engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
 candle-core = { version = "0.11.1", optional = true }

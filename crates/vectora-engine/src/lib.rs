@@ -25,7 +25,7 @@ pub mod decisions;
 pub use engine_delegation as delegation;
 pub mod delegation_supervisor;
 pub mod harness;
-pub mod llm;
+pub use engine_llm as llm;
 pub mod mcp;
 pub use engine_oauth as oauth;
 pub mod services;
