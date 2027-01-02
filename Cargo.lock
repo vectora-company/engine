@@ -2384,6 +2384,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-media"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8145,6 +8158,7 @@ dependencies = [
  "candle-core",
  "candle-transformers",
  "engine-core",
+ "engine-media",
  "falkordb",
  "futures-core",
  "futures-util",

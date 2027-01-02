@@ -8,7 +8,7 @@ use serde::ser::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::media::{InlineMedia, MediaDecision, MediaKind, MediaPart, classify};
+use crate::media::{InlineMedia, MediaDecision, MediaKind, MediaPart, classify};
 
 pub const CHAT_CONTRACT_VERSION: u16 = 1;
 pub const EPHEMERAL_CHAT_REQUEST_CONTRACT_VERSION: u16 = 1;
@@ -47,7 +47,7 @@ impl ContentPart {
     /// enviam como arquivo: a forma textual ou uma nota, nunca os bytes.
     /// Devolve `None` para texto e imagem por URL, que têm caminho próprio.
     pub fn fallback_text(&self) -> Option<String> {
-        use super::media::MediaKind;
+        use crate::media::MediaKind;
         match self {
             Self::Text { .. } | Self::ImageUrl { .. } => None,
             Self::Image(media) => Some(media.textual_form(MediaKind::Image)),
@@ -134,7 +134,8 @@ impl ToolArguments {
         }
     }
 
-    pub(crate) fn wire_value(&self) -> String {
+    #[doc(hidden)]
+    pub fn wire_value(&self) -> String {
         match self {
             Self::Object { value } => {
                 serde_json::to_string(value).expect("JSON values are always serializable")
@@ -441,7 +442,8 @@ pub enum FinishReason {
 }
 
 impl FinishReason {
-    pub(crate) fn from_provider(value: &str) -> Self {
+    #[doc(hidden)]
+    pub fn from_provider(value: &str) -> Self {
         match value {
             "stop" => Self::Stop,
             "length" => Self::Length,
@@ -525,7 +527,8 @@ pub struct ChatEvent {
 }
 
 impl ChatEvent {
-    pub(crate) fn new(event: ChatEventKind) -> Self {
+    #[doc(hidden)]
+    pub fn new(event: ChatEventKind) -> Self {
         Self {
             contract_version: CHAT_CONTRACT_VERSION,
             event,

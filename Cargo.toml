@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/engine-core",
+  "crates/engine-media",
   "crates/vectora-engine",
   "crates/engine-cli",
   "crates/engine-server",

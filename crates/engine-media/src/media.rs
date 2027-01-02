@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::types::{ContentPart, ImageUrl};
+use crate::types::{ContentPart, ImageUrl};
 
 /// Tipo de mídia, decidido pelos bytes e não pelo MIME ou pela extensão.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -122,7 +122,8 @@ pub struct InlineMedia {
 }
 
 /// Verified, bounded bytes materialized only for an outbound media operation.
-pub(crate) struct MaterializedMedia {
+#[doc(hidden)]
+pub struct MaterializedMedia {
     pub kind: MediaKind,
     pub mime_type: String,
     pub name: String,
@@ -660,7 +661,8 @@ impl MediaExecutionContext {
     /// Materializes one consumer-owned audio/video asset for an operation
     /// such as batch transcription, enforcing the same integrity and budgets
     /// used by multimodal chat.
-    pub(crate) async fn materialize_transcription_asset(
+    #[doc(hidden)]
+    pub async fn materialize_transcription_asset(
         &self,
         media_ref: &MediaRef,
     ) -> Result<MaterializedMedia, MediaError> {
@@ -786,7 +788,7 @@ impl MediaExecutionContext {
     pub async fn prepare_request(
         &self,
         provider: &str,
-        request: super::ChatRequest,
+        request: crate::types::ChatRequest,
     ) -> PreparedRequest {
         let capabilities = self.resolver.resolve(provider, &request.model);
         self.prepare_request_with_capabilities(provider, request, capabilities)
@@ -798,7 +800,7 @@ impl MediaExecutionContext {
     pub async fn prepare_request_text_fallback(
         &self,
         provider: &str,
-        request: super::ChatRequest,
+        request: crate::types::ChatRequest,
     ) -> PreparedRequest {
         let unsupported = CapabilityState::Unsupported;
         self.prepare_request_with_capabilities(
@@ -818,29 +820,29 @@ impl MediaExecutionContext {
     async fn prepare_request_with_capabilities(
         &self,
         provider: &str,
-        mut request: super::ChatRequest,
+        mut request: crate::types::ChatRequest,
         capabilities: ModalityCapabilities,
     ) -> PreparedRequest {
         let start = request
             .messages
             .iter()
-            .rposition(|message| message.role == super::MessageRole::User)
+            .rposition(|message| message.role == crate::types::MessageRole::User)
             .unwrap_or(request.messages.len());
         let mut decisions = Vec::new();
         let mut budget = MediaBudget::new(self.max_total_media_bytes, self.max_media_parts);
         for (message_index, message) in request.messages.iter_mut().enumerate().skip(start) {
             if !matches!(
                 message.role,
-                super::MessageRole::User | super::MessageRole::Tool
+                crate::types::MessageRole::User | crate::types::MessageRole::Tool
             ) {
                 continue;
             }
-            let site = if message.role == super::MessageRole::Tool {
+            let site = if message.role == crate::types::MessageRole::Tool {
                 ContentSite::ToolResult
             } else {
                 ContentSite::UserMessage
             };
-            let super::MessageContent::Parts(parts) = &mut message.content else {
+            let crate::types::MessageContent::Parts(parts) = &mut message.content else {
                 continue;
             };
             let prepared = prepare_content_with_budget(
@@ -863,7 +865,7 @@ impl MediaExecutionContext {
             }));
         }
         PreparedRequest {
-            request: super::EphemeralChatRequest::new(request),
+            request: crate::types::EphemeralChatRequest::new(request),
             decisions,
         }
     }
@@ -872,7 +874,7 @@ impl MediaExecutionContext {
 /// A prepared request and redacted routing evidence for its media parts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedRequest {
-    pub request: super::EphemeralChatRequest,
+    pub request: crate::types::EphemeralChatRequest,
     pub decisions: Vec<MediaDecision>,
 }
 
@@ -901,13 +903,15 @@ pub struct MediaDecision {
     pub model: String,
 }
 
-pub(crate) fn has_native_media(decisions: &[MediaDecision]) -> bool {
+#[doc(hidden)]
+pub fn has_native_media(decisions: &[MediaDecision]) -> bool {
     decisions
         .iter()
         .any(|decision| matches!(decision.mode, MediaMode::Native | MediaMode::Image))
 }
 
-pub(crate) fn mark_text_retry(decisions: &mut [MediaDecision]) {
+#[doc(hidden)]
+pub fn mark_text_retry(decisions: &mut [MediaDecision]) {
     for decision in decisions {
         decision.reason = "provider rejeitou mídia; única nova tentativa em texto".to_owned();
     }
@@ -1386,7 +1390,7 @@ mod tests {
     #[tokio::test]
     async fn shared_media_contract_checks_digest() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/media-v1.json")).unwrap();
+            serde_json::from_str(include_str!("../../../tests/fixtures/media-v1.json")).unwrap();
         let data = STANDARD
             .decode(fixture["asset_base64"].as_str().unwrap())
             .unwrap();
@@ -1897,7 +1901,7 @@ mod tests {
 
     #[tokio::test]
     async fn media_budget_is_shared_across_user_and_tool_messages_in_turn() {
-        use super::super::{ChatRequest, Message, MessageContent, MessageRole};
+        use crate::types::{ChatRequest, Message, MessageContent, MessageRole};
 
         let mut store = MemoryStore::default();
         let first = ContentPart::Image(part(store.put("first", PNG), None, vec![]));
@@ -1983,7 +1987,7 @@ mod tests {
     async fn execution_context_prepares_only_the_current_user_turn() {
         use std::sync::Arc;
 
-        use super::super::{ChatRequest, Message, MessageContent, MessageRole};
+        use crate::types::{ChatRequest, Message, MessageContent, MessageRole};
 
         let mut store = MemoryStore::default();
         let mut old = store.put("old", PDF);
