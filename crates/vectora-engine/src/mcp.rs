@@ -161,12 +161,12 @@ pub trait HttpCredential: Send + Sync {
 }
 
 pub struct OAuthCredential<S> {
-    pub manager: std::sync::Arc<crate::oauth::OAuthManager<S>>,
-    pub scope: crate::oauth::CredentialScope,
+    pub manager: std::sync::Arc<engine_oauth::OAuthManager<S>>,
+    pub scope: engine_oauth::CredentialScope,
 }
 
 #[async_trait]
-impl<S: crate::oauth::TokenStore> HttpCredential for OAuthCredential<S> {
+impl<S: engine_oauth::TokenStore> HttpCredential for OAuthCredential<S> {
     async fn bearer(&self) -> Result<String, McpError> {
         self.manager
             .credential(&self.scope)

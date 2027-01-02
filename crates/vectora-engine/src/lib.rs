@@ -27,7 +27,7 @@ pub mod delegation_supervisor;
 pub mod harness;
 pub mod llm;
 pub mod mcp;
-pub mod oauth;
+pub use engine_oauth as oauth;
 pub mod services;
 pub mod skill_store;
 pub mod skills;

@@ -57,10 +57,12 @@ fn registry_capabilities_are_consistent() {
             "módulo sem capacidades: {}",
             module.name
         );
-        // Enquanto o módulo vive na fachada, `crate_name` é `None`; ele
-        // muda quando o módulo mudar de crate. O núcleo já tem a sua.
+        // Módulo extraído declara a crate dona; enquanto vive na
+        // fachada, `crate_name` é `None`.
         if module.name == "core" {
             assert_eq!(module.crate_name, Some("engine-core"));
+        } else if module.name == "oauth" {
+            assert_eq!(module.crate_name, Some("engine-oauth"));
         } else {
             assert_eq!(module.crate_name, None, "módulo {}", module.name);
         }
