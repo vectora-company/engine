@@ -13,14 +13,14 @@ pub const DELEGATION_CONTRACT_VERSION: u16 = 1;
 
 /// Descritor do módulo `delegation` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-delegation`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `delegation.tree-limits`: `DelegationTree, DelegationLimits, child_run_id`; teste `enforces_authority_and_cascades_cancel`.
 /// - `delegation.cost-settlement`: `DelegationTree (liquidação de custo)`; teste `settles_actual_cost_without_reusing_uncertain_reservations`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "delegation",
-    crate_name: None,
+    crate_name: Some("engine-delegation"),
     capabilities: &[
         Capability::implemented("delegation.tree-limits", 1),
         Capability::implemented("delegation.cost-settlement", 1),

@@ -2384,6 +2384,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-delegation"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "engine-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "engine-media"
 version = "0.0.1"
 dependencies = [
@@ -8177,6 +8188,7 @@ dependencies = [
  "candle-core",
  "candle-transformers",
  "engine-core",
+ "engine-delegation",
  "engine-media",
  "engine-oauth",
  "falkordb",

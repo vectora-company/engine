@@ -1,12 +1,10 @@
 //! Durable execution supervision for delegated runs.
-use crate::{
-    delegation::{DelegatedRun, DelegationStatus},
-    storage::sqlite_delegation::{
-        DelegationOperation, DelegationStoreError, SqliteDelegationStore,
-    },
+use crate::storage::sqlite_delegation::{
+    DelegationOperation, DelegationStoreError, SqliteDelegationStore,
 };
 use async_trait::async_trait;
 use engine_core::{Capability, ModuleDescriptor};
+use engine_delegation::{DelegatedRun, DelegationStatus};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -255,7 +253,7 @@ impl<E: ChildRunExecutor> DelegationSupervisor<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::delegation::DelegationLimits;
+    use engine_delegation::DelegationLimits;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Executor(AtomicUsize);
