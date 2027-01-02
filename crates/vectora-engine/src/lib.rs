@@ -18,11 +18,10 @@ pub use engine_core::{
     Capability, CapabilityState, ModuleDescriptor, Registry, RegistryError, Summary,
 };
 
-pub mod acp;
 pub use engine_chat::{chat, context_window, decisions};
 pub use engine_delegation as delegation;
 pub mod delegation_supervisor;
-pub mod harness;
+pub use engine_harness::{acp, harness};
 pub use engine_llm as llm;
 pub mod mcp;
 pub use engine_oauth as oauth;

@@ -1,6 +1,6 @@
 # Harness e contratos de execução
 
-O harness fica em crates/vectora-engine/src/harness. É um conjunto de contratos e operações determinísticas; não é um executor completo de agentes.
+O harness fica em crates/engine-harness/src/harness, reexportado pela fachada como vectora_engine::harness (o ACP, em crates/engine-harness/src/acp.rs, como vectora_engine::acp). É um conjunto de contratos e operações determinísticas; não é um executor completo de agentes.
 
 ## Run lifecycle e identidade
 

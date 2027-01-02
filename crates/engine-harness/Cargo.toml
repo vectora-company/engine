@@ -1,0 +1,23 @@
+[package]
+name = "engine-harness"
+version.workspace = true
+description = "Lifecycle, policy, dispatch, loop modelo/tool e ACP da Engine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
+engine-core = { version = "0.0.1", path = "../engine-core" }
+async-trait.workspace = true
+blake3 = "1.8"
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[lib]
+path = "src/lib.rs"

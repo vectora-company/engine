@@ -251,7 +251,7 @@ impl SkillRegistry {
         &self,
         scope: &str,
         selected: &[String],
-    ) -> Result<crate::harness::ContextLayer, SkillError> {
+    ) -> Result<engine_harness::harness::ContextLayer, SkillError> {
         let skills = self
             .context(scope, selected)?
             .into_iter()
@@ -263,7 +263,7 @@ impl SkillRegistry {
                 )
             })
             .collect();
-        Ok(crate::harness::ContextLayer {
+        Ok(engine_harness::harness::ContextLayer {
             name: "installed-skills".into(),
             instructions: BTreeMap::new(),
             skills,

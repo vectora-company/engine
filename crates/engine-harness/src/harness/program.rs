@@ -74,10 +74,8 @@ pub enum ProgramError {
 }
 
 /// Count encoded bytes without allocating a second copy of potentially large values.
-pub(crate) fn encoded_size<T: Serialize + ?Sized>(
-    value: &T,
-    limit: usize,
-) -> Result<usize, ProgramError> {
+#[doc(hidden)]
+pub fn encoded_size<T: Serialize + ?Sized>(value: &T, limit: usize) -> Result<usize, ProgramError> {
     struct Counter {
         remaining: usize,
     }
