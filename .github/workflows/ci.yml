@@ -78,7 +78,7 @@ jobs:
         run: cargo nextest run --workspace --all-features --locked --test-threads 2
       - name: Workspace sandbox integration tests
         if: matrix.os == 'ubuntu-24.04'
-        run: cargo nextest run -p vectora-engine --lib --all-features --locked --run-ignored only -E 'test(workspace_sandbox::tests::)'
+        run: cargo nextest run -p engine-workspace --lib --all-features --locked --run-ignored only -E 'test(workspace_sandbox::tests::)'
       # Nextest does not run rustdoc tests; keep Cargo's doctest runner too.
       - name: Documentation tests
         run: cargo test --workspace --all-features --doc --locked
