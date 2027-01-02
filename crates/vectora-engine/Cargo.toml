@@ -9,26 +9,20 @@ rust-version.workspace = true
 
 [features]
 default = []
-candle = ["dep:candle-core", "dep:candle-transformers", "dep:tokenizers"]
+candle = ["engine-chat/candle"]
 
 [dependencies]
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
 engine-core = { version = "0.0.1", path = "../engine-core" }
 engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
 engine-llm = { version = "0.0.1", path = "../engine-llm" }
-engine-media = { version = "0.0.1", path = "../engine-media" }
 engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
-candle-core = { version = "0.11.1", optional = true }
-candle-transformers = { version = "0.11.1", optional = true }
-tokenizers = { version = "1.0.0", optional = true, features = ["regex"] }
 arrow-array = "59.3.3"
 arrow-schema = "59.3.3"
 async-nats = { version = "0.53", features = ["server_2_11"] }
 blake3 = "1.8"
 getrandom = "0.4"
-async-stream.workspace = true
 async-trait = "0.1"
-bytes.workspace = true
-futures-core.workspace = true
 futures-util.workspace = true
 falkordb = { version = "=0.12.1", default-features = false, features = ["tokio", "serde", "tokio-rustls"] }
 jsonschema.workspace = true

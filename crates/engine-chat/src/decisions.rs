@@ -17,15 +17,15 @@ use crate::chat::{
 
 /// Descritor do módulo `decisions` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-chat`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `decisions.governed-evaluation`: `DecisionCoordinator::evaluate`; teste `modes_confidence_and_privacy_are_enforced`.
 /// - `decisions.shadow-evaluation`: `DecisionCoordinator::evaluate em DecisionMode de sombra`; teste `shadow_preserves_low_confidence_observations`.
 /// - `decisions.request-builders`: `choice_request, score_request, noul_request`; teste `validates_choice_and_score_contracts`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "decisions",
-    crate_name: None,
+    crate_name: Some("engine-chat"),
     capabilities: &[
         Capability::implemented("decisions.governed-evaluation", 1),
         Capability::implemented("decisions.shadow-evaluation", 1),

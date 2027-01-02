@@ -1,7 +1,8 @@
 use crate::chat::ChatError;
 
 /// Bounded SSE decoder that handles LF, CRLF, CR, comments and multi-line data.
-pub(crate) struct SseDecoder {
+#[doc(hidden)]
+pub struct SseDecoder {
     pending: Vec<u8>,
     data: Vec<String>,
     frame_bytes: usize,
@@ -10,7 +11,7 @@ pub(crate) struct SseDecoder {
 }
 
 impl SseDecoder {
-    pub(crate) fn new(max_frame_bytes: usize) -> Self {
+    pub fn new(max_frame_bytes: usize) -> Self {
         Self {
             pending: Vec::new(),
             data: Vec::new(),
@@ -20,7 +21,7 @@ impl SseDecoder {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, ChatError> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, ChatError> {
         self.pending.extend_from_slice(bytes);
         let mut frames = Vec::new();
         loop {
@@ -37,7 +38,7 @@ impl SseDecoder {
         Ok(frames)
     }
 
-    pub(crate) fn finish(&mut self) -> Result<Vec<String>, ChatError> {
+    pub fn finish(&mut self) -> Result<Vec<String>, ChatError> {
         let mut frames = Vec::new();
         if !self.pending.is_empty() {
             if self.pending.last() == Some(&b'\r') {

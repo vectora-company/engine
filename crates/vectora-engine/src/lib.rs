@@ -19,9 +19,7 @@ pub use engine_core::{
 };
 
 pub mod acp;
-pub mod chat;
-pub mod context_window;
-pub mod decisions;
+pub use engine_chat::{chat, context_window, decisions};
 pub use engine_delegation as delegation;
 pub mod delegation_supervisor;
 pub mod harness;

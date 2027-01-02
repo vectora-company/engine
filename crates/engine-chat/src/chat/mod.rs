@@ -19,7 +19,10 @@ mod native_providers;
 mod openai_compatible;
 mod realtime;
 mod speech;
-pub(crate) mod sse;
+/// Decoder SSE compartilhado com o cliente MCP, ainda na fachada;
+/// visibilidade mínima entre crates, sem exposição deliberada.
+#[doc(hidden)]
+pub mod sse;
 mod turn;
 
 #[cfg(feature = "candle")]
@@ -67,8 +70,8 @@ pub use turn::{TurnAccumulator, TurnAccumulatorSettings, TurnError, assemble_tur
 
 /// Descritor do módulo `chat` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-chat`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `chat.completion`: `OpenAiCompatibleClient::complete, NativeChatClient::complete, LlamaServerClient::complete`; teste `responses_parse_text_reasoning_tools_usage_and_stream_terminal_events`.
 /// - `chat.streaming`: `OpenAiCompatibleClient::stream, NativeChatClient::stream`; teste `stream_finish_allows_trailing_usage_before_completion`.
@@ -82,7 +85,7 @@ pub use turn::{TurnAccumulator, TurnAccumulatorSettings, TurnError, assemble_tur
 /// - `chat.local-inference`: `CandleClient`; teste `contract_chat_local_inference_candle_portion`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "chat",
-    crate_name: None,
+    crate_name: Some("engine-chat"),
     capabilities: &[
         Capability::implemented("chat.completion", 1),
         Capability::implemented("chat.streaming", 1),
