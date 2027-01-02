@@ -2505,6 +2505,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-services"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "blake3",
+ "engine-chat",
+ "engine-core",
+ "engine-harness",
+ "engine-mcp",
+ "engine-oauth",
+ "engine-storage",
+ "futures-util",
+ "getrandom 0.4.4",
+ "reqwest 0.13.5",
+ "ring",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-websockets",
+ "url",
+]
+
+[[package]]
 name = "engine-storage"
 version = "0.0.1"
 dependencies = [
@@ -8303,8 +8332,6 @@ name = "vectora-engine"
 version = "0.0.1"
 dependencies = [
  "async-trait",
- "base64 0.23.1",
- "blake3",
  "engine-chat",
  "engine-core",
  "engine-delegation",
@@ -8312,22 +8339,13 @@ dependencies = [
  "engine-llm",
  "engine-mcp",
  "engine-oauth",
+ "engine-services",
  "engine-storage",
  "engine-workspace",
  "futures-util",
- "getrandom 0.4.4",
- "reqwest 0.13.5",
- "ring",
  "rusqlite",
- "semver",
- "serde",
  "serde_json",
- "serde_yaml_ng",
- "sha2 0.11.3",
- "thiserror 2.0.21",
  "tokio",
- "tokio-websockets",
- "url",
 ]
 
 [[package]]

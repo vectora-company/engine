@@ -46,6 +46,7 @@ exceptions = [
     { crate = "engine-mcp", allow = ["AGPL-3.0-only"] },
     { crate = "engine-media", allow = ["AGPL-3.0-only"] },
     { crate = "engine-oauth", allow = ["AGPL-3.0-only"] },
+    { crate = "engine-services", allow = ["AGPL-3.0-only"] },
     { crate = "engine-storage", allow = ["AGPL-3.0-only"] },
     { crate = "engine-workspace", allow = ["AGPL-3.0-only"] },
     { crate = "vectora-engine-server", allow = ["AGPL-3.0-only"] },

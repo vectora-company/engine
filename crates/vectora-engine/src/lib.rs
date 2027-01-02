@@ -24,10 +24,8 @@ pub use engine_harness::{acp, harness};
 pub use engine_llm as llm;
 pub use engine_mcp as mcp;
 pub use engine_oauth as oauth;
+pub use engine_services::{services, skill_store, skills};
 pub use engine_storage::{delegation_supervisor, storage};
-pub mod services;
-pub mod skill_store;
-pub mod skills;
 pub use engine_workspace::{workspace, workspace_sandbox};
 
 /// Registro montado com o descritor do núcleo e o de cada módulo.

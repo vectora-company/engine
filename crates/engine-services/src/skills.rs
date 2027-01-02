@@ -9,15 +9,15 @@ pub const SKILL_CONTRACT_VERSION: u16 = 1;
 
 /// Descritor do módulo `skills` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// `crate_name` é `engine-services`, a crate dona do módulo; a
+/// fachada `vectora-engine` apenas reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `skills.package-validation`: `SkillPackage::from_markdown, SkillPackage::validate`; teste `imports_markdown_with_dependencies_and_rejects_invalid_metadata`.
 /// - `skills.scoped-registry`: `SkillRegistry::install, context`; teste `scoped_atomic_resolution_and_integrity`.
 /// - `skills.dependency-validation`: `validate_installed_skills`; teste `validates_installed_dependencies_in_order`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "skills",
-    crate_name: None,
+    crate_name: Some("engine-services"),
     capabilities: &[
         Capability::implemented("skills.package-validation", 1),
         Capability::implemented("skills.scoped-registry", 1),

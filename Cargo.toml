@@ -8,6 +8,7 @@ members = [
   "crates/engine-mcp",
   "crates/engine-media",
   "crates/engine-oauth",
+  "crates/engine-services",
   "crates/engine-storage",
   "crates/engine-workspace",
   "crates/vectora-engine",
