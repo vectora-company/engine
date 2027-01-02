@@ -6,6 +6,7 @@ use crate::{
     },
 };
 use async_trait::async_trait;
+use engine_core::{Capability, ModuleDescriptor};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -13,6 +14,22 @@ use std::{
 };
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
+
+/// Descritor do módulo `delegation_supervisor` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `delegation_supervisor.durable-supervision`: `DelegationSupervisor`; teste `durable_start_prevents_duplicate_execution`.
+/// - `delegation_supervisor.reconciliation`: `DelegationSupervisor (reconciliação explícita)`; teste `uncertain_execution_requires_explicit_reconciliation`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "delegation_supervisor",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("delegation_supervisor.durable-supervision", 1),
+        Capability::implemented("delegation_supervisor.reconciliation", 1),
+    ],
+};
 
 /// The host executes only the capabilities and budget present in the reservation.
 /// It must propagate cancellation to its actual child run and report uncertain effects.

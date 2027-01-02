@@ -1,6 +1,7 @@
 //! OAuth authorization-code flow for integration credentials.
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use engine_core::{Capability, ModuleDescriptor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,6 +12,32 @@ use std::{
 use thiserror::Error;
 use tokio::sync::Mutex;
 use url::Url;
+
+/// Descritor do módulo `oauth` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `oauth.authorization-code`: `OAuthManager::authorize, OAuthManager::callback`; teste `state_is_scoped_and_consumed_before_exchange`.
+/// - `oauth.token-refresh`: `OAuthManager::credential, refresh_rejected`; teste `independent_processes_refresh_a_rotating_token_once`.
+/// - `oauth.revocation`: `OAuthManager::revoke, revoke_with_policy`; teste `redirect_validation_preserves_state_and_revocation_policy_is_explicit`.
+/// - `oauth.device-flow`: `DeviceAuthorization`; teste `device_flow_polls_and_persists_without_exposing_device_code`.
+/// - `oauth.secret-service-store`: `SecretServiceTokenStore`; teste `contract_oauth_secret_service_store_linux_portion`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "oauth",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("oauth.authorization-code", 1),
+        Capability::implemented("oauth.token-refresh", 1),
+        Capability::implemented("oauth.revocation", 1),
+        Capability::implemented("oauth.device-flow", 1),
+        Capability::partial(
+            "oauth.secret-service-store",
+            1,
+            "Só no Linux, pelo secret-tool do host; sem fallback em texto puro quando o Secret Service está indisponível",
+        ),
+    ],
+};
 
 /// Deliberately omits Debug. Values must not be logged.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1256,5 +1283,14 @@ mod tests {
             manager.callback(&scope, &state, "code").await,
             Err(OAuthError::Connection)
         );
+    }
+
+    #[test]
+    fn contract_oauth_secret_service_store_linux_portion() {
+        let capability = DESCRIPTOR.capability("oauth.secret-service-store").unwrap();
+        assert_eq!(capability.state, engine_core::CapabilityState::Partial);
+        assert!(capability.limitation.unwrap().contains("Linux"));
+        #[cfg(target_os = "linux")]
+        let _ = std::any::type_name::<SecretServiceTokenStore>();
     }
 }

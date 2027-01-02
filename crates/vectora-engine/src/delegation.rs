@@ -1,4 +1,5 @@
 //! Delegation state for a single execution tree. Persist each revision atomically.
+use engine_core::{Capability, ModuleDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,6 +10,22 @@ fn is_zero(value: &u64) -> bool {
 }
 
 pub const DELEGATION_CONTRACT_VERSION: u16 = 1;
+
+/// Descritor do módulo `delegation` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `delegation.tree-limits`: `DelegationTree, DelegationLimits, child_run_id`; teste `enforces_authority_and_cascades_cancel`.
+/// - `delegation.cost-settlement`: `DelegationTree (liquidação de custo)`; teste `settles_actual_cost_without_reusing_uncertain_reservations`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "delegation",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("delegation.tree-limits", 1),
+        Capability::implemented("delegation.cost-settlement", 1),
+    ],
+};
 
 /// Stable identity for a child run across retries and server restarts.
 pub fn child_run_id(root: &str, child: &str) -> String {

@@ -3,6 +3,7 @@ use crate::harness::{
     TOOL_CONTRACT_VERSION, ToolContract, ToolDecision, ToolEffect, ToolIdempotency,
 };
 use async_trait::async_trait;
+use engine_core::{Capability, ModuleDescriptor};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -12,6 +13,26 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::Mutex,
+};
+
+/// Descritor do módulo `mcp` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `mcp.client-session`: `McpClient::initialize, McpClient::tools`; teste `discovers_tools_and_rejects_denied_calls`.
+/// - `mcp.tool-invocation`: `McpClient::invoke`; teste `uncertain_calls_are_never_replayed_and_changed_catalog_is_rejected`.
+/// - `mcp.resources-prompts`: `McpClient::resources, read_resource, prompts, get_prompt`; teste `discovers_and_reads_resources_and_prompts`.
+/// - `mcp.reconnecting-client`: `ReconnectingMcpClient`; teste `live_catalog_changes_require_new_authorization`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "mcp",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("mcp.client-session", 1),
+        Capability::implemented("mcp.tool-invocation", 1),
+        Capability::implemented("mcp.resources-prompts", 1),
+        Capability::implemented("mcp.reconnecting-client", 1),
+    ],
 };
 
 const VERSION: &str = "2025-03-26";

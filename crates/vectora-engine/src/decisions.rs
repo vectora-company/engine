@@ -1,4 +1,5 @@
 //! Governed SystemOne inference. Recommendations never grant tool permissions.
+use engine_core::{Capability, ModuleDescriptor};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -12,6 +13,24 @@ use thiserror::Error;
 use crate::chat::{
     ChatError, DecisionQuestion, DecisionQuestionKind, DecisionRequest, DecisionResponse,
     LayaClient, LayaSettings, LlamaServerClient, LlamaServerSettings,
+};
+
+/// Descritor do módulo `decisions` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `decisions.governed-evaluation`: `DecisionCoordinator::evaluate`; teste `modes_confidence_and_privacy_are_enforced`.
+/// - `decisions.shadow-evaluation`: `DecisionCoordinator::evaluate em DecisionMode de sombra`; teste `shadow_preserves_low_confidence_observations`.
+/// - `decisions.request-builders`: `choice_request, score_request, noul_request`; teste `validates_choice_and_score_contracts`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "decisions",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("decisions.governed-evaluation", 1),
+        Capability::implemented("decisions.shadow-evaluation", 1),
+        Capability::implemented("decisions.request-builders", 1),
+    ],
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]

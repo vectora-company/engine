@@ -1,10 +1,29 @@
 //! Scoped skill and recipe packages supplied by a trusted host.
+use engine_core::{Capability, ModuleDescriptor};
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 pub const SKILL_CONTRACT_VERSION: u16 = 1;
+
+/// Descritor do módulo `skills` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `skills.package-validation`: `SkillPackage::from_markdown, SkillPackage::validate`; teste `imports_markdown_with_dependencies_and_rejects_invalid_metadata`.
+/// - `skills.scoped-registry`: `SkillRegistry::install, context`; teste `scoped_atomic_resolution_and_integrity`.
+/// - `skills.dependency-validation`: `validate_installed_skills`; teste `validates_installed_dependencies_in_order`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "skills",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("skills.package-validation", 1),
+        Capability::implemented("skills.scoped-registry", 1),
+        Capability::implemented("skills.dependency-validation", 1),
+    ],
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
