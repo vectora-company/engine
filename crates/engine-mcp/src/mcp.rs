@@ -17,8 +17,8 @@ use tokio::{
 
 /// Descritor do módulo `mcp` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-mcp`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `mcp.client-session`: `McpClient::initialize, McpClient::tools`; teste `discovers_tools_and_rejects_denied_calls`.
 /// - `mcp.tool-invocation`: `McpClient::invoke`; teste `uncertain_calls_are_never_replayed_and_changed_catalog_is_rejected`.
@@ -26,7 +26,7 @@ use tokio::{
 /// - `mcp.reconnecting-client`: `ReconnectingMcpClient`; teste `live_catalog_changes_require_new_authorization`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "mcp",
-    crate_name: None,
+    crate_name: Some("engine-mcp"),
     capabilities: &[
         Capability::implemented("mcp.client-session", 1),
         Capability::implemented("mcp.tool-invocation", 1),
@@ -272,7 +272,7 @@ impl McpTransport for HttpTransport {
             .is_some_and(|v| v.starts_with("text/event-stream"));
         let mut stream = response.bytes_stream();
         let mut body = Vec::new();
-        let mut decoder = crate::chat::sse::SseDecoder::new(MAX_FRAME);
+        let mut decoder = engine_chat::chat::sse::SseDecoder::new(MAX_FRAME);
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| McpError::Transport)?;
             if sse {
@@ -534,7 +534,7 @@ impl<T: McpTransport> McpClient<T> {
         let ToolDecision::Invoke { call, .. } = decision else {
             return Err(McpError::Denied);
         };
-        let crate::chat::ToolArguments::Object { value: args } = &call.arguments else {
+        let engine_chat::chat::ToolArguments::Object { value: args } = &call.arguments else {
             return Err(McpError::Schema);
         };
         self.request("tools/call", json!({"name":call.name,"arguments":args}))
@@ -773,10 +773,10 @@ mod tests {
             .await
             .unwrap();
         let decision = ToolDecision::Invoke {
-            call: crate::chat::ToolCall {
+            call: engine_chat::chat::ToolCall {
                 id: "1".into(),
                 name: "lookup".into(),
-                arguments: crate::chat::ToolArguments::from_json("{}"),
+                arguments: engine_chat::chat::ToolArguments::from_json("{}"),
             },
             schema_version: "1".into(),
             required_capability: "mcp.read".into(),
@@ -850,10 +850,10 @@ for line in sys.stdin:
             .await
             .unwrap();
         let decision = ToolDecision::Invoke {
-            call: crate::chat::ToolCall {
+            call: engine_chat::chat::ToolCall {
                 id: "1".into(),
                 name: "lookup".into(),
-                arguments: crate::chat::ToolArguments::from_json("{}"),
+                arguments: engine_chat::chat::ToolArguments::from_json("{}"),
             },
             schema_version: "1".into(),
             required_capability: "mcp.read".into(),

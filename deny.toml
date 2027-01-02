@@ -43,6 +43,7 @@ exceptions = [
     { crate = "engine-delegation", allow = ["AGPL-3.0-only"] },
     { crate = "engine-harness", allow = ["AGPL-3.0-only"] },
     { crate = "engine-llm", allow = ["AGPL-3.0-only"] },
+    { crate = "engine-mcp", allow = ["AGPL-3.0-only"] },
     { crate = "engine-media", allow = ["AGPL-3.0-only"] },
     { crate = "engine-oauth", allow = ["AGPL-3.0-only"] },
     { crate = "engine-storage", allow = ["AGPL-3.0-only"] },

@@ -189,8 +189,8 @@ impl McpRegistry {
 
 /// A host explicitly starts a registered connection and supplies any credential.
 pub enum RegisteredTransport {
-    Http(crate::mcp::HttpTransport),
-    Stdio(Box<crate::mcp::StdioTransport>),
+    Http(engine_mcp::HttpTransport),
+    Stdio(Box<engine_mcp::StdioTransport>),
 }
 
 impl McpRegistration {
@@ -250,7 +250,7 @@ impl McpRegistration {
                 {
                     return Err(ServicesError::Invalid);
                 }
-                crate::mcp::HttpTransport::new(url, bearer)
+                engine_mcp::HttpTransport::new(url, bearer)
                     .map(RegisteredTransport::Http)
                     .map_err(|_| ServicesError::Transport)
             }
@@ -272,7 +272,7 @@ impl McpRegistration {
                 if !valid {
                     return Err(ServicesError::Invalid);
                 }
-                crate::mcp::StdioTransport::spawn(program, args)
+                engine_mcp::StdioTransport::spawn(program, args)
                     .map(|transport| RegisteredTransport::Stdio(Box::new(transport)))
                     .map_err(|_| ServicesError::Transport)
             }
@@ -282,17 +282,17 @@ impl McpRegistration {
 }
 
 #[async_trait::async_trait]
-impl crate::mcp::McpTransport for RegisteredTransport {
+impl engine_mcp::McpTransport for RegisteredTransport {
     async fn exchange(
         &self,
         message: serde_json::Value,
-    ) -> Result<Option<serde_json::Value>, crate::mcp::McpError> {
+    ) -> Result<Option<serde_json::Value>, engine_mcp::McpError> {
         match self {
             Self::Http(t) => t.exchange(message).await,
             Self::Stdio(t) => t.exchange(message).await,
         }
     }
-    async fn close(&self) -> Result<(), crate::mcp::McpError> {
+    async fn close(&self) -> Result<(), engine_mcp::McpError> {
         match self {
             Self::Http(t) => t.close().await,
             Self::Stdio(t) => t.close().await,

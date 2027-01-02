@@ -5,6 +5,7 @@ members = [
   "crates/engine-delegation",
   "crates/engine-harness",
   "crates/engine-llm",
+  "crates/engine-mcp",
   "crates/engine-media",
   "crates/engine-oauth",
   "crates/engine-storage",

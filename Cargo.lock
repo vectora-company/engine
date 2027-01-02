@@ -2455,6 +2455,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-mcp"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "engine-chat",
+ "engine-core",
+ "engine-harness",
+ "engine-oauth",
+ "futures-util",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "engine-media"
 version = "0.0.1"
 dependencies = [
@@ -8292,6 +8310,7 @@ dependencies = [
  "engine-delegation",
  "engine-harness",
  "engine-llm",
+ "engine-mcp",
  "engine-oauth",
  "engine-storage",
  "engine-workspace",
