@@ -1,4 +1,5 @@
 //! Optional client for the Vectora Services Library. Local resources remain usable offline.
+use engine_core::{Capability, ModuleDescriptor};
 use std::time::Duration;
 
 use futures_util::SinkExt;
@@ -43,6 +44,40 @@ pub use resource_sync::{ResourceKind, ResourceRevision};
 pub use session::ServicesSession;
 pub use sqlite_sync::SqliteSyncStore;
 pub use sync_buckets::BucketTarget;
+
+/// Descritor do módulo `services` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `services.library-client`: `ServicesClient::list, item, download`; teste `library_requests_encode_queries_and_reject_bad_checksums`.
+/// - `services.account-session`: `ServicesSession`; teste `login_and_logout_use_the_real_protocol`.
+/// - `services.device-enrollment`: `ServicesClient::enroll_device, devices, revoke_device`; teste `contract_services_device_enrollment_rejects_private_key`.
+/// - `services.gateway`: `ServicesClient::connect_gateway, open_relay, serve_gateway`; teste `gateway_messages_follow_services_wire_format`.
+/// - `services.encrypted-backup`: `EncryptedBackup`; teste `scope_key_and_consent_are_enforced`.
+/// - `services.credential-sync`: `ServicesClient::backup_credential, restore_credential`; teste `credential_identity_allows_device_migration_only`.
+/// - `services.library-store`: `LibraryStore`; teste `verifies_scope_checksum_and_removal`.
+/// - `services.mcp-registry`: `McpRegistry`; teste `requires_consent_for_processes_and_isolates_registrations`.
+/// - `services.memory-buckets`: `MemoryBucket, ImportedBucket`; teste `imports_into_isolated_scopes_and_rejects_incompatible_vectors`.
+/// - `services.oauth-broker`: `BrokerTransaction, IntegrationOAuthClient`; teste `broker_completes_and_refreshes_with_bound_claim`.
+/// - `services.resource-sync`: `reconcile_resources, SqliteSyncStore`; teste `detects_conflicts_and_never_deletes_without_a_base`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "services",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("services.library-client", 1),
+        Capability::implemented("services.account-session", 1),
+        Capability::implemented("services.device-enrollment", 1),
+        Capability::implemented("services.gateway", 1),
+        Capability::implemented("services.encrypted-backup", 1),
+        Capability::implemented("services.credential-sync", 1),
+        Capability::implemented("services.library-store", 1),
+        Capability::implemented("services.mcp-registry", 1),
+        Capability::implemented("services.memory-buckets", 1),
+        Capability::implemented("services.oauth-broker", 1),
+        Capability::implemented("services.resource-sync", 1),
+    ],
+};
 
 const MAX_RESPONSE: usize = 25 * 1024 * 1024;
 
@@ -800,5 +835,24 @@ mod tests {
         let queued: GatewayMessage =
             serde_json::from_value(serde_json::json!({"type":"queued","items":[]})).unwrap();
         assert!(matches!(queued, GatewayMessage::Queued { items } if items.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn contract_services_device_enrollment_rejects_private_key() {
+        let client = ServicesClient::new(
+            "http://127.0.0.1:1234",
+            "token".into(),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let private = serde_json::json!({"kty": "EC", "d": "segredo"});
+        assert!(matches!(
+            client.enroll_device("device-1", "Device", &private).await,
+            Err(ServicesError::Invalid)
+        ));
+        assert_eq!(
+            DESCRIPTOR.state_of("services.device-enrollment"),
+            Some(engine_core::CapabilityState::Implemented)
+        );
     }
 }

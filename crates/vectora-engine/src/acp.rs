@@ -1,11 +1,32 @@
 //! Agent Client Protocol message mapping for a host backed by engine runs.
 //! The transport owns JSON-RPC request correlation and authenticated permissions.
 use crate::harness::{ConversationEvent, ConversationEventKind, ConversationTerminalStatus};
+use engine_core::{Capability, ModuleDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
 pub const ACP_PROTOCOL_VERSION: u64 = 1;
+
+/// Descritor do módulo `acp` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `acp.message-mapping`: `initialize, session_update, AcpPrompt::text`; teste `contract_acp_message_mapping_text_only_portion`.
+/// - `acp.permission-decision`: `permission_request, permission_decision`; teste `negotiation_and_permissions_fail_closed`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "acp",
+    crate_name: None,
+    capabilities: &[
+        Capability::partial(
+            "acp.message-mapping",
+            1,
+            "Só conteúdo de texto: sem imagem, áudio, contexto embutido nem MCP HTTP/SSE; o transporte JSON-RPC e a permissão autenticada são do host",
+        ),
+        Capability::implemented("acp.permission-decision", 1),
+    ],
+};
 
 #[derive(Debug, Error, PartialEq)]
 pub enum AcpError {
@@ -136,5 +157,24 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn contract_acp_message_mapping_text_only_portion() {
+        let capability = DESCRIPTOR.capability("acp.message-mapping").unwrap();
+        assert_eq!(capability.state, engine_core::CapabilityState::Partial);
+        assert!(capability.limitation.unwrap().contains("texto"));
+        let initialized = initialize(&json!({"protocolVersion": 1})).unwrap();
+        let prompt = &initialized["agentCapabilities"]["promptCapabilities"];
+        assert_eq!(prompt["image"], false);
+        assert_eq!(prompt["audio"], false);
+        assert_eq!(prompt["embeddedContext"], false);
+        let prompt = AcpPrompt {
+            session_id: "s1".into(),
+            prompt: vec![AcpContent::Text {
+                text: "olá".into()
+            }],
+        };
+        assert_eq!(prompt.text().unwrap(), "olá");
     }
 }

@@ -1,5 +1,6 @@
 //! Durable, scoped skill installations and immutable run snapshots.
 use crate::skills::{SkillError, SkillPackage, SkillRegistry};
+use engine_core::{Capability, ModuleDescriptor};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,6 +9,24 @@ use std::{
     time::Duration,
 };
 use thiserror::Error;
+
+/// Descritor do módulo `skill_store` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `skill_store.durable-installations`: `SqliteSkillStore::install, list, remove`; teste `rejects_untrusted_sources_and_invalid_packages_atomically`.
+/// - `skill_store.run-snapshots`: `SqliteSkillStore::snapshot, replay`; teste `snapshots_survive_updates_removal_and_reopen`.
+/// - `skill_store.library-activation`: `SqliteSkillStore::activate_library_skill`; teste `library_activation_requires_trust_and_verified_content`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "skill_store",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("skill_store.durable-installations", 1),
+        Capability::implemented("skill_store.run-snapshots", 1),
+        Capability::implemented("skill_store.library-activation", 1),
+    ],
+};
 
 const SNAPSHOT_VERSION: u16 = 1;
 

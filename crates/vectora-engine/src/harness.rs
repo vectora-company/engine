@@ -2,6 +2,7 @@
 //!
 //! This module is an experimental contract foundation. It does not persist
 //! state, reserve idempotency keys, authorize tools, or execute effects.
+use engine_core::{Capability, ModuleDescriptor};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -55,6 +56,36 @@ pub use verification::{
     FailureDisposition, GateEvaluation, GateVerdict, VerificationCheck, VerificationError,
     VerificationEvidence, VerificationOutcome, VerificationReport, VerificationStatus,
     evaluate_verification,
+};
+
+/// Descritor do módulo `harness` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `harness.run-lifecycle`: `RunLifecycle`; teste `creates_versioned_planned_run_and_advances_sequence`.
+/// - `harness.host-identity`: `validate_host_identity_context`; teste `validates_fresh_host_identity_and_scoped_grants`.
+/// - `harness.run-context`: `resolve_run_context`; teste `scoped_layers_are_deterministic_and_reject_other_scopes`.
+/// - `harness.conversation-events`: `ConversationEvent, conversation_event_for_run_transition`; teste `validates_and_roundtrips_versioned_event_envelope`.
+/// - `harness.model-tool-loop`: `accept_model_turn, submit_tool_result, recover_model_tool_loop`; teste `adapter_results_are_correlated_and_returned_in_call_order`.
+/// - `harness.tool-dispatch`: `prepare_tool_dispatch, ToolRegistry`; teste `authorizes_schema_valid_read_only_call`.
+/// - `harness.tool-policy`: `authorize_tool_dispatch, validate_approval_grant`; teste `requires_approval_and_withholds_dispatch_until_receipt_matches`.
+/// - `harness.tool-programs`: `execute_tool_program`; teste `authorizes_each_step_and_passes_prior_results`.
+/// - `harness.verification-gate`: `evaluate_verification`; teste `separates_check_status_from_gate_verdict_and_ignores_optional_checks`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "harness",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("harness.run-lifecycle", 1),
+        Capability::implemented("harness.host-identity", 1),
+        Capability::implemented("harness.run-context", 1),
+        Capability::implemented("harness.conversation-events", 1),
+        Capability::implemented("harness.model-tool-loop", 1),
+        Capability::implemented("harness.tool-dispatch", 1),
+        Capability::implemented("harness.tool-policy", 1),
+        Capability::implemented("harness.tool-programs", 1),
+        Capability::implemented("harness.verification-gate", 1),
+    ],
 };
 
 /// Version of the public run lifecycle contract.

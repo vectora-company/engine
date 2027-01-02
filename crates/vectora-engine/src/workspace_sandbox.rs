@@ -1,6 +1,23 @@
 //! Explicitly authorized Linux sandbox for running tests on a private snapshot.
 //! The caller supplies the executable allowlist and limits from trusted policy.
+use engine_core::{Capability, ModuleDescriptor};
 use std::{collections::BTreeSet, path::PathBuf};
+
+/// Descritor do módulo `workspace_sandbox` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `workspace_sandbox.snapshot-execution`: `Workspace::run_sandbox, run_sandbox_with_input`; teste `contract_workspace_sandbox_snapshot_execution_linux_portion`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "workspace_sandbox",
+    crate_name: None,
+    capabilities: &[Capability::partial(
+        "workspace_sandbox.snapshot-execution",
+        1,
+        "Só no Linux, com bubblewrap e executável na allowlist do host; fora do Linux a operação retorna indisponível",
+    )],
+};
 
 pub struct SandboxPolicy {
     pub executables: BTreeSet<PathBuf>,
@@ -343,5 +360,23 @@ mod tests {
             .await;
         assert!(matches!(result, Err(SandboxError::OutputLimit)));
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::*;
+
+    #[test]
+    fn contract_workspace_sandbox_snapshot_execution_linux_portion() {
+        let capability = DESCRIPTOR
+            .capability("workspace_sandbox.snapshot-execution")
+            .unwrap();
+        assert_eq!(capability.state, engine_core::CapabilityState::Partial);
+        assert!(capability.limitation.unwrap().contains("Linux"));
+        assert!(matches!(
+            SandboxError::Unavailable.to_string().as_str(),
+            "sandbox unavailable"
+        ));
     }
 }

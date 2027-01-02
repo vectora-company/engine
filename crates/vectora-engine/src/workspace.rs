@@ -1,4 +1,5 @@
 //! Rooted workspace access using platform-enforced path resolution.
+use engine_core::{Capability, ModuleDescriptor};
 #[cfg(any(target_os = "linux", test))]
 use std::path::Component;
 use std::path::Path;
@@ -12,6 +13,32 @@ use crate::{
 #[cfg(target_os = "linux")]
 use serde_json::Value;
 use serde_json::json;
+
+/// Descritor do módulo `workspace` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `workspace.rooted-access`: `Workspace::open, Workspace::execute`; teste `contract_workspace_rooted_access_linux_portion`.
+/// - `workspace.atomic-editing`: `Workspace::replace, WorkspaceEdit`; teste `contract_workspace_atomic_editing_linux_portion`.
+/// - `workspace.tool-contracts`: `contracts, editing_contracts, test_contract, is_tool`; teste `contract_workspace_tool_contracts_are_listed`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "workspace",
+    crate_name: None,
+    capabilities: &[
+        Capability::partial(
+            "workspace.rooted-access",
+            1,
+            "Acesso seguro só no Linux; fora dele Workspace::open e execute retornam indisponível",
+        ),
+        Capability::partial(
+            "workspace.atomic-editing",
+            1,
+            "Escrita segura só no Linux; fora dele replace retorna indisponível",
+        ),
+        Capability::implemented("workspace.tool-contracts", 1),
+    ],
+};
 
 const MAX_FILE_BYTES: u64 = 64 * 1024;
 #[cfg(target_os = "linux")]
@@ -547,5 +574,46 @@ mod tests {
         assert!(!permitted(Path::new("sub/.env.local")));
         assert!(!permitted(Path::new("key.pem")));
         assert!(permitted(Path::new("src/main.rs")));
+    }
+
+    #[test]
+    fn contract_workspace_rooted_access_linux_portion() {
+        let capability = DESCRIPTOR.capability("workspace.rooted-access").unwrap();
+        assert_eq!(capability.state, engine_core::CapabilityState::Partial);
+        assert!(capability.limitation.unwrap().contains("Linux"));
+        assert!(permitted(Path::new("src/main.rs")));
+        assert!(!permitted(Path::new("../outside")));
+        #[cfg(not(target_os = "linux"))]
+        assert!(Workspace::open(Path::new("/tmp")).is_err());
+    }
+
+    #[test]
+    fn contract_workspace_atomic_editing_linux_portion() {
+        let capability = DESCRIPTOR.capability("workspace.atomic-editing").unwrap();
+        assert_eq!(capability.state, engine_core::CapabilityState::Partial);
+        assert!(capability.limitation.unwrap().contains("Linux"));
+        let edit = WorkspaceEdit {
+            path: Path::new("file.txt").into(),
+            expected_sha256: None,
+            content: "novo".into(),
+        };
+        assert_eq!(edit.content, "novo");
+    }
+
+    #[test]
+    fn contract_workspace_tool_contracts_are_listed() {
+        assert_eq!(
+            DESCRIPTOR.state_of("workspace.tool-contracts"),
+            Some(engine_core::CapabilityState::Implemented)
+        );
+        assert!(is_tool("workspace_read"));
+        assert!(!is_tool("shell"));
+        assert!(contracts().iter().any(|tool| tool.name == "workspace_read"));
+        assert!(
+            editing_contracts()
+                .iter()
+                .any(|tool| tool.name == "workspace_edit")
+        );
+        assert_eq!(test_contract().name, "workspace_test");
     }
 }

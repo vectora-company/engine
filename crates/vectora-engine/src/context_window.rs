@@ -1,10 +1,29 @@
 //! Deterministic, loss-aware projection of a chat history into a model window.
 use crate::chat::{Message, MessageRole};
+use engine_core::{Capability, ModuleDescriptor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use thiserror::Error;
 
 pub const PROJECTION_VERSION: u16 = 1;
+
+/// Descritor do módulo `context_window` no registro da Engine.
+///
+/// `crate_name` é `None` enquanto o módulo vive na fachada
+/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// Capacidade, operação concreta e teste de contrato:
+/// - `context_window.projection`: `project_context`; teste `retains_system_and_complete_latest_turn`.
+/// - `context_window.summary-projection`: `project_context_with_summary`; teste `summaries_replay_from_durable_source_without_promoting_instructions`.
+/// - `context_window.byte-bounded-projection`: `project_byte_bounded_request`; teste `byte_counter_rejects_media_without_mutating_request`.
+pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
+    name: "context_window",
+    crate_name: None,
+    capabilities: &[
+        Capability::implemented("context_window.projection", 1),
+        Capability::implemented("context_window.summary-projection", 1),
+        Capability::implemented("context_window.byte-bounded-projection", 1),
+    ],
+};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ContextBudget {
