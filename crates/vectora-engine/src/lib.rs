@@ -29,8 +29,7 @@ pub mod services;
 pub mod skill_store;
 pub mod skills;
 pub mod storage;
-pub mod workspace;
-pub mod workspace_sandbox;
+pub use engine_workspace::{workspace, workspace_sandbox};
 
 /// Registro montado com o descritor do núcleo e o de cada módulo.
 ///

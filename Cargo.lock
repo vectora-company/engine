@@ -2487,6 +2487,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-workspace"
+version = "0.0.1"
+dependencies = [
+ "engine-chat",
+ "engine-core",
+ "engine-harness",
+ "getrandom 0.4.4",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "enum-as-inner"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8249,6 +8265,7 @@ dependencies = [
  "engine-harness",
  "engine-llm",
  "engine-oauth",
+ "engine-workspace",
  "falkordb",
  "futures-util",
  "getrandom 0.4.4",
@@ -8258,7 +8275,6 @@ dependencies = [
  "reqwest 0.13.5",
  "ring",
  "rusqlite",
- "rustix",
  "rustls",
  "semver",
  "serde",

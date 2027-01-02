@@ -6,7 +6,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::{fs, io::Read};
 
-use crate::chat::{ToolArguments, ToolCall};
+use engine_chat::chat::{ToolArguments, ToolCall};
 use engine_harness::harness::{TOOL_CONTRACT_VERSION, ToolContract, ToolEffect, ToolIdempotency};
 #[cfg(target_os = "linux")]
 use serde_json::Value;
@@ -14,15 +14,15 @@ use serde_json::json;
 
 /// Descritor do módulo `workspace` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-workspace`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `workspace.rooted-access`: `Workspace::open, Workspace::execute`; teste `contract_workspace_rooted_access_linux_portion`.
 /// - `workspace.atomic-editing`: `Workspace::replace, WorkspaceEdit`; teste `contract_workspace_atomic_editing_linux_portion`.
 /// - `workspace.tool-contracts`: `contracts, editing_contracts, test_contract, is_tool`; teste `contract_workspace_tool_contracts_are_listed`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "workspace",
-    crate_name: None,
+    crate_name: Some("engine-workspace"),
     capabilities: &[
         Capability::partial(
             "workspace.rooted-access",
