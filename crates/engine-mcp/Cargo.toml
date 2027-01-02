@@ -1,0 +1,25 @@
+[package]
+name = "engine-mcp"
+version.workspace = true
+description = "Cliente MCP da Engine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
+engine-core = { version = "0.0.1", path = "../engine-core" }
+engine-harness = { version = "0.0.1", path = "../engine-harness" }
+engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
+async-trait.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+url.workspace = true
+
+[lib]
+path = "src/lib.rs"

@@ -17,6 +17,7 @@ engine-core = { version = "0.0.1", path = "../engine-core" }
 engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
 engine-harness = { version = "0.0.1", path = "../engine-harness" }
 engine-llm = { version = "0.0.1", path = "../engine-llm" }
+engine-mcp = { version = "0.0.1", path = "../engine-mcp" }
 engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
 engine-storage = { version = "0.0.1", path = "../engine-storage" }
 engine-workspace = { version = "0.0.1", path = "../engine-workspace" }
