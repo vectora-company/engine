@@ -5,13 +5,13 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 /// Descritor do módulo `workspace_sandbox` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-workspace`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `workspace_sandbox.snapshot-execution`: `Workspace::run_sandbox, run_sandbox_with_input`; teste `contract_workspace_sandbox_snapshot_execution_linux_portion`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "workspace_sandbox",
-    crate_name: None,
+    crate_name: Some("engine-workspace"),
     capabilities: &[Capability::partial(
         "workspace_sandbox.snapshot-execution",
         1,
@@ -89,7 +89,7 @@ impl crate::workspace::Workspace {
         {
             return Err(SandboxError::Denied);
         }
-        use crate::chat::{ToolArguments, ToolCall};
+        use engine_chat::chat::{ToolArguments, ToolCall};
         use std::{os::unix::fs::DirBuilderExt, process::Stdio, time::Duration};
         use tokio::io::AsyncReadExt;
         if !policy.executables.contains(&request.executable)

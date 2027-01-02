@@ -1,11 +1,11 @@
 //! Linux process isolation for declarative tool programs.
 use super::ProgramEffects;
-use crate::{
+use async_trait::async_trait;
+use engine_harness::harness::{ProgramError, encoded_size};
+use engine_workspace::{
     workspace::Workspace,
     workspace_sandbox::{SandboxPolicy, SandboxRequest},
 };
-use async_trait::async_trait;
-use engine_harness::harness::{ProgramError, encoded_size};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 

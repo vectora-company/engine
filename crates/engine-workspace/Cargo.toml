@@ -1,0 +1,25 @@
+[package]
+name = "engine-workspace"
+version.workspace = true
+description = "Workspace e sandbox de workspace da Engine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
+engine-core = { version = "0.0.1", path = "../engine-core" }
+engine-harness = { version = "0.0.1", path = "../engine-harness" }
+getrandom = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[lib]
+path = "src/lib.rs"

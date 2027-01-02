@@ -71,6 +71,8 @@ fn registry_capabilities_are_consistent() {
             assert_eq!(module.crate_name, Some("engine-llm"));
         } else if module.name == "oauth" {
             assert_eq!(module.crate_name, Some("engine-oauth"));
+        } else if matches!(module.name, "workspace" | "workspace_sandbox") {
+            assert_eq!(module.crate_name, Some("engine-workspace"));
         } else {
             assert_eq!(module.crate_name, None, "módulo {}", module.name);
         }
