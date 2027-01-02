@@ -12,8 +12,8 @@ pub use error::LlmError;
 
 /// Descritor do módulo `llm` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-llm`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `llm.embeddings`: `embeddings::EmbeddingClient::embed`; teste `restores_explicit_provider_indices_and_rejects_bad_vectors`.
 /// - `llm.rerank`: `rerank::RerankClient::rerank`; teste `preserves_provider_ranking_order_and_accepts_score_alias`.
@@ -22,7 +22,7 @@ pub use error::LlmError;
 /// - `llm.provider-fallback`: `FallbackEmbeddingClient, FallbackRerankClient`; teste `contract_llm_provider_fallback_rejects_empty_candidates`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "llm",
-    crate_name: None,
+    crate_name: Some("engine-llm"),
     capabilities: &[
         Capability::implemented("llm.embeddings", 1),
         Capability::implemented("llm.rerank", 1),

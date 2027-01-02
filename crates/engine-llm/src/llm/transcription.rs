@@ -6,7 +6,7 @@ use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::chat::{MediaError, MediaExecutionContext, MediaKind, MediaRef};
+use engine_media::{MediaError, MediaExecutionContext, MediaKind, MediaRef};
 
 use super::{LlmError, http::ProviderHttpClient, http::ProviderHttpSettings};
 
@@ -437,7 +437,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::chat::{CapabilityResolver, MediaStore, sha256_hex};
+    use engine_media::{CapabilityResolver, MediaStore, sha256_hex};
 
     struct MemoryStore(HashMap<String, Vec<u8>>);
 

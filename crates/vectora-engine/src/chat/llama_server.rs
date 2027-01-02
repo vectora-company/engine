@@ -24,8 +24,8 @@ use super::{
     OpenAiCompatibleConfig, PartialCapabilities, PreparedContent, RealtimeIntent, RealtimeSession,
     RealtimeSessionRequest, SpeechFormat, SpeechRequest, SpeechResponse, SpeechStreamInfo,
 };
-use crate::llm::embeddings::{EmbeddingRequest, EmbeddingResponse, LlmUsage};
-use crate::llm::rerank::{RERANK_CONTRACT_VERSION, RerankResponse, RerankResult};
+use engine_llm::embeddings::{EmbeddingRequest, EmbeddingResponse, LlmUsage};
+use engine_llm::rerank::{RERANK_CONTRACT_VERSION, RerankResponse, RerankResult};
 
 const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 10_000;
 const DEFAULT_READ_TIMEOUT_MS: u64 = 60_000;
@@ -657,7 +657,7 @@ impl LlamaServerClient {
     /// Creates text embeddings through llama-server v1.0.0 `/v1/embeddings`.
     /// Multimodal input uses [`Self::embed_ephemeral`] and a consumer-owned asset store.
     pub async fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, ChatError> {
-        if request.contract_version != crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION
+        if request.contract_version != engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION
             || request.model.trim().is_empty()
             || request.texts.iter().any(|text| text.trim().is_empty())
         {
@@ -679,7 +679,7 @@ impl LlamaServerClient {
         request: EphemeralLlamaServerEmbeddingRequest,
         context: &MediaExecutionContext,
     ) -> Result<EmbeddingResponse, ChatError> {
-        if request.contract_version != crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION
+        if request.contract_version != engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION
             || request.model.trim().is_empty()
         {
             return Err(ChatError::InvalidRequest(
@@ -956,7 +956,7 @@ impl LlamaServerClient {
     ) -> Result<EmbeddingResponse, ChatError> {
         if expected_count == 0 {
             return Ok(EmbeddingResponse {
-                contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+                contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
                 embeddings: Vec::new(),
                 dimensions: 0,
                 usage: None,
@@ -1041,7 +1041,7 @@ impl LlamaServerClient {
             .collect::<Option<Vec<_>>>()
             .ok_or(ChatError::InvalidResponse)?;
         Ok(EmbeddingResponse {
-            contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+            contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
             dimensions: dimensions.unwrap_or_default() as u32,
             embeddings,
             usage: raw.usage.map(|usage| LlmUsage {
@@ -1796,7 +1796,7 @@ mod tests {
 
     #[tokio::test]
     async fn embeddings_use_authenticated_endpoint_and_restore_response_order() {
-        use crate::llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
+        use engine_llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -2244,7 +2244,7 @@ mod tests {
         let response = client
             .embed_ephemeral(
                 EphemeralLlamaServerEmbeddingRequest {
-                    contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+                    contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
                     model: "vision-embed".into(),
                     inputs: vec![LlamaServerEmbeddingInput {
                         content: vec![
@@ -2319,7 +2319,7 @@ mod tests {
         let response = client
             .embed_ephemeral(
                 EphemeralLlamaServerEmbeddingRequest {
-                    contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+                    contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
                     model: "av-embed".into(),
                     inputs: vec![
                         LlamaServerEmbeddingInput {
@@ -2355,7 +2355,7 @@ mod tests {
             std::sync::Arc::new(EmbeddingAssetStore(std::collections::HashMap::new())),
         );
         let request = EphemeralLlamaServerEmbeddingRequest {
-            contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+            contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
             model: "embed-model".into(),
             inputs: vec![LlamaServerEmbeddingInput {
                 content: vec![ContentPart::ImageUrl {
@@ -2408,7 +2408,7 @@ mod tests {
         let result = client
             .embed_ephemeral(
                 EphemeralLlamaServerEmbeddingRequest {
-                    contract_version: crate::llm::embeddings::EMBEDDING_CONTRACT_VERSION,
+                    contract_version: engine_llm::embeddings::EMBEDDING_CONTRACT_VERSION,
                     model: "text-only".into(),
                     inputs: vec![LlamaServerEmbeddingInput {
                         content: vec![ContentPart::Image(MediaPart {
@@ -2429,7 +2429,7 @@ mod tests {
 
     #[tokio::test]
     async fn embeddings_reject_duplicate_indices_and_non_finite_vectors() {
-        use crate::llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
+        use engine_llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
         for body in [
             r#"{"data":[{"index":0,"embedding":[1.0]},{"index":0,"embedding":[2.0]}]}"#,
             r#"{"data":[{"index":0,"embedding":[1e999]}]}"#,
@@ -2466,7 +2466,7 @@ mod tests {
 
     #[tokio::test]
     async fn empty_embedding_batch_returns_without_network() {
-        use crate::llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
+        use engine_llm::embeddings::{EMBEDDING_CONTRACT_VERSION, EmbeddingInputType};
         let client = LlamaServerClient::new(settings("http://127.0.0.1:1".into())).unwrap();
         let response = client
             .embed(EmbeddingRequest {

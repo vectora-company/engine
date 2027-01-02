@@ -1,0 +1,27 @@
+[package]
+name = "engine-llm"
+version.workspace = true
+description = "Embeddings, rerank, geração de imagem e transcrição da Engine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+engine-core = { version = "0.0.1", path = "../engine-core" }
+engine-media = { version = "0.0.1", path = "../engine-media" }
+base64.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[lib]
+path = "src/lib.rs"

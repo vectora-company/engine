@@ -2395,6 +2395,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-llm"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "engine-core",
+ "engine-media",
+ "futures-util",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "engine-media"
 version = "0.0.1"
 dependencies = [
@@ -8189,6 +8206,7 @@ dependencies = [
  "candle-transformers",
  "engine-core",
  "engine-delegation",
+ "engine-llm",
  "engine-media",
  "engine-oauth",
  "falkordb",
