@@ -1,6 +1,6 @@
 //! Scoped durable sessions over the SQLite ledger.
 use super::{EventDraft, LedgerError, SqliteLedger};
-use crate::chat::Message;
+use engine_chat::chat::Message;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl SqliteLedger {
                 return Err(LedgerError::InvalidInput);
             }
             SessionEntry::TurnStarted { run_id, message }
-                if !valid(run_id) || message.role != crate::chat::MessageRole::User =>
+                if !valid(run_id) || message.role != engine_chat::chat::MessageRole::User =>
             {
                 return Err(LedgerError::InvalidInput);
             }
@@ -225,8 +225,8 @@ impl SqliteLedger {
                                     _ => continue,
                                 };
                                 for message in messages {
-                                    if message.role == crate::chat::MessageRole::User
-                                        && let crate::chat::MessageContent::Text(text) =
+                                    if message.role == engine_chat::chat::MessageRole::User
+                                        && let engine_chat::chat::MessageContent::Text(text) =
                                             message.content
                                     {
                                         info.title = text.chars().take(60).collect();
@@ -251,7 +251,7 @@ impl SqliteLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::MessageRole;
+    use engine_chat::chat::MessageRole;
 
     #[test]
     fn turns_are_atomic_scoped_and_retryable_across_connections() {

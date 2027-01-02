@@ -1,0 +1,38 @@
+[package]
+name = "engine-storage"
+version.workspace = true
+description = "Ledger, stores e supervisão durável de delegação da Engine"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
+engine-core = { version = "0.0.1", path = "../engine-core" }
+engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
+engine-harness = { version = "0.0.1", path = "../engine-harness" }
+engine-workspace = { version = "0.0.1", path = "../engine-workspace" }
+arrow-array = "59.3.3"
+arrow-schema = "59.3.3"
+async-nats = { version = "0.53", features = ["server_2_11"] }
+async-trait.workspace = true
+blake3 = "1.8"
+falkordb = { version = "=0.12.1", default-features = false, features = ["tokio", "serde", "tokio-rustls"] }
+futures-util.workspace = true
+getrandom = "0.4"
+lance-arrow = "=15.0.0"
+lancedb = { version = "0.42", default-features = false }
+redis = { version = "1.8", features = ["tokio-comp"] }
+reqwest.workspace = true
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net"] }
+url.workspace = true
+
+[lib]
+path = "src/lib.rs"
