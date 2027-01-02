@@ -7,23 +7,23 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::StreamExt;
-use vectora_engine::{
-    chat::{
-        ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
-    },
-    harness::{
-        ApprovalGrant, ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, PolicySnapshot,
-        RUN_CONTRACT_VERSION, ResourceRule, RunIdentity, RunLifecycle, RunStatus,
-        TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION,
-        ToolAuthorizationDecision, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
-        ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
-        authorize_tool_dispatch_with_resources, tool_chat_definitions, validate_tool_result_output,
-    },
-    mcp::{HttpTransport, McpError, ReconnectingMcpClient, StdioTransport},
-    services::RegisteredTransport,
-    storage::sqlite_loop::{ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore},
+use engine_chat::chat::{
+    ChatEventKind, ChatRequest, Message, MessageRole, TurnAccumulator, TurnAccumulatorSettings,
 };
+use engine_harness::harness::{
+    ApprovalGrant, ApprovalMode, ModelToolLoopAction, ModelToolLoopSettings, PolicySnapshot,
+    RUN_CONTRACT_VERSION, ResourceRule, RunIdentity, RunLifecycle, RunStatus,
+    TOOL_CONTRACT_VERSION, TOOL_POLICY_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION,
+    ToolAuthorizationDecision, ToolContract, ToolDecision, ToolDispatchSettings, ToolEffect,
+    ToolEffectState, ToolIdempotency, ToolResult, ToolResultPart, ToolResultStatus,
+    authorize_tool_dispatch_with_resources, tool_chat_definitions, validate_tool_result_output,
+};
+use engine_mcp::{HttpTransport, McpError, ReconnectingMcpClient, StdioTransport};
+use engine_services::services::RegisteredTransport;
+use engine_storage::storage::sqlite_loop::{
+    ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore,
+};
+use futures_util::StreamExt;
 
 use super::{ChatClient, ChatConfig, McpServerConfig, execute_tool, tool_definition, workspace};
 
@@ -73,12 +73,12 @@ impl ToolRegistry {
         if config.workspace_writes {
             registry
                 .contracts
-                .extend(vectora_engine::workspace::editing_contracts());
+                .extend(engine_workspace::workspace::editing_contracts());
         }
         if !config.workspace_executables.is_empty() {
             registry
                 .contracts
-                .push(vectora_engine::workspace::test_contract());
+                .push(engine_workspace::workspace::test_contract());
             registry.executables = config.workspace_executables.clone();
         }
         Ok(registry)
@@ -185,7 +185,7 @@ impl ToolRegistry {
         {
             return Err("contrato de ferramenta alterado".into());
         }
-        let vectora_engine::chat::ToolArguments::Object { value } = &call.arguments else {
+        let engine_chat::chat::ToolArguments::Object { value } = &call.arguments else {
             return Err("argumentos inválidos".into());
         };
         let arguments = serde_json::Value::Object(value.clone().into_iter().collect());
@@ -210,7 +210,7 @@ impl ToolRegistry {
                     ));
                 }
                 "workspace_edit" => {
-                    let edit: vectora_engine::workspace::WorkspaceEdit =
+                    let edit: engine_workspace::workspace::WorkspaceEdit =
                         serde_json::from_value(arguments)?;
                     let digest = workspace.apply_edit(&edit, true)?;
                     return Ok((ToolResultStatus::Succeeded, digest));
@@ -218,7 +218,7 @@ impl ToolRegistry {
                 "workspace_test" => {
                     #[cfg(target_os = "linux")]
                     {
-                        use vectora_engine::workspace_sandbox::{SandboxPolicy, SandboxRequest};
+                        use engine_workspace::workspace_sandbox::{SandboxPolicy, SandboxRequest};
                         #[derive(serde::Deserialize)]
                         #[serde(deny_unknown_fields)]
                         struct Request {
@@ -284,7 +284,7 @@ pub(crate) struct TurnIdentity<'a> {
 }
 
 type ProjectionRecorder<'a> =
-    dyn FnMut(&vectora_engine::context_window::ContextSnapshot) -> Result<(), Box<dyn Error>> + 'a;
+    dyn FnMut(&engine_chat::context_window::ContextSnapshot) -> Result<(), Box<dyn Error>> + 'a;
 
 pub(crate) async fn turn(
     client: &ChatClient,
@@ -321,8 +321,8 @@ pub(crate) async fn turn(
     let mut run = RunLifecycle::new(identity)?;
     run.transition(RunStatus::Running)?;
     let contracts = registry.contracts();
-    let trusted = vectora_engine::harness::ToolRegistry::new(contracts.iter().map(|contract| {
-        vectora_engine::harness::RegisteredTool {
+    let trusted = engine_harness::harness::ToolRegistry::new(contracts.iter().map(|contract| {
+        engine_harness::harness::RegisteredTool {
             owner: format!("cli:{}", contract.name),
             contract: contract.clone(),
             resource: if workspace::is_tool(&contract.name) && contract.name != "workspace_test" {
@@ -358,7 +358,7 @@ pub(crate) async fn turn(
         let state = store
             .load_latest(&run_id, &turn_id)?
             .ok_or("checkpoint ausente")?;
-        if state.loop_state.phase != vectora_engine::harness::ModelToolLoopPhase::AwaitingModel {
+        if state.loop_state.phase != engine_harness::harness::ModelToolLoopPhase::AwaitingModel {
             return Err("reconcilie as ferramentas pendentes antes de continuar".into());
         }
         state
@@ -378,7 +378,7 @@ pub(crate) async fn turn(
         Some(path) => {
             let scope = std::env::var("ENGINE_SKILL_SCOPE")?;
             let selected: Vec<String> = serde_json::from_str(&std::env::var("ENGINE_SKILLS")?)?;
-            let mut store = vectora_engine::skill_store::SqliteSkillStore::open(
+            let mut store = engine_services::skill_store::SqliteSkillStore::open(
                 std::path::Path::new(&path),
                 Default::default(),
             )?;
@@ -386,7 +386,7 @@ pub(crate) async fn turn(
         }
         None => Vec::new(),
     };
-    let context_budget: Option<vectora_engine::context_window::ContextBudget> =
+    let context_budget: Option<engine_chat::context_window::ContextBudget> =
         std::env::var("ENGINE_CONTEXT_BUDGET")
             .ok()
             .map(|value| serde_json::from_str(&value))
@@ -398,8 +398,8 @@ pub(crate) async fn turn(
         if let Some(budget) = context_budget {
             let source = request.messages.clone();
             let projection =
-                vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)?;
-            record_projection(&vectora_engine::context_window::ContextSnapshot {
+                engine_chat::context_window::project_byte_bounded_request(&mut request, budget)?;
+            record_projection(&engine_chat::context_window::ContextSnapshot {
                 projection,
                 source,
             })?;
@@ -595,7 +595,7 @@ pub(crate) async fn turn(
     }
 }
 
-fn append_assistant(history: &mut Vec<Message>, completion: &vectora_engine::chat::ChatCompletion) {
+fn append_assistant(history: &mut Vec<Message>, completion: &engine_chat::chat::ChatCompletion) {
     let mut message = Message::text(MessageRole::Assistant, completion.content.clone());
     message.tool_calls = completion.tool_calls.clone();
     history.push(message);
@@ -604,8 +604,8 @@ fn append_assistant(history: &mut Vec<Message>, completion: &vectora_engine::cha
 /// Run a single prompt against the optional local Candle backend.
 #[cfg(feature = "candle")]
 pub(crate) async fn candle(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use engine_chat::chat::{CandleClient, CandleSettings};
     use std::path::PathBuf;
-    use vectora_engine::chat::{CandleClient, CandleSettings};
 
     let [model, weights, tokenizer, prompt] = args else {
         return Err("use candle <model> <weights.gguf> <tokenizer.json> <prompt>".into());
@@ -641,9 +641,9 @@ pub(crate) async fn candle(args: &[String]) -> Result<(), Box<dyn Error>> {
 
 /// Execute a versioned tool program using the CLI's explicitly trusted read-only tools.
 pub(crate) async fn program_command(args: &[String]) -> Result<(), Box<dyn Error>> {
-    use vectora_engine::{
-        harness::{ProgramLimits, ToolProgram},
-        storage::sqlite::{SqliteLedger, tool_programs::execute_durable_tool_program},
+    use engine_harness::harness::{ProgramLimits, ToolProgram};
+    use engine_storage::storage::sqlite::{
+        SqliteLedger, tool_programs::execute_durable_tool_program,
     };
     let [operation, ledger_path, scope, program_path, rest @ ..] = args else {
         return Err("use program run <ledger.sqlite> <scope> <program.json> [config.json]".into());
@@ -728,10 +728,8 @@ impl CliProgramEffects<'_> {
         arguments: &serde_json::Value,
         key: &str,
     ) -> Option<ToolDecision> {
-        use vectora_engine::{
-            chat::{CHAT_CONTRACT_VERSION, ChatCompletion, ToolArguments, ToolCall},
-            harness::prepare_tool_dispatch,
-        };
+        use engine_chat::chat::{CHAT_CONTRACT_VERSION, ChatCompletion, ToolArguments, ToolCall};
+        use engine_harness::harness::prepare_tool_dispatch;
         if !self
             .registry
             .contracts()
@@ -771,7 +769,7 @@ impl CliProgramEffects<'_> {
 }
 
 #[async_trait::async_trait]
-impl vectora_engine::storage::sqlite::tool_programs::ProgramEffects for CliProgramEffects<'_> {
+impl engine_storage::storage::sqlite::tool_programs::ProgramEffects for CliProgramEffects<'_> {
     async fn authorize(&self, tool: &str, arguments: &serde_json::Value) -> bool {
         self.decision(tool, arguments, "authorize").is_some()
     }
@@ -780,8 +778,8 @@ impl vectora_engine::storage::sqlite::tool_programs::ProgramEffects for CliProgr
         tool: &str,
         arguments: serde_json::Value,
         key: &str,
-    ) -> Result<serde_json::Value, vectora_engine::harness::ProgramError> {
-        use vectora_engine::harness::ProgramError;
+    ) -> Result<serde_json::Value, engine_harness::harness::ProgramError> {
+        use engine_harness::harness::ProgramError;
         let decision = self
             .decision(tool, &arguments, key)
             .ok_or(ProgramError::Denied)?;
@@ -798,7 +796,7 @@ impl vectora_engine::storage::sqlite::tool_programs::ProgramEffects for CliProgr
 }
 
 #[async_trait::async_trait]
-impl vectora_engine::storage::sqlite::automations::AutomationExecutor for CliProgramEffects<'_> {
+impl engine_storage::storage::sqlite::automations::AutomationExecutor for CliProgramEffects<'_> {
     async fn before_action(&self, _: &str, _: usize) -> bool {
         true
     }
@@ -808,9 +806,9 @@ impl vectora_engine::storage::sqlite::automations::AutomationExecutor for CliPro
         job: &str,
         claim: &str,
         index: usize,
-        action: &vectora_engine::storage::sqlite::automations::RecipeAction,
-    ) -> vectora_engine::storage::sqlite::automations::ActionOutcome {
-        use vectora_engine::storage::sqlite::automations::ActionOutcome;
+        action: &engine_storage::storage::sqlite::automations::RecipeAction,
+    ) -> engine_storage::storage::sqlite::automations::ActionOutcome {
+        use engine_storage::storage::sqlite::automations::ActionOutcome;
         let key = format!("{job}:{claim}:{index}");
         let Some(decision) = self.decision(&action.tool, &action.arguments, &key) else {
             return ActionOutcome::Failed(serde_json::json!({"code":"tool_denied"}));
@@ -826,7 +824,7 @@ impl vectora_engine::storage::sqlite::automations::AutomationExecutor for CliPro
 
 /// Manage durable automation jobs and run a local worker using trusted read-only tools.
 pub(crate) async fn automation_command(args: &[String]) -> Result<(), Box<dyn Error>> {
-    use vectora_engine::storage::sqlite::{
+    use engine_storage::storage::sqlite::{
         SqliteLedger,
         automations::{AutomationJob, dispatch_due_automations},
     };
@@ -911,8 +909,8 @@ mod tests {
         thread,
     };
 
+    use engine_chat::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
     use serde_json::{Value, json};
-    use vectora_engine::chat::{MessageRole, OpenAiCompatibleClient, OpenAiCompatibleSettings};
 
     use super::*;
 
@@ -941,9 +939,9 @@ mod tests {
             .find(|c| c.name == "workspace_edit")
             .unwrap();
         let decision = ToolDecision::Invoke {
-            call: vectora_engine::chat::ToolCall {
+            call: engine_chat::chat::ToolCall {
                 id: "edit".into(), name: contract.name.clone(),
-                arguments: vectora_engine::chat::ToolArguments::from_json(
+                arguments: engine_chat::chat::ToolArguments::from_json(
                     &serde_json::json!({"path":"file.txt","content":"hello","expected_sha256":null}).to_string()
                 ),
             },
@@ -974,7 +972,7 @@ mod tests {
 
     #[tokio::test]
     async fn automation_worker_executes_only_registered_tools() {
-        use vectora_engine::storage::sqlite::{SqliteLedger, automations::*};
+        use engine_storage::storage::sqlite::{SqliteLedger, automations::*};
         let registry = ToolRegistry::open(&[], None).await.unwrap();
         let run = tool_host_run(&registry, "scope").unwrap();
         let effects = CliProgramEffects {
@@ -1102,10 +1100,10 @@ for line in sys.stdin:
         assert!(registry.contracts().iter().any(|c| c.name == "lookup"));
         assert!(!registry.contracts().iter().any(|c| c.name == "write"));
         let decision = ToolDecision::Invoke {
-            call: vectora_engine::chat::ToolCall {
+            call: engine_chat::chat::ToolCall {
                 id: "call-1".into(),
                 name: "lookup".into(),
-                arguments: vectora_engine::chat::ToolArguments::from_json("{}"),
+                arguments: engine_chat::chat::ToolArguments::from_json("{}"),
             },
             schema_version: "1".into(),
             required_capability: "mcp.invoke".into(),
@@ -1202,7 +1200,7 @@ for line in sys.stdin:
             .unwrap();
         assert_eq!(
             checkpoint.loop_state.phase,
-            vectora_engine::harness::ModelToolLoopPhase::Completed
+            engine_harness::harness::ModelToolLoopPhase::Completed
         );
         drop(store);
         let _ = std::fs::remove_file(db);

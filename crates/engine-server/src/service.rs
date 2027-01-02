@@ -13,7 +13,7 @@ use std::{
 use std::collections::VecDeque;
 
 #[cfg(test)]
-type MockProvider = Arc<Mutex<VecDeque<Result<ChatCompletion, vectora_engine::chat::ChatError>>>>;
+type MockProvider = Arc<Mutex<VecDeque<Result<ChatCompletion, engine_chat::chat::ChatError>>>>;
 
 use async_stream::stream;
 use axum::{
@@ -28,32 +28,28 @@ use axum::{
     },
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
-use tower_http::limit::RequestBodyLimitLayer;
-use vectora_engine::storage::{
+use engine_chat::chat::{
+    CHAT_CONTRACT_VERSION, ChatCompletion, ChatRequest, NativeChatSettings,
+    OpenAiCompatibleSettings, PersistableChatRequest,
+};
+use engine_harness::harness::{
+    ApprovalGrant, ApprovalMode, ConversationEventKind, EvidenceDisposition,
+    EvidenceDispositionPolicy, FailureDisposition, ModelToolLoopAction, ModelToolLoopSettings,
+    PolicySnapshot, RUN_CONTRACT_VERSION, RunIdentity, RunStatus, TOOL_POLICY_CONTRACT_VERSION,
+    ToolContract, ToolDispatchSettings, ToolResult, advance_tool_result, tool_chat_definitions,
+    validate_tool_result_output,
+};
+use engine_storage::storage::{
+    sqlite::{ConversationEventDraft, ConversationReadMode, EventDraft, LedgerError, SqliteLedger},
     sqlite_delegation::{DelegationOperation, DelegationStoreError, SqliteDelegationStore},
     sqlite_loop::{ProviderAttemptPhase, ProviderAttemptRecord, SqliteModelToolLoopStore},
     sqlite_policy::SqliteToolPolicyStore,
     sqlite_run::{DurableRunLifecycleState, SqliteRunLifecycleStore},
 };
-use vectora_engine::{
-    chat::{
-        CHAT_CONTRACT_VERSION, ChatCompletion, ChatRequest, NativeChatSettings,
-        OpenAiCompatibleSettings, PersistableChatRequest,
-    },
-    harness::{
-        ApprovalGrant, ApprovalMode, ConversationEventKind, EvidenceDisposition,
-        EvidenceDispositionPolicy, FailureDisposition, ModelToolLoopAction, ModelToolLoopSettings,
-        PolicySnapshot, RUN_CONTRACT_VERSION, RunIdentity, RunStatus, TOOL_POLICY_CONTRACT_VERSION,
-        ToolContract, ToolDispatchSettings, ToolResult, advance_tool_result, tool_chat_definitions,
-        validate_tool_result_output,
-    },
-    storage::sqlite::{
-        ConversationEventDraft, ConversationReadMode, EventDraft, LedgerError, SqliteLedger,
-    },
-};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tower_http::limit::RequestBodyLimitLayer;
 
 #[path = "operations.rs"]
 mod operations;
@@ -126,15 +122,15 @@ pub struct ServerConfig {
     pub trusted_skill_signers: BTreeMap<String, String>,
     /// Explicit opt-in for models using byte-based token bounds.
     #[serde(default)]
-    pub context_budgets: BTreeMap<String, vectora_engine::context_window::ContextBudget>,
+    pub context_budgets: BTreeMap<String, engine_chat::context_window::ContextBudget>,
     #[serde(default)]
-    pub resource_policy: Option<vectora_engine::harness::ResourcePolicy>,
+    pub resource_policy: Option<engine_harness::harness::ResourcePolicy>,
     /// Trusted host registry mapping tool names to their owners.
     #[serde(default)]
     pub tool_owners: BTreeMap<String, String>,
     /// Contracts installed and trusted by the server operator.
     #[serde(default)]
-    pub trusted_tools: Vec<vectora_engine::harness::RegisteredTool>,
+    pub trusted_tools: Vec<engine_harness::harness::RegisteredTool>,
     #[serde(default = "default_approval_mode")]
     pub minimum_approval_mode: ApprovalMode,
     #[serde(default = "default_body_limit")]
@@ -311,7 +307,7 @@ impl ServerConfig {
         }) {
             return Err(ServerError::InvalidConfiguration);
         }
-        let registry = vectora_engine::harness::ToolRegistry::new(self.trusted_tools.clone())
+        let registry = engine_harness::harness::ToolRegistry::new(self.trusted_tools.clone())
             .map_err(|_| ServerError::InvalidConfiguration)?;
         if !self.tool_owners.is_empty() && self.tool_owners != registry.owners() {
             return Err(ServerError::InvalidConfiguration);
@@ -386,7 +382,7 @@ impl ServerConfig {
             if let ProviderClientConfig::Candle(settings) = &provider.client {
                 #[cfg(feature = "candle")]
                 {
-                    let settings: vectora_engine::chat::CandleSettings =
+                    let settings: engine_chat::chat::CandleSettings =
                         serde_json::from_value(settings.clone())
                             .map_err(|_| ServerError::InvalidConfiguration)?;
                     if !provider
@@ -460,7 +456,7 @@ pub enum ServerError {
 #[derive(Clone)]
 struct AppState {
     config: Arc<ServerConfig>,
-    decisions: Arc<vectora_engine::decisions::DecisionCoordinator>,
+    decisions: Arc<engine_chat::decisions::DecisionCoordinator>,
     scope: String,
     gate: Arc<Semaphore>,
     database: Arc<Mutex<SqliteLedger>>,
@@ -474,7 +470,7 @@ struct AppState {
     metrics: Arc<ServerMetrics>,
     probe_cache: Arc<Mutex<Option<(std::time::Instant, Value, bool)>>>,
     #[cfg(feature = "candle")]
-    candle: Arc<HashMap<String, vectora_engine::chat::CandleClient>>,
+    candle: Arc<HashMap<String, engine_chat::chat::CandleClient>>,
     #[cfg(test)]
     mock_provider: Option<MockProvider>,
 }
@@ -551,13 +547,13 @@ async fn skill_operation<T, F>(state: AppState, operation: F) -> Result<Json<T>,
 where
     T: Serialize + Send + 'static,
     F: FnOnce(
-            &mut vectora_engine::skill_store::SqliteSkillStore,
+            &mut engine_services::skill_store::SqliteSkillStore,
             &str,
-        ) -> Result<T, vectora_engine::skill_store::SkillStoreError>
+        ) -> Result<T, engine_services::skill_store::SkillStoreError>
         + Send
         + 'static,
 {
-    use vectora_engine::skill_store::{SkillStoreError, SqliteSkillStore};
+    use engine_services::skill_store::{SkillStoreError, SqliteSkillStore};
     let result = tokio::task::spawn_blocking(move || {
         let mut store = SqliteSkillStore::open(
             &state.config.sqlite_path,
@@ -580,14 +576,14 @@ where
 
 async fn list_skills(
     State(state): State<AppState>,
-) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+) -> Result<Json<Vec<engine_services::skill_store::InstalledSkill>>, ApiError> {
     skill_operation(state, |store, scope| store.list(scope)).await
 }
 
 async fn install_skills(
     State(state): State<AppState>,
-    Json(entries): Json<Vec<vectora_engine::skill_store::InstalledSkill>>,
-) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+    Json(entries): Json<Vec<engine_services::skill_store::InstalledSkill>>,
+) -> Result<Json<Vec<engine_services::skill_store::InstalledSkill>>, ApiError> {
     skill_operation(state, move |store, scope| {
         store.install(scope, entries)?;
         store.list(scope)
@@ -598,7 +594,7 @@ async fn install_skills(
 async fn remove_skill(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
-) -> Result<Json<Vec<vectora_engine::skill_store::InstalledSkill>>, ApiError> {
+) -> Result<Json<Vec<engine_services::skill_store::InstalledSkill>>, ApiError> {
     skill_operation(state, move |store, scope| {
         store.remove(scope, &name)?;
         store.list(scope)
@@ -616,7 +612,7 @@ async fn snapshot_skills(
     State(state): State<AppState>,
     AxumPath(run_id): AxumPath<String>,
     Json(selection): Json<SkillSelection>,
-) -> Result<Json<vectora_engine::skill_store::SkillSnapshot>, ApiError> {
+) -> Result<Json<engine_services::skill_store::SkillSnapshot>, ApiError> {
     let lock = run_lock(&state, &run_id).await;
     let _guard = lock.lock().await;
     if state
@@ -638,7 +634,7 @@ async fn snapshot_skills(
 async fn replay_skills(
     State(state): State<AppState>,
     AxumPath(run_id): AxumPath<String>,
-) -> Result<Json<vectora_engine::skill_store::SkillSnapshot>, ApiError> {
+) -> Result<Json<engine_services::skill_store::SkillSnapshot>, ApiError> {
     skill_operation(state, move |store, scope| store.replay(scope, &run_id)).await
 }
 
@@ -646,7 +642,7 @@ impl AppState {
     fn provider_client(
         &self,
         config: ProviderClientConfig,
-    ) -> Result<ProviderClient, vectora_engine::chat::ChatError> {
+    ) -> Result<ProviderClient, engine_chat::chat::ChatError> {
         #[cfg(test)]
         if let Some(mock_provider) = &self.mock_provider {
             return Ok(ProviderClient::Mock(mock_provider.clone()));
@@ -658,7 +654,7 @@ impl AppState {
                 .get(&settings.to_string())
                 .cloned()
                 .map(ProviderClient::Candle)
-                .ok_or(vectora_engine::chat::ChatError::InvalidConfiguration(
+                .ok_or(engine_chat::chat::ChatError::InvalidConfiguration(
                     "Candle model is not loaded",
                 ));
         }
@@ -677,12 +673,12 @@ pub struct CreateRunRequest {
     #[serde(default)]
     pub policy: Option<RunPolicyInput>,
     #[serde(default)]
-    pub context: Option<vectora_engine::harness::RunContext>,
+    pub context: Option<engine_harness::harness::RunContext>,
     /// Opt in to selecting among the server allowlisted models.
     #[serde(default)]
     pub route_with_decision: bool,
     #[serde(skip)]
-    routing_purpose: Option<vectora_engine::decisions::DecisionPurpose>,
+    routing_purpose: Option<engine_chat::decisions::DecisionPurpose>,
     #[serde(skip)]
     delegation: Option<delegation_api::DelegationBinding>,
 }
@@ -879,7 +875,7 @@ fn build_router_inner(
                 if let std::collections::hash_map::Entry::Vacant(entry) = loaded.entry(key) {
                     let settings = serde_json::from_value(value.clone())
                         .map_err(|_| ServerError::InvalidConfiguration)?;
-                    let client = vectora_engine::chat::CandleClient::load(settings)
+                    let client = engine_chat::chat::CandleClient::load(settings)
                         .map_err(|_| ServerError::InvalidConfiguration)?;
                     entry.insert(client);
                 }
@@ -895,7 +891,7 @@ fn build_router_inner(
         .map_err(|_| ServerError::InvalidConfiguration)?
         .unwrap_or_default();
     let decisions = Arc::new(
-        vectora_engine::decisions::DecisionCoordinator::new(decision_config)
+        engine_chat::decisions::DecisionCoordinator::new(decision_config)
             .map_err(|_| ServerError::InvalidConfiguration)?,
     );
     let state = AppState {
@@ -986,7 +982,7 @@ struct CreateSessionInput {
 struct AppendSessionInput {
     expected_version: u64,
     idempotency_key: String,
-    entry: vectora_engine::storage::sqlite::sessions::SessionEntry,
+    entry: engine_storage::storage::sqlite::sessions::SessionEntry,
 }
 
 fn session_error(error: LedgerError) -> ApiError {
@@ -999,7 +995,7 @@ fn session_error(error: LedgerError) -> ApiError {
 
 async fn list_sessions(
     State(state): State<AppState>,
-) -> Result<Json<Vec<vectora_engine::storage::sqlite::sessions::SessionInfo>>, ApiError> {
+) -> Result<Json<Vec<engine_storage::storage::sqlite::sessions::SessionInfo>>, ApiError> {
     state
         .database
         .lock()
@@ -1012,8 +1008,8 @@ async fn list_sessions(
 async fn create_session(
     State(state): State<AppState>,
     Json(input): Json<CreateSessionInput>,
-) -> Result<Json<vectora_engine::storage::sqlite::sessions::SessionRecord>, ApiError> {
-    use vectora_engine::storage::sqlite::sessions::SessionInfo;
+) -> Result<Json<engine_storage::storage::sqlite::sessions::SessionRecord>, ApiError> {
+    use engine_storage::storage::sqlite::sessions::SessionInfo;
     state
         .database
         .lock()
@@ -1031,7 +1027,7 @@ async fn session_entries(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     axum::extract::Query(after): axum::extract::Query<BTreeMap<String, String>>,
-) -> Result<Json<Vec<vectora_engine::storage::sqlite::sessions::SessionRecord>>, ApiError> {
+) -> Result<Json<Vec<engine_storage::storage::sqlite::sessions::SessionRecord>>, ApiError> {
     let cursor = after
         .get("after")
         .map(|v| v.parse::<u64>())
@@ -1051,7 +1047,7 @@ async fn append_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<AppendSessionInput>,
-) -> Result<Json<vectora_engine::storage::sqlite::sessions::SessionRecord>, ApiError> {
+) -> Result<Json<engine_storage::storage::sqlite::sessions::SessionRecord>, ApiError> {
     state
         .database
         .lock()
@@ -1146,8 +1142,8 @@ pub async fn recover_startup(config: &ServerConfig) -> Result<(), ServerError> {
                     if let Some(loop_state) = loop_state
                         && matches!(
                             loop_state.loop_state.phase,
-                            vectora_engine::harness::ModelToolLoopPhase::AwaitingToolResults
-                                | vectora_engine::harness::ModelToolLoopPhase::Cancelling
+                            engine_harness::harness::ModelToolLoopPhase::AwaitingToolResults
+                                | engine_harness::harness::ModelToolLoopPhase::Cancelling
                         )
                     {
                         let _ =
@@ -1483,7 +1479,7 @@ async fn create_run(
         }
         let purpose = input
             .routing_purpose
-            .unwrap_or(vectora_engine::decisions::DecisionPurpose::TaskRouting);
+            .unwrap_or(engine_chat::decisions::DecisionPurpose::TaskRouting);
         let (provider, model) = decision_api::route(
             &state,
             &input.identity.run_id,
@@ -1507,7 +1503,7 @@ async fn create_run(
     let scope = state.scope.clone();
     let run_id = input.identity.run_id.clone();
     let skill_snapshot = tokio::task::spawn_blocking(move || {
-        vectora_engine::skill_store::SqliteSkillStore::open(&path, sources)?
+        engine_services::skill_store::SqliteSkillStore::open(&path, sources)?
             .with_trusted_signers(signers)
             .find_snapshot(&scope, &run_id)
     })
@@ -1522,7 +1518,7 @@ async fn create_run(
     let context = input
         .context
         .as_ref()
-        .map(|context| vectora_engine::harness::resolve_run_context(context, &state.scope))
+        .map(|context| engine_harness::harness::resolve_run_context(context, &state.scope))
         .transpose()
         .map_err(|_| ApiError::bad_request())?;
     if let Some(context) = &context {
@@ -1821,7 +1817,7 @@ fn validate_create_input(
     config: &ServerConfig,
     input: &mut CreateRunRequest,
 ) -> Result<(), ApiError> {
-    vectora_engine::harness::ToolRegistry::new(config.trusted_tools.clone())
+    engine_harness::harness::ToolRegistry::new(config.trusted_tools.clone())
         .and_then(|registry| registry.validate_selection(&input.tools))
         .map_err(|_| ApiError::bad_request())?;
     if input.identity.contract_version != RUN_CONTRACT_VERSION
@@ -1860,10 +1856,10 @@ fn validate_create_input(
 fn trusted_tool_policy(
     config: &ServerConfig,
 ) -> (
-    vectora_engine::harness::ResourcePolicy,
+    engine_harness::harness::ResourcePolicy,
     BTreeMap<String, String>,
 ) {
-    let registry = vectora_engine::harness::ToolRegistry::new(config.trusted_tools.clone())
+    let registry = engine_harness::harness::ToolRegistry::new(config.trusted_tools.clone())
         .expect("server configuration is validated before serving requests");
     let revision = config
         .resource_policy
@@ -1876,41 +1872,41 @@ fn trusted_tool_policy(
 }
 
 enum ProviderClient {
-    OpenAi(vectora_engine::chat::OpenAiCompatibleClient),
-    Native(vectora_engine::chat::NativeChatClient),
+    OpenAi(engine_chat::chat::OpenAiCompatibleClient),
+    Native(engine_chat::chat::NativeChatClient),
     #[cfg(feature = "candle")]
-    Candle(vectora_engine::chat::CandleClient),
+    Candle(engine_chat::chat::CandleClient),
     #[cfg(test)]
     Mock(MockProvider),
 }
 
 impl ProviderClient {
-    fn new(config: ProviderClientConfig) -> Result<Self, vectora_engine::chat::ChatError> {
+    fn new(config: ProviderClientConfig) -> Result<Self, engine_chat::chat::ChatError> {
         match config {
             ProviderClientConfig::Candle(_) => {
-                Err(vectora_engine::chat::ChatError::InvalidConfiguration(
+                Err(engine_chat::chat::ChatError::InvalidConfiguration(
                     "Candle must be loaded at server startup",
                 ))
             }
             ProviderClientConfig::OpenAiCompatible(settings) => {
                 let settings: OpenAiCompatibleSettings =
                     serde_json::from_value(settings).map_err(|_| {
-                        vectora_engine::chat::ChatError::InvalidConfiguration(
+                        engine_chat::chat::ChatError::InvalidConfiguration(
                             "provider settings are invalid",
                         )
                     })?;
                 Ok(Self::OpenAi(
-                    vectora_engine::chat::OpenAiCompatibleClient::new(settings.into_config())?,
+                    engine_chat::chat::OpenAiCompatibleClient::new(settings.into_config())?,
                 ))
             }
             ProviderClientConfig::Native(settings) => {
                 let settings: NativeChatSettings =
                     serde_json::from_value(settings).map_err(|_| {
-                        vectora_engine::chat::ChatError::InvalidConfiguration(
+                        engine_chat::chat::ChatError::InvalidConfiguration(
                             "provider settings are invalid",
                         )
                     })?;
-                Ok(Self::Native(vectora_engine::chat::NativeChatClient::new(
+                Ok(Self::Native(engine_chat::chat::NativeChatClient::new(
                     settings,
                 )?))
             }
@@ -1921,11 +1917,11 @@ impl ProviderClient {
         request: ChatRequest,
         state: &AppState,
         attempt: &ProviderAttemptRecord,
-    ) -> Result<ChatCompletion, vectora_engine::chat::ChatError> {
-        use futures_util::StreamExt;
-        use vectora_engine::chat::{
+    ) -> Result<ChatCompletion, engine_chat::chat::ChatError> {
+        use engine_chat::chat::{
             ChatError, ChatEventKind, TurnAccumulator, TurnAccumulatorSettings,
         };
+        use futures_util::StreamExt;
         if !state.config.observe_provider_stream {
             return self.complete(request).await;
         }
@@ -1982,7 +1978,7 @@ impl ProviderClient {
     async fn complete(
         &self,
         request: ChatRequest,
-    ) -> Result<ChatCompletion, vectora_engine::chat::ChatError> {
+    ) -> Result<ChatCompletion, engine_chat::chat::ChatError> {
         match self {
             Self::OpenAi(client) => client.complete(request).await,
             Self::Native(client) => client.complete(request).await,
@@ -1990,7 +1986,7 @@ impl ProviderClient {
             Self::Candle(client) => client.complete(request).await,
             #[cfg(test)]
             Self::Mock(completions) => completions.lock().await.pop_front().unwrap_or_else(|| {
-                Err(vectora_engine::chat::ChatError::InvalidConfiguration(
+                Err(engine_chat::chat::ChatError::InvalidConfiguration(
                     "test provider has no queued completion",
                 ))
             }),
@@ -2020,7 +2016,7 @@ async fn drive_model(
             .tree
             .node(&binding.child)
             .ok_or_else(ApiError::not_found)?;
-        if node.status != vectora_engine::delegation::DelegationStatus::Running {
+        if node.status != engine_delegation::DelegationStatus::Running {
             return Err(ApiError::conflict());
         }
         let remaining = checkpoint
@@ -2037,16 +2033,16 @@ async fn drive_model(
         None
     };
     request.tools = tool_chat_definitions(&tools).map_err(|_| ApiError::bad_request())?;
-    use vectora_engine::decisions::DecisionPurpose;
+    use engine_chat::decisions::DecisionPurpose;
     if state.decisions.configured(DecisionPurpose::ContextRetention)
-        && decision_api::predicate(&state, &identity, &format!("context:{}", vectora_engine::chat::sha256_hex(&serde_json::to_vec(&request.messages).map_err(|_| ApiError::bad_request())?)), DecisionPurpose::ContextRetention,
+        && decision_api::predicate(&state, &identity, &format!("context:{}", engine_chat::chat::sha256_hex(&serde_json::to_vec(&request.messages).map_err(|_| ApiError::bad_request())?)), DecisionPurpose::ContextRetention,
             json!({"task":decision_api::task_text(&request),"messages":decision_api::message_context(&request)}),
             "O contexto disponível é suficiente para continuar a tarefa?").await?
     {
         stop_for_decision(&state, &identity, "context_retention").await?;
         return Ok(());
     }
-    if request.messages.last().is_some_and(|m| m.role == vectora_engine::chat::MessageRole::Tool)
+    if request.messages.last().is_some_and(|m| m.role == engine_chat::chat::MessageRole::Tool)
         && state.decisions.configured(DecisionPurpose::EvidenceSupport)
         && decision_api::predicate(&state, &identity, &format!("evidence:{}", request.messages.len()), DecisionPurpose::EvidenceSupport,
             json!({"task":decision_api::task_text(&request),"evidence":request.messages.last().map(|m| &m.content)}),
@@ -2058,7 +2054,7 @@ async fn drive_model(
     if let Some(budget) = state.config.context_budgets.get(&request.model).copied() {
         let source = request.messages.clone();
         let projection =
-            vectora_engine::context_window::project_byte_bounded_request(&mut request, budget)
+            engine_chat::context_window::project_byte_bounded_request(&mut request, budget)
                 .map_err(|_| ApiError::bad_request())?;
         let aggregate = format!(
             "context_snapshot:{}:{}:{}:{}",
@@ -2077,7 +2073,7 @@ async fn drive_model(
                 event_id: aggregate.clone(),
                 idempotency_key: aggregate,
                 event_type: "context_snapshot.v1".into(),
-                payload: serde_json::to_value(vectora_engine::context_window::ContextSnapshot {
+                payload: serde_json::to_value(engine_chat::context_window::ContextSnapshot {
                     projection,
                     source,
                 })
@@ -2130,10 +2126,8 @@ async fn drive_model(
     );
     // Retry only a connection failure before any output was observed. Delegated
     // calls retain their original reservation and require reconciliation.
-    let response = if matches!(
-        &response,
-        Ok(Err(vectora_engine::chat::ChatError::Connection))
-    ) && delegation.is_none()
+    let response = if matches!(&response, Ok(Err(engine_chat::chat::ChatError::Connection)))
+        && delegation.is_none()
         && state
             .decisions
             .configured(DecisionPurpose::RetryDisposition)
@@ -2144,16 +2138,16 @@ async fn drive_model(
             &identity.run_id,
             &format!("retry:{}", attempt.logical_step),
             DecisionPurpose::RetryDisposition,
-            vectora_engine::decisions::noul_request(
+            engine_chat::decisions::noul_request(
                 json!({"failure":"connection"}),
                 "É seguro repetir a chamada de geração sem saída observada?",
             ),
         )
         .await?;
         let permitted = evaluation.audit.mode
-            == Some(vectora_engine::decisions::DecisionMode::Enforced)
+            == Some(engine_chat::decisions::DecisionMode::Enforced)
             && matches!(evaluation.answers.as_ref().and_then(|a| a.get("decision")),
-                Some(vectora_engine::decisions::DecisionValue::Noul { probability }) if *probability >= state.decisions.positive_threshold(DecisionPurpose::RetryDisposition));
+                Some(engine_chat::decisions::DecisionValue::Noul { probability }) if *probability >= state.decisions.positive_threshold(DecisionPurpose::RetryDisposition));
         decision_api::consume(
             &state,
             &identity.run_id,
@@ -2244,7 +2238,7 @@ async fn drive_model(
                         .load(&binding.root)
                         .map_err(delegation_error)?
                         .ok_or_else(ApiError::not_found)?;
-                    let key = vectora_engine::delegation::child_run_id(
+                    let key = engine_delegation::child_run_id(
                         &binding.child,
                         &attempt.logical_step.to_string(),
                     );
@@ -2369,7 +2363,7 @@ async fn process_completion(
     completion: ChatCompletion,
     tools: Vec<ToolContract>,
 ) -> Result<(), ApiError> {
-    vectora_engine::harness::ToolRegistry::new(state.config.trusted_tools.clone())
+    engine_harness::harness::ToolRegistry::new(state.config.trusted_tools.clone())
         .and_then(|registry| registry.validate_selection(&tools))
         .map_err(|_| ApiError::conflict())?;
     let turn = identity.turn_id.clone();
@@ -2412,12 +2406,12 @@ async fn process_completion(
     if completion.tool_calls.is_empty()
         && state
             .decisions
-            .configured(vectora_engine::decisions::DecisionPurpose::GoalProgress)
+            .configured(engine_chat::decisions::DecisionPurpose::GoalProgress)
         && decision_api::predicate(
             &state,
             &identity,
             "goal:completion",
-            vectora_engine::decisions::DecisionPurpose::GoalProgress,
+            engine_chat::decisions::DecisionPurpose::GoalProgress,
             json!({"task":decision_api::task_text(&serde_json::from_value::<ChatRequest>(
                 load_run_request_value(&state, &identity).await?["request"].clone()
             ).map_err(|_| ApiError::unavailable())?), "completion":completion.content}),
@@ -2455,7 +2449,7 @@ async fn process_completion(
         )
         .map_err(|_| ApiError::conflict())?;
     if evaluated.evaluation.status
-        == vectora_engine::harness::PolicyEvaluationStatus::AwaitingApproval
+        == engine_harness::harness::PolicyEvaluationStatus::AwaitingApproval
     {
         let waiting = state
             .runs
@@ -2468,7 +2462,7 @@ async fn process_completion(
             )
             .map_err(map_run_error)?;
         for decision in &evaluated.evaluation.decisions {
-            if let vectora_engine::harness::ToolAuthorizationDecision::RequireApproval { request } =
+            if let engine_harness::harness::ToolAuthorizationDecision::RequireApproval { request } =
                 decision
             {
                 state.metrics.start(
@@ -2560,7 +2554,7 @@ async fn process_completion(
                             .find(|call| call.id == pending.call_id)
                     })
                     .ok_or_else(ApiError::conflict)?;
-                let vectora_engine::chat::ToolArguments::Object { value } = &call.arguments else {
+                let engine_chat::chat::ToolArguments::Object { value } = &call.arguments else {
                     return Err(ApiError::bad_request());
                 };
                 let arguments = Value::Object(value.clone().into_iter().collect());
@@ -2690,7 +2684,7 @@ async fn finish_run(
     state: &AppState,
     identity: &RunIdentity,
     completion: ChatCompletion,
-    current: &vectora_engine::storage::sqlite_run::DurableRunLifecycleState,
+    current: &engine_storage::storage::sqlite_run::DurableRunLifecycleState,
 ) -> Result<(), ApiError> {
     let mut runs = state.runs.lock().await;
     let verifying = runs
@@ -2700,18 +2694,18 @@ async fn finish_run(
             &format!("verify-start:{}:{}", identity.run_id, now_ms()),
         )
         .map_err(map_run_error)?;
-    let report = vectora_engine::harness::VerificationReport {
-        contract_version: vectora_engine::harness::EVIDENCE_GATE_CONTRACT_VERSION,
+    let report = engine_harness::harness::VerificationReport {
+        contract_version: engine_harness::harness::EVIDENCE_GATE_CONTRACT_VERSION,
         run_id: identity.run_id.clone(),
         evaluated_at_unix_ms: now_ms(),
-        checks: vec![vectora_engine::harness::VerificationCheck {
+        checks: vec![engine_harness::harness::VerificationCheck {
             check_id: "provider_response_received".into(),
-            outcome: vectora_engine::harness::VerificationOutcome::Passed,
+            outcome: engine_harness::harness::VerificationOutcome::Passed,
             evidence: vec![],
         }],
     };
     let policy = EvidenceDispositionPolicy {
-        contract_version: vectora_engine::harness::EVIDENCE_GATE_CONTRACT_VERSION,
+        contract_version: engine_harness::harness::EVIDENCE_GATE_CONTRACT_VERSION,
         required_checks: vec!["provider_response_received".into()],
         require_evidence: false,
         failed_check: FailureDisposition::Blocked,
@@ -2726,7 +2720,7 @@ async fn finish_run(
     .map_err(map_run_error)?;
     let mut database = state.database.lock().await;
     let draft = ConversationEventDraft {
-        contract_version: vectora_engine::harness::CONVERSATION_EVENT_CONTRACT_VERSION,
+        contract_version: engine_harness::harness::CONVERSATION_EVENT_CONTRACT_VERSION,
         event_id: format!("assistant-final:{}", identity.run_id),
         conversation_id: identity.thread_id.clone(),
         turn_id: Some(identity.turn_id.clone()),
@@ -2780,7 +2774,7 @@ async fn append_event_with_id(
         .append_conversation_event(
             &state.scope,
             ConversationEventDraft {
-                contract_version: vectora_engine::harness::CONVERSATION_EVENT_CONTRACT_VERSION,
+                contract_version: engine_harness::harness::CONVERSATION_EVENT_CONTRACT_VERSION,
                 event_id,
                 conversation_id: identity.thread_id.clone(),
                 turn_id: Some(identity.turn_id.clone()),
@@ -2959,9 +2953,9 @@ async fn append_tool_round_to_transcript(
 ) -> Result<ChatRequest, ApiError> {
     let mut metadata = load_run_request_value(state, identity).await?;
     let mut request = load_run_request(state, identity).await?;
-    request.messages.push(vectora_engine::chat::Message {
-        role: vectora_engine::chat::MessageRole::Assistant,
-        content: vectora_engine::chat::MessageContent::Text(assistant_completion.content.clone()),
+    request.messages.push(engine_chat::chat::Message {
+        role: engine_chat::chat::MessageRole::Assistant,
+        content: engine_chat::chat::MessageContent::Text(assistant_completion.content.clone()),
         tool_calls: assistant_completion.tool_calls.clone(),
         tool_call_id: None,
         name: None,
@@ -2986,7 +2980,7 @@ async fn append_tool_round_to_transcript(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateDelegation {
-    limits: vectora_engine::delegation::DelegationLimits,
+    limits: engine_delegation::DelegationLimits,
 }
 
 #[derive(Deserialize)]
@@ -3277,7 +3271,7 @@ async fn submit_tool_result(
                     step_id: format!("tool-{call_id}"),
                     tool_call_id: call_id.clone(),
                     succeeded: input.result.status
-                        == vectora_engine::harness::ToolResultStatus::Succeeded,
+                        == engine_harness::harness::ToolResultStatus::Succeeded,
                 },
                 timestamp_ms,
                 format!("tool-result-finished:{run_id}:{call_id}"),
@@ -3342,7 +3336,7 @@ async fn submit_tool_result(
         ConversationEventKind::ToolCallFinished {
             step_id: format!("tool-{call_id}"),
             tool_call_id: call_id.clone(),
-            succeeded: input.result.status == vectora_engine::harness::ToolResultStatus::Succeeded,
+            succeeded: input.result.status == engine_harness::harness::ToolResultStatus::Succeeded,
         },
         result_timestamp,
         format!("tool-result-finished:{run_id}:{call_id}"),
@@ -3447,7 +3441,7 @@ async fn reconcile_tool_result(
     if input.result.run_id != run_id
         || input.result.turn_id != lifecycle.lifecycle.identity.turn_id
         || input.result.call_id != call_id
-        || input.result.effect_state == vectora_engine::harness::ToolEffectState::Unknown
+        || input.result.effect_state == engine_harness::harness::ToolEffectState::Unknown
     {
         return Err(ApiError::conflict());
     }
@@ -3495,7 +3489,7 @@ async fn reconcile_tool_result(
         .load_latest(&run_id, &identity.turn_id)
         .map_err(|_| ApiError::unavailable())?
         .ok_or_else(ApiError::not_found)?;
-    if loop_state.loop_state.phase != vectora_engine::harness::ModelToolLoopPhase::RecoveryRequired
+    if loop_state.loop_state.phase != engine_harness::harness::ModelToolLoopPhase::RecoveryRequired
     {
         if !previous.is_empty() {
             return Ok((
@@ -3508,7 +3502,7 @@ async fn reconcile_tool_result(
         }
         return Err(ApiError::conflict());
     }
-    let preflight = vectora_engine::harness::reconcile_tool_result(
+    let preflight = engine_harness::harness::reconcile_tool_result(
         &loop_state.loop_state,
         input.result.clone(),
     )
@@ -3562,7 +3556,7 @@ async fn reconcile_tool_result(
         ConversationEventKind::ToolCallFinished {
             step_id: format!("tool-{call_id}"),
             tool_call_id: call_id.clone(),
-            succeeded: input.result.status == vectora_engine::harness::ToolResultStatus::Succeeded,
+            succeeded: input.result.status == engine_harness::harness::ToolResultStatus::Succeeded,
         },
         timestamp_ms,
         format!("tool-reconciliation-finished:{run_id}:{call_id}"),
@@ -3949,10 +3943,10 @@ async fn run_lock(state: &AppState, run_id: &str) -> Arc<Mutex<()>> {
         .clone()
 }
 
-fn map_run_error(error: vectora_engine::storage::sqlite_run::SqliteRunStoreError) -> ApiError {
+fn map_run_error(error: engine_storage::storage::sqlite_run::SqliteRunStoreError) -> ApiError {
     if matches!(
         error,
-        vectora_engine::storage::sqlite_run::SqliteRunStoreError::Ledger(
+        engine_storage::storage::sqlite_run::SqliteRunStoreError::Ledger(
             LedgerError::IdempotencyConflict | LedgerError::VersionConflict
         )
     ) {
@@ -4008,10 +4002,10 @@ mod tests {
             context_budgets: BTreeMap::new(),
             resource_policy: None,
             tool_owners: BTreeMap::new(),
-            trusted_tools: vec![vectora_engine::harness::RegisteredTool {
+            trusted_tools: vec![engine_harness::harness::RegisteredTool {
                 owner: "test.echo".into(),
                 contract: serde_json::from_value(tool_contract("read_only")).unwrap(),
-                resource: vectora_engine::harness::ResourceRule::Unrestricted,
+                resource: engine_harness::harness::ResourceRule::Unrestricted,
             }],
             minimum_approval_mode: ApprovalMode::RequireAllEffects,
             providers: BTreeMap::from([(
@@ -4261,8 +4255,8 @@ mod tests {
 
     #[tokio::test]
     async fn skill_routes_validate_origin_and_capture_before_run() {
-        use vectora_engine::skill_store::{InstalledSkill, SkillOrigin};
-        use vectora_engine::skills::{PackageKind, SKILL_CONTRACT_VERSION, SkillPackage};
+        use engine_services::skill_store::{InstalledSkill, SkillOrigin};
+        use engine_services::skills::{PackageKind, SKILL_CONTRACT_VERSION, SkillPackage};
         let mut config = config("skills");
         config.trusted_skill_sources.insert("local".into());
         let app = build_router_with_completions(config, vec![]).unwrap();
@@ -4528,10 +4522,10 @@ mod tests {
     fn test_completion(tool_call: Option<(&str, &str, &str)>) -> ChatCompletion {
         let tool_calls = tool_call
             .map(|(call_id, name, arguments)| {
-                vec![vectora_engine::chat::ToolCall {
+                vec![engine_chat::chat::ToolCall {
                     id: call_id.into(),
                     name: name.into(),
-                    arguments: vectora_engine::chat::ToolArguments::from_json(arguments),
+                    arguments: engine_chat::chat::ToolArguments::from_json(arguments),
                 }]
             })
             .unwrap_or_default();
@@ -4542,9 +4536,9 @@ mod tests {
             content: "test answer".into(),
             reasoning: None,
             finish_reason: Some(if tool_calls.is_empty() {
-                vectora_engine::chat::FinishReason::Stop
+                engine_chat::chat::FinishReason::Stop
             } else {
-                vectora_engine::chat::FinishReason::ToolCalls
+                engine_chat::chat::FinishReason::ToolCalls
             }),
             tool_calls,
             usage: None,
@@ -4554,7 +4548,7 @@ mod tests {
 
     fn tool_contract(effect: &str) -> Value {
         json!({
-            "contract_version": vectora_engine::harness::TOOL_CONTRACT_VERSION,
+            "contract_version": engine_harness::harness::TOOL_CONTRACT_VERSION,
             "schema_version": "test.v1",
             "name": "echo",
             "description": "Returns its input",
@@ -4684,7 +4678,7 @@ mod tests {
             .unwrap_or_else(|| json!([]));
         json!({
             "result": {
-                "contract_version": vectora_engine::harness::TOOL_RESULT_CONTRACT_VERSION,
+                "contract_version": engine_harness::harness::TOOL_RESULT_CONTRACT_VERSION,
                 "run_id": run_id,
                 "turn_id": turn_id,
                 "call_id": "call-1",
@@ -4796,7 +4790,7 @@ mod tests {
 
     #[tokio::test]
     async fn decision_retry_requires_enforced_permission_and_retries_once() {
-        use vectora_engine::chat::ChatError;
+        use engine_chat::chat::ChatError;
         let mock = Router::new().route(
             "/v1/systemone",
             post(|| async { Json(json!({"answers":{"decision":{"noul":0.95}}})) }),
@@ -5846,7 +5840,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let id = vectora_engine::delegation::child_run_id(root, "child");
+        let id = engine_delegation::child_run_id(root, "child");
         wait_for_status(&app, &id, RunStatus::Completed).await;
         let response = app
             .clone()

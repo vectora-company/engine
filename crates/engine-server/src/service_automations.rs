@@ -1,6 +1,6 @@
 //! Durable automation control plane for authenticated hosts.
 use super::*;
-use vectora_engine::storage::sqlite::automations::{AutomationFinish, AutomationJob, JobRevision};
+use engine_storage::storage::sqlite::automations::{AutomationFinish, AutomationJob, JobRevision};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

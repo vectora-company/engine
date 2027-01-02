@@ -1,9 +1,7 @@
 //! Operator-authorized workspace access. Disabled unless a root is configured.
 use super::*;
-use vectora_engine::{
-    chat::{ToolArguments, ToolCall},
-    workspace::Workspace,
-};
+use engine_chat::chat::{ToolArguments, ToolCall};
+use engine_workspace::workspace::Workspace;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +71,7 @@ async fn test(
     }
     #[cfg(target_os = "linux")]
     {
-        use vectora_engine::workspace_sandbox::{SandboxPolicy, SandboxRequest};
+        use engine_workspace::workspace_sandbox::{SandboxPolicy, SandboxRequest};
         let workspace = workspace(&state)?;
         let policy = SandboxPolicy {
             executables: state.config.workspace_executables.clone(),
@@ -151,7 +149,7 @@ async fn replace(
     let workspace = workspace(&state)?;
     let digest = tokio::task::spawn_blocking(move || {
         workspace.apply_edit(
-            &vectora_engine::workspace::WorkspaceEdit {
+            &engine_workspace::workspace::WorkspaceEdit {
                 path: input.path.into(),
                 expected_sha256: input.expected_sha256,
                 content: input.content,

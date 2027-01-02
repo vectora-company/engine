@@ -2,30 +2,71 @@
 
 ## Propósito e composição
 
-A Vectora Engine reúne capacidades reutilizáveis de runtime, providers e storage em um workspace cuja implementação compartilhada é Rust. O crate `crates/vectora-engine` concentra contratos e adapters; `bindings/python` e `bindings/typescript` expõem parte da mesma implementação por PyO3 e N-API. `crates/engine-cli` é um consumidor separado para configuração e exercício de um subconjunto da API.
+A Vectora Engine reúne capacidades reutilizáveis de runtime, providers e storage em um workspace cuja implementação compartilhada é Rust, organizada em crates de módulo com fronteiras explícitas. A crate `crates/vectora-engine` é só a fachada pública: reexporta cada módulo da crate dona com o caminho histórico `vectora_engine::<modulo>` e monta o registro em `vectora_engine::registry()`; nenhum módulo interno vive nela. `bindings/python` e `bindings/typescript` expõem parte da mesma implementação por PyO3 e N-API e consomem a fachada, como consumidor externo. Os consumidores internos do workspace, `crates/engine-cli` e `crates/engine-server`, importam direto das crates donas, sem passar pela fachada.
 
-O workspace organiza quatro domínios principais no core:
+## Mapa de crates
 
-| Domínio      | Módulos                          | Responsabilidade                                                                                                           |
-| ------------ | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Chat e mídia | `src/chat/`                      | Tipos de request/resposta/evento, adapters de provider, streaming, fallback, montagem de turnos, speech, realtime e mídia. |
-| LLM          | `src/llm/`                       | Clientes de embeddings, rerank, geração de imagem e transcrição.                                                           |
-| Harness      | `src/harness.rs`, `src/harness/` | Identidade de run, lifecycle, eventos, dispatch/policy, coordenação modelo/tool e avaliação de verificação.                |
-| Storage      | `src/storage.rs`, `src/storage/` | Catálogo de capabilities, ledger e stores SQLite, projeção PostgreSQL e adapters vetoriais, de mensageria e graph.         |
+| Crate                                 | Módulos                               | Responsabilidade                                                                                                                                                                                                                       |
+| ------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine-core`                         | `registry`                            | Crate principal: registro de módulos e capacidades (`ModuleDescriptor`, `Capability`, `Registry`), sem depender de nenhuma crate de módulo.                                                                                            |
+| `engine-media`                        | contratos de chat e mídia             | Tipos de request/mensagem e primitivas de mídia (`MediaKind`, `MediaExecutionContext` e métodos inerentes), compartilhados por chat e LLM com a mesma identidade de tipo; sem descritor próprio.                                       |
+| `engine-oauth`                        | `oauth`                               | OAuth, device flow e secret service.                                                                                                                                                                                                   |
+| `engine-delegation`                   | `delegation`                          | Árvore e limites de delegação.                                                                                                                                                                                                         |
+| `engine-llm`                          | `llm`                                 | Embeddings, rerank, geração de imagem e transcrição.                                                                                                                                                                                   |
+| `engine-chat`                         | `chat`, `context_window`, `decisions` | Adapters de provider, streaming, fallback, turnos, speech, realtime, janela de contexto e decisões; reexporta os contratos de `engine-media` pelo caminho `chat`. A feature `candle` mora aqui e a fachada a reexpõe com o mesmo nome. |
+| `engine-harness`                      | `harness`, `acp`                      | Identidade de run, lifecycle, eventos, dispatch/policy, loop modelo/tool, verificação e ACP.                                                                                                                                           |
+| `engine-workspace`                    | `workspace`, `workspace_sandbox`      | Workspace e sandbox de workspace.                                                                                                                                                                                                      |
+| `engine-storage`                      | `storage`, `delegation_supervisor`    | Catálogo de capabilities, ledger e stores SQLite, projeção PostgreSQL, adapters vetoriais, de mensageria e graph, e supervisão durável de delegação.                                                                                   |
+| `engine-mcp`                          | `mcp`                                 | Cliente MCP (stdio/HTTP).                                                                                                                                                                                                              |
+| `engine-services`                     | `services`, `skills`, `skill_store`   | Serviços, sincronização, skills e sua loja.                                                                                                                                                                                            |
+| `vectora-engine`                      | — (fachada)                           | Só reexporta os módulos das crates donas, os tipos do registro e `registry()`.                                                                                                                                                         |
+| `engine-cli`, `vectora-engine-server` | — (consumidores internos)             | CLI e servidor HTTP/ACP; importam das crates donas.                                                                                                                                                                                    |
 
-O crate `crates/engine-core` é a crate principal: guarda o registro de módulos e capacidades (`ModuleDescriptor`, `Capability`, `Registry`), sem importar os módulos. Cada módulo declara capacidades com estado (implementada, parcial ou ausente) e versão de contrato; estado no registro é declaração de contrato, não disponibilidade em runtime, conexão ou credencial. Os módulos internos atuais ainda vivem em `crates/vectora-engine`, que reexporta os tipos do registro e monta o conjunto completo em `vectora_engine::registry()`, a partir do `DESCRIPTOR` declarado junto de cada módulo e do descritor do próprio núcleo.
+## Grafo de dependências
 
-Enquanto um módulo vive na fachada, o `crate_name` do seu descritor é `None`; quando ele mudar para uma crate própria, só esse campo muda para o nome da crate dona. Capacidade nova se declara no descritor do módulo dono, com identificador estável `<modulo>.<capacidade>` e versão de contrato começando em 1, apontando para uma operação concreta coberta por teste de contrato. Capacidade parcial exige a limitação no descritor e teste nomeando a porção implementada; capacidade ausente só entra para trabalho planejado com dono e frente aberta. Quem muda a operação atualiza o descritor no mesmo PR.
+Dependências entre crates próprias, sem ciclos (conferível com `cargo tree`/`cargo metadata`):
 
-Os bindings são fachadas nativas e não runtimes alternativos. A CLI reutiliza APIs do core, mas mantém seu fluxo de configuração e sua interação próprios.
+```text
+engine-core        (nenhuma crate de módulo)
+engine-media       (nenhuma; crate de contratos, sem descritor próprio)
+engine-oauth       → engine-core
+engine-delegation  → engine-core
+engine-llm         → engine-core, engine-media
+engine-chat        → engine-core, engine-llm, engine-media
+engine-harness     → engine-core, engine-chat
+engine-workspace   → engine-core, engine-chat, engine-harness
+engine-storage     → engine-core, engine-harness, engine-chat, engine-delegation, engine-workspace
+engine-mcp         → engine-core, engine-chat, engine-harness, engine-oauth
+engine-services    → engine-core, engine-oauth, engine-mcp, engine-storage, engine-chat, engine-harness
+vectora-engine     → todas as crates de módulo e engine-core; monta o Registry
+engine-cli         → engine-chat, engine-harness, engine-mcp, engine-services, engine-storage, engine-workspace
+vectora-engine-server → engine-chat, engine-delegation, engine-harness, engine-services, engine-storage, engine-workspace
+bindings (Python/TypeScript) → vectora-engine (fachada, consumidor externo)
+```
+
+Nenhuma crate de módulo depende da fachada, e dependência nova entre crates precisa caber neste grafo; se não couber, a fronteira é redesenhada antes do PR. Tipos compartilhados moram na crate de menor nível que os define; não há crate "common" genérica além de `engine-core` (registro) e `engine-media` (contratos de chat e mídia), e tipo sem relação com registro não entra em `engine-core` só por conveniência.
+
+## Registro de capacidades
+
+Cada módulo declara um descritor (`DESCRIPTOR`) na crate dona, junto do código, com `crate_name` preenchido com o nome dessa crate; `engine-media`, por ser crate de contratos sem descritor próprio, não depende de `engine-core`. A fachada monta o conjunto completo em `vectora_engine::registry()` a partir do descritor do núcleo e do de cada módulo, sem dependência inversa. Cada capacidade tem estado (`implemented`, `partial` ou `absent`) e versão de contrato; estado no registro é declaração de contrato, não disponibilidade em runtime, conexão ou credencial — isso continua sendo reportado pelos adapters e pela operação. Os testes `registry_consistency` e `public_api` da fachada conferem o conjunto montado e os caminhos públicos preservados.
+
+### Como declarar uma capacidade nova
+
+1. Declare a capacidade no descritor do módulo dono, na crate que implementa a operação, com identificador estável `<modulo>.<capacidade>` e versão de contrato começando em 1. Cada capacidade tem exatamente uma crate dona; composição com outra capacidade se documenta no módulo dono, sem duplicar o ID.
+2. Aponte para uma operação ou interface concreta da crate dona, coberta por teste de contrato dessa crate. Capacidade sem operação correspondente é defeito do registro.
+3. `partial` exige a limitação no descritor (o que funciona e o que não cobre) e teste de contrato nomeando a porção implementada. `absent` só entra para capacidade planejada com dono e frente aberta, e sai do registro quando a frente fecha sem implementação.
+4. Mudança de semântica observável incompatível para quem consome sobe a versão do contrato, mesmo sem mudar a assinatura Rust; mudança compatível não sobe. Renomear é criar ID novo e descontinuar o antigo no mesmo PR, registrando a remoção no changelog da crate; ID nunca é reutilizado com outro significado.
+5. Quem muda a operação atualiza o descritor no mesmo PR; os testes de consistência do registro montado rodam na CI.
+
+Os bindings são fachadas nativas e não runtimes alternativos. A CLI e o servidor reutilizam as APIs das crates de módulo, mas mantêm configuração, interação e transporte próprios.
 
 ## Frameworks Rust e runtime assíncrono
 
-No sentido de frameworks de aplicação da lista de exemplos — Axum, Actix Web, Rocket, Poem, Salvo, Tonic, Loco, Leptos, Dioxus, Yew ou Tauri — a Engine não usa nenhum. Os manifests e o código do workspace não definem servidor REST/gRPC, aplicação web, frontend ou shell desktop. O produto é uma biblioteca Rust com bindings nativos e uma CLI separada.
+As crates de módulo e a fachada não usam framework de aplicação: são biblioteca Rust consumida por aplicações host e pelos bindings. A exceção é o consumidor interno `crates/engine-server`, que usa Axum para a API HTTP do servidor; esse transporte não entra nas crates de módulo nem na fachada.
 
-A Engine usa Tokio como runtime assíncrono: ele fornece execução de futures, tarefas e sincronização usados pelos adapters e pelos bindings. Isso é diferente de um framework de aplicação que define rotas HTTP, endpoints RPC, páginas ou estrutura de um produto. Reqwest é usado como cliente HTTP de saída para providers e serviços; SQLx/rusqlite, Redis, async-nats, LanceDB e FalkorDB são bibliotecas de integração com storage/mensageria; PyO3 e N-API-RS conectam o núcleo às linguagens consumidoras.
+A Engine usa Tokio como runtime assíncrono: ele fornece execução de futures, tarefas e sincronização usados pelos adapters e pelos bindings. Reqwest é usado como cliente HTTP de saída para providers e serviços; SQLx/rusqlite, Redis, async-nats, LanceDB e FalkorDB são bibliotecas de integração com storage/mensageria; PyO3 e N-API-RS conectam o núcleo às linguagens consumidoras.
 
-Essa divisão acompanha a forma atual do código: consumidores chamam as APIs Rust ou os bindings, enquanto a Engine implementa contratos e clientes de provider/storage. Não há servidor web no crate que precise de roteamento HTTP, nem interface web/desktop para um framework de UI. Um produto consumidor pode colocar Axum, Tonic, Tauri ou outro framework na camada de aplicação se precisar dessas funções, sem obrigar o core a carregar essa arquitetura.
+Essa divisão acompanha a forma atual do código: consumidores chamam as APIs Rust das crates de módulo (internos) ou a fachada e os bindings (externos), enquanto a Engine implementa contratos e clientes de provider/storage. Um produto consumidor pode colocar Axum, Tonic, Tauri ou outro framework na camada de aplicação se precisar dessas funções, sem obrigar as crates de módulo a carregar essa arquitetura.
 
 O checkout não contém um ADR que compare formalmente as alternativas citadas, benchmarks entre frameworks ou uma decisão de que elas seriam inadequadas em qualquer cenário. Portanto, a justificativa documentada aqui é o formato e as responsabilidades presentes no código, não uma alegação de superioridade de performance ou de rejeição formal a frameworks.
 

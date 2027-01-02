@@ -1,12 +1,18 @@
-//! Core crate for reusable Vectora agent capabilities.
+//! Fachada pública da Vectora Engine: só reexporta os módulos das
+//! crates donas e monta o registro completo.
 //!
-//! Public runtime contracts are introduced only after their consumers and
-//! conformance requirements are documented.
+//! Nenhum módulo interno vive nesta crate. Cada caminho histórico
+//! `vectora_engine::<modulo>` reexporta o módulo da crate dona com o
+//! mesmo nome, tipos, traits, erros e assinaturas. Consumidores
+//! internos do workspace (`engine-cli`, `engine-server`) importam
+//! direto das crates donas; esta fachada fica para consumidor
+//! externo, incluindo os bindings Python e TypeScript.
 //!
 //! Cada módulo declara um descritor com suas capacidades e o estado de
-//! cada uma; [`registry()`] monta o registro completo da Engine a partir
-//! desses descritores. O registro declara contrato implementado, não
-//! conexão, credencial ou disponibilidade de serviço externo.
+//! cada uma, na crate dona; [`registry()`] monta o registro completo
+//! da Engine a partir desses descritores. O registro declara contrato
+//! implementado, não conexão, credencial ou disponibilidade de
+//! serviço externo.
 
 #![forbid(unsafe_code)]
 

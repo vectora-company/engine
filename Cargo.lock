@@ -2392,6 +2392,12 @@ name = "engine-cli"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "engine-chat",
+ "engine-harness",
+ "engine-mcp",
+ "engine-services",
+ "engine-storage",
+ "engine-workspace",
  "futures-util",
  "indicatif",
  "jsonschema",
@@ -2400,7 +2406,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "vectora-engine",
 ]
 
 [[package]]
@@ -8386,6 +8391,12 @@ dependencies = [
  "async-stream",
  "axum",
  "base64 0.23.1",
+ "engine-chat",
+ "engine-delegation",
+ "engine-harness",
+ "engine-services",
+ "engine-storage",
+ "engine-workspace",
  "futures-util",
  "jsonschema",
  "reqwest 0.13.5",
@@ -8397,7 +8408,6 @@ dependencies = [
  "toml",
  "tower",
  "tower-http 0.7.1",
- "vectora-engine",
 ]
 
 [[package]]

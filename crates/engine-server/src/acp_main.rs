@@ -1,5 +1,6 @@
 //! ACP JSON-RPC over stdio, forwarding prompts to an engine-server.
 mod acp_stream;
+use engine_harness::acp;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +15,6 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{Mutex, mpsc, oneshot},
 };
-use vectora_engine::acp;
 
 struct Session {
     messages: Vec<Value>,
@@ -204,15 +204,15 @@ impl Bridge {
                             self.send(update).await;
                         }
                         match &event.kind {
-                            vectora_engine::harness::ConversationEventKind::MessageDelta {
+                            engine_harness::harness::ConversationEventKind::MessageDelta {
                                 text,
                             } => answer.push_str(text),
-                            vectora_engine::harness::ConversationEventKind::ToolCallRequested {
+                            engine_harness::harness::ConversationEventKind::ToolCallRequested {
                                 ..
                             } => {
                                 answer.clear();
                             }
-                            vectora_engine::harness::ConversationEventKind::ApprovalRequested {
+                            engine_harness::harness::ConversationEventKind::ApprovalRequested {
                                 approval_id,
                             } => {
                                 let permission_id = self.id();
@@ -240,9 +240,9 @@ impl Bridge {
                                 if !self.post(&format!("/v1/runs/{run}/approvals/{approval_id}"),
                                         json!({"approval_id":approval_id,"approved":approved,"grant":grant}), None).await { break 'connections; }
                             }
-                            vectora_engine::harness::ConversationEventKind::Terminal { status } => {
+                            engine_harness::harness::ConversationEventKind::Terminal { status } => {
                                 reason = acp::stop_reason(status);
-                                terminal = !matches!(status, vectora_engine::harness::ConversationTerminalStatus::RecoveryRequired);
+                                terminal = !matches!(status, engine_harness::harness::ConversationTerminalStatus::RecoveryRequired);
                                 break 'connections;
                             }
                             _ => {}

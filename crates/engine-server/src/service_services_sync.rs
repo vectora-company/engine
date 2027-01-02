@@ -1,7 +1,7 @@
 //! Account-scoped synchronization. Credentials never enter the resource store.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use vectora_engine::services::{
+use engine_services::services::{
     CredentialConsent, LocalSyncStore, ResourceKey, ResourceKind, SqliteSyncStore,
 };
 

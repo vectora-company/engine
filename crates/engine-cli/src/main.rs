@@ -16,7 +16,7 @@ mod runtime;
 mod services;
 mod session;
 mod workspace;
-use vectora_engine::chat::{
+use engine_chat::chat::{
     ChatRequest, DecisionQuestion, DecisionQuestionKind, DecisionRequest, LayaClient, LayaSettings,
     LlamaServerClient, LlamaServerSettings, Message, MessageRole, NativeChatClient,
     NativeChatSettings, OpenAiCompatibleClient, OpenAiCompatibleProfile, OpenAiCompatibleSettings,
@@ -442,7 +442,7 @@ impl ChatClient {
     async fn stream(
         &self,
         request: ChatRequest,
-    ) -> Result<vectora_engine::chat::ChatStream, Box<dyn Error>> {
+    ) -> Result<engine_chat::chat::ChatStream, Box<dyn Error>> {
         match self {
             Self::LlamaServer(client) => Ok(client.stream(request).await?),
             Self::OpenAi(client) => Ok(client.stream(request).await?),
@@ -809,8 +809,8 @@ fn validate_config(config: &Config) -> Result<(), Box<dyn Error>> {
 }
 
 fn skill_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    use engine_services::skill_store::{InstalledSkill, SqliteSkillStore};
     use std::collections::BTreeSet;
-    use vectora_engine::skill_store::{InstalledSkill, SqliteSkillStore};
     let [database, scope, operation, rest @ ..] = args else {
         return Err("use skills <database> <scope> list|install|remove|snapshot|replay ...".into());
     };
@@ -973,13 +973,13 @@ async fn drive_session_turn(
     if resume {
         history.extend(loop_store.transcript(&run_id, &format!("{run_id}-turn"))?);
         if let Some(state) = loop_store.load_latest(&run_id, &format!("{run_id}-turn"))?
-            && state.loop_state.phase == vectora_engine::harness::ModelToolLoopPhase::Completed
+            && state.loop_state.phase == engine_harness::harness::ModelToolLoopPhase::Completed
         {
             session.finish_turn(&history[start..])?;
             return Ok(());
         }
     }
-    let mut record_projection = |snapshot: &vectora_engine::context_window::ContextSnapshot| {
+    let mut record_projection = |snapshot: &engine_chat::context_window::ContextSnapshot| {
         session.record_projection(snapshot)
     };
     let result = tokio::select! {
@@ -1020,7 +1020,7 @@ async fn main() {
             let config = serde_json::from_str(&fs::read_to_string(&args[2])?)?;
             let purpose = serde_json::from_value(serde_json::Value::String(args[3].clone()))?;
             let request = serde_json::from_str(&fs::read_to_string(&args[4])?)?;
-            let coordinator = vectora_engine::decisions::DecisionCoordinator::new(config)?;
+            let coordinator = engine_chat::decisions::DecisionCoordinator::new(config)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&coordinator.evaluate(purpose, request).await)?
@@ -1149,12 +1149,12 @@ async fn main() {
                     let mut state = store.load_latest(run, &turn)?.ok_or("checkpoint ausente")?;
                     if matches!(
                         state.loop_state.phase,
-                        vectora_engine::harness::ModelToolLoopPhase::AwaitingToolResults
-                            | vectora_engine::harness::ModelToolLoopPhase::Cancelling
+                        engine_harness::harness::ModelToolLoopPhase::AwaitingToolResults
+                            | engine_harness::harness::ModelToolLoopPhase::Cancelling
                     ) {
                         state = store.recover(&state, &format!("recover:{run}"))?.state;
                     }
-                    let result: vectora_engine::harness::ToolResult =
+                    let result: engine_harness::harness::ToolResult =
                         serde_json::from_slice(&std::fs::read(file)?)?;
                     let operation = format!("reconcile:{run}:{}", result.call_id);
                     let transition = store.reconcile_tool_result(&state, result, &operation)?;
