@@ -20,15 +20,14 @@ pub use engine_core::{
 
 pub use engine_chat::{chat, context_window, decisions};
 pub use engine_delegation as delegation;
-pub mod delegation_supervisor;
 pub use engine_harness::{acp, harness};
 pub use engine_llm as llm;
+pub use engine_storage::{delegation_supervisor, storage};
 pub mod mcp;
 pub use engine_oauth as oauth;
 pub mod services;
 pub mod skill_store;
 pub mod skills;
-pub mod storage;
 pub use engine_workspace::{workspace, workspace_sandbox};
 
 /// Registro montado com o descritor do núcleo e o de cada módulo.

@@ -18,27 +18,19 @@ engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
 engine-harness = { version = "0.0.1", path = "../engine-harness" }
 engine-llm = { version = "0.0.1", path = "../engine-llm" }
 engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
+engine-storage = { version = "0.0.1", path = "../engine-storage" }
 engine-workspace = { version = "0.0.1", path = "../engine-workspace" }
-arrow-array = "59.3.3"
-arrow-schema = "59.3.3"
-async-nats = { version = "0.53", features = ["server_2_11"] }
 blake3 = "1.8"
 getrandom = "0.4"
 async-trait = "0.1"
 futures-util.workspace = true
-falkordb = { version = "=0.12.1", default-features = false, features = ["tokio", "serde", "tokio-rustls"] }
-lancedb = { version = "0.42", default-features = false }
-lance-arrow = "=15.0.0"
-redis = { version = "1.8", features = ["tokio-comp"] }
 reqwest = { workspace = true, features = ["form"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "ring", "std", "tls12"] }
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = "0.10"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "io-util"] }
 url.workspace = true

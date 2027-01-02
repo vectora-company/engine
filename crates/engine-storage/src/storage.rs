@@ -23,8 +23,8 @@ pub const STORAGE_CONTRACT_VERSION: u16 = 1;
 
 /// Descritor do módulo `storage` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-storage`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `storage.backend-selection`: `StorageSelection::validate, StorageSelection::capabilities`; teste `reports_only_selected_backends_and_their_differences`.
 /// - `storage.sqlite-ledger`: `sqlite::SqliteLedger`; teste `append_retries_are_idempotent_and_scope_isolated`.
@@ -45,7 +45,7 @@ pub const STORAGE_CONTRACT_VERSION: u16 = 1;
 /// - `storage.graph-store`: `graph::GraphStore, FalkorDbStore`; teste `graph_config_and_identifiers_are_validated`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "storage",
-    crate_name: None,
+    crate_name: Some("engine-storage"),
     capabilities: &[
         Capability::implemented("storage.backend-selection", 1),
         Capability::implemented("storage.sqlite-ledger", 1),

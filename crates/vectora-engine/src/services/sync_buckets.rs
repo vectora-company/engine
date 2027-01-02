@@ -3,7 +3,7 @@ use super::{
     BucketRecord, ImportedBucket, LocalSyncStore, MemoryBucket, ResourceKey, ResourceKind,
     ServicesError, SqliteSyncStore,
 };
-use crate::storage::vector::VectorStore;
+use engine_storage::storage::vector::VectorStore;
 
 /// Destination and embedding contract for a bucket import.
 pub struct BucketTarget<'a> {

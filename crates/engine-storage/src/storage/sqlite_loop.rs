@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::chat::{ChatCompletion, Message, MessageRole};
+use engine_chat::chat::{ChatCompletion, Message, MessageRole};
 use engine_harness::harness::{
     EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDispositionPolicy, GateEvaluation, ModelToolLoopAction,
     ModelToolLoopError, ModelToolLoopPhase, ModelToolLoopSettings, ModelToolLoopState,
@@ -640,7 +640,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    use crate::chat::{ToolArguments, ToolCall};
+    use engine_chat::chat::{ToolArguments, ToolCall};
     use engine_harness::harness::{
         EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDisposition, FailureDisposition,
         MODEL_TOOL_LOOP_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION, ToolDecision, ToolEffect,
@@ -662,7 +662,7 @@ mod tests {
 
     fn empty_completion() -> ChatCompletion {
         ChatCompletion {
-            contract_version: crate::chat::CHAT_CONTRACT_VERSION,
+            contract_version: engine_chat::chat::CHAT_CONTRACT_VERSION,
             id: None,
             selected_model_id: None,
             content: "done".into(),

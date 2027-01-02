@@ -1,6 +1,6 @@
 //! Portable vector buckets with explicit embedding compatibility and isolated imports.
 use super::{LibraryEntry, LibraryKind, LibraryStore, LibraryVersion, ServicesError};
-use crate::storage::vector::{VectorRecord, VectorStore};
+use engine_storage::storage::vector::{VectorRecord, VectorStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -153,8 +153,8 @@ impl LibraryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::vector::{VectorError, VectorHit};
     use async_trait::async_trait;
+    use engine_storage::storage::vector::{VectorError, VectorHit};
     use std::{collections::BTreeMap, sync::Mutex};
 
     #[derive(Default)]

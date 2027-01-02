@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::chat::ChatCompletion;
+use engine_chat::chat::ChatCompletion;
 use engine_harness::harness::{
     ApprovalGrant, ApprovalRequest, PolicyEvaluation, PolicySnapshot, RunLifecycle,
     TOOL_POLICY_CONTRACT_VERSION, ToolContract, ToolDispatchSettings, ToolPolicyError,
@@ -517,7 +517,7 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::chat::{CHAT_CONTRACT_VERSION, ToolArguments, ToolCall};
+    use engine_chat::chat::{CHAT_CONTRACT_VERSION, ToolArguments, ToolCall};
     use engine_harness::harness::{
         ApprovalMode, RUN_CONTRACT_VERSION, RunIdentity, RunStatus, TOOL_CONTRACT_VERSION,
         ToolEffect,
