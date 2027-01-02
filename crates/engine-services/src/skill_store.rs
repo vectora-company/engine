@@ -12,15 +12,15 @@ use thiserror::Error;
 
 /// Descritor do módulo `skill_store` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// `crate_name` é `engine-services`, a crate dona do módulo; a
+/// fachada `vectora-engine` apenas reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `skill_store.durable-installations`: `SqliteSkillStore::install, list, remove`; teste `rejects_untrusted_sources_and_invalid_packages_atomically`.
 /// - `skill_store.run-snapshots`: `SqliteSkillStore::snapshot, replay`; teste `snapshots_survive_updates_removal_and_reopen`.
 /// - `skill_store.library-activation`: `SqliteSkillStore::activate_library_skill`; teste `library_activation_requires_trust_and_verified_content`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "skill_store",
-    crate_name: None,
+    crate_name: Some("engine-services"),
     capabilities: &[
         Capability::implemented("skill_store.durable-installations", 1),
         Capability::implemented("skill_store.run-snapshots", 1),
@@ -59,12 +59,12 @@ pub struct SkillSnapshot {
 
 impl SkillSnapshot {
     /// Instructions in dependency order, reproduced from the captured package contents.
-    pub fn messages(&self) -> Vec<crate::chat::Message> {
+    pub fn messages(&self) -> Vec<engine_chat::chat::Message> {
         self.packages
             .iter()
             .map(|entry| {
-                crate::chat::Message::text(
-                    crate::chat::MessageRole::System,
+                engine_chat::chat::Message::text(
+                    engine_chat::chat::MessageRole::System,
                     entry.package.instructions.clone(),
                 )
             })

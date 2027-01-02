@@ -47,8 +47,8 @@ pub use sync_buckets::BucketTarget;
 
 /// Descritor do módulo `services` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// `crate_name` é `engine-services`, a crate dona do módulo; a
+/// fachada `vectora-engine` apenas reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `services.library-client`: `ServicesClient::list, item, download`; teste `library_requests_encode_queries_and_reject_bad_checksums`.
 /// - `services.account-session`: `ServicesSession`; teste `login_and_logout_use_the_real_protocol`.
@@ -63,7 +63,7 @@ pub use sync_buckets::BucketTarget;
 /// - `services.resource-sync`: `reconcile_resources, SqliteSyncStore`; teste `detects_conflicts_and_never_deletes_without_a_base`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "services",
-    crate_name: None,
+    crate_name: Some("engine-services"),
     capabilities: &[
         Capability::implemented("services.library-client", 1),
         Capability::implemented("services.account-session", 1),

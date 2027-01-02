@@ -57,8 +57,7 @@ fn registry_capabilities_are_consistent() {
             "módulo sem capacidades: {}",
             module.name
         );
-        // Módulo extraído declara a crate dona; enquanto vive na
-        // fachada, `crate_name` é `None`.
+        // Cada módulo declara a crate dona em `crate_name`.
         if module.name == "core" {
             assert_eq!(module.crate_name, Some("engine-core"));
         } else if matches!(module.name, "chat" | "context_window" | "decisions") {
@@ -73,6 +72,8 @@ fn registry_capabilities_are_consistent() {
             assert_eq!(module.crate_name, Some("engine-mcp"));
         } else if module.name == "oauth" {
             assert_eq!(module.crate_name, Some("engine-oauth"));
+        } else if matches!(module.name, "services" | "skill_store" | "skills") {
+            assert_eq!(module.crate_name, Some("engine-services"));
         } else if matches!(module.name, "storage" | "delegation_supervisor") {
             assert_eq!(module.crate_name, Some("engine-storage"));
         } else if matches!(module.name, "workspace" | "workspace_sandbox") {
