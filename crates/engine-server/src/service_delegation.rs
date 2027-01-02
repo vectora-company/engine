@@ -1,9 +1,7 @@
 //! Execute reserved children using the same admission and policy path as ordinary runs.
 use super::*;
-use vectora_engine::{
-    chat::{Message, MessageRole},
-    delegation::{DelegationStatus, child_run_id},
-};
+use engine_chat::chat::{Message, MessageRole};
+use engine_delegation::{DelegationStatus, child_run_id};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -236,8 +234,8 @@ async fn execute(
         context: None,
         route_with_decision: state
             .decisions
-            .configured(vectora_engine::decisions::DecisionPurpose::SubagentRouting),
-        routing_purpose: Some(vectora_engine::decisions::DecisionPurpose::SubagentRouting),
+            .configured(engine_chat::decisions::DecisionPurpose::SubagentRouting),
+        routing_purpose: Some(engine_chat::decisions::DecisionPurpose::SubagentRouting),
         delegation: Some(DelegationBinding {
             root: root.clone(),
             child: child.clone(),

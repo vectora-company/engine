@@ -12,8 +12,8 @@ Estas instruções orientam mudanças neste workspace. São regras de trabalho e
 
 ## Arquitetura
 
-- `crates/vectora-engine` é o núcleo Rust compartilhado; `bindings/python` e `bindings/typescript` expõem parte dele por PyO3 e N-API. Mantenha lógica de runtime e protocolos no core, a menos que uma fronteira de binding exija conversão específica.
-- `crates/engine-cli` é uma aplicação separada que consome o core. Não confunda sua calculadora ou seu fluxo interativo limitado com um catálogo geral de ferramentas ou com o runtime completo de um produto.
+- Os módulos vivem em crates próprias (`engine-core` registro, `engine-media` contratos de chat/mídia, `engine-oauth`, `engine-delegation`, `engine-llm`, `engine-chat`, `engine-harness`, `engine-workspace`, `engine-storage`, `engine-mcp`, `engine-services`); `crates/vectora-engine` é só a fachada pública que reexporta os módulos e monta o `Registry`. Mapa e grafo em `docs/architecture.md`. `bindings/python` e `bindings/typescript` expõem parte da fachada por PyO3 e N-API, como consumidores externos. Mantenha lógica de runtime e protocolos nas crates de módulo, a menos que uma fronteira de binding exija conversão específica.
+- `crates/engine-cli` e `crates/engine-server` são consumidores internos e importam direto das crates donas, sem passar pela fachada. Não confunda sua calculadora ou seu fluxo interativo limitado com um catálogo geral de ferramentas ou com o runtime completo de um produto.
 - Preserve as fronteiras entre Engine e consumidores. O host fornece identidade confiável, autentica usuários/aprovadores, implementa autorização de produto, injeta credenciais, chama providers, executa adapters de efeitos, opera serviços e reconcilia efeitos externos quando necessário.
 - O harness valida estruturas e transições; não autentica o emissor, não executa tools, não fornece sandbox e não garante exactly-once ou cancelamento remoto.
 - O crate usa Tokio e bibliotecas de integração, mas o repositório não usa framework externo de agentes. Não adicione framework ou runtime de orquestração paralelo sem decisão de arquitetura explícita e consumidor que o justifique.

@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-candle = ["vectora-engine/candle"]
+candle = ["engine-chat/candle"]
 
 [dependencies]
 async-trait.workspace = true
@@ -24,4 +24,9 @@ rustyline = "19.0.0"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
-vectora-engine = { version = "0.0.1", path = "../vectora-engine" }
+engine-chat = { version = "0.0.1", path = "../engine-chat" }
+engine-harness = { version = "0.0.1", path = "../engine-harness" }
+engine-mcp = { version = "0.0.1", path = "../engine-mcp" }
+engine-services = { version = "0.0.1", path = "../engine-services" }
+engine-storage = { version = "0.0.1", path = "../engine-storage" }
+engine-workspace = { version = "0.0.1", path = "../engine-workspace" }

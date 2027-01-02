@@ -4,7 +4,7 @@ A Vectora Engine é um workspace de runtime e capacidades reutilizáveis, implem
 
 O repositório já contém subsistemas substanciais de chat, APIs de LLM, mídia, persistência, adapters de infraestrutura, contratos de execução e uma CLI. A maturidade e a cobertura variam por API e por integração. A existência de código ou teste não prova estabilidade pública, publicação em registry, execução contra serviço real ou adoção por um consumidor.
 
-Tokio é o runtime assíncrono usado pelo core e pelos bindings. A Engine não inclui um framework Rust de aplicação/API, frontend ou desktop: não define um servidor REST/gRPC nem uma interface de usuário. O motivo é o formato atual do workspace como biblioteca consumida por aplicações host; veja a [análise de frameworks e responsabilidades](docs/architecture.md#frameworks-rust-e-runtime-assincrono).
+Tokio é o runtime assíncrono usado pelo core e pelos bindings. As crates de módulo e a fachada são biblioteca Rust consumida por aplicações host, sem framework de aplicação; o consumidor interno `engine-server` usa Axum para a API HTTP, sem levar esse transporte para as crates de módulo. Veja o [mapa de crates e o grafo de dependências](docs/architecture.md#mapa-de-crates).
 
 ## Capacidades no checkout
 
@@ -52,16 +52,17 @@ Aplicações consumidoras integram a Engine ao produto e fornecem UX, contas, au
 
 ## Organização do repositório
 
-| Caminho                  | Responsabilidade                                         |
-| ------------------------ | -------------------------------------------------------- |
-| `crates/vectora-engine/` | Núcleo Rust: chat, LLM, harness e storage.               |
-| `crates/engine-cli/`     | CLI independente que consome o núcleo.                   |
-| `bindings/python/`       | Pacote Python, tipos e extensão PyO3.                    |
-| `bindings/typescript/`   | Pacote TypeScript/Node e extensão N-API.                 |
-| `tests/fixtures/`        | Fixtures de contratos compartilhados selecionados.       |
-| `docs/`                  | Arquitetura, desenvolvimento e referências técnicas.     |
-| `utils/`, `SConstruct`   | Instalação, build, validações e manutenção do workspace. |
-| `.github/workflows/`     | CI e automações de repositório.                          |
+| Caminho                  | Responsabilidade                                                                                                                                            |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/engine-*/`       | Crates de módulo (core/registro, media, oauth, delegation, llm, chat, harness, workspace, storage, mcp, services) e consumidores internos (CLI e servidor). |
+| `crates/vectora-engine/` | Fachada pública: só reexporta os módulos das crates donas e monta o registro.                                                                               |
+| `crates/engine-cli/`     | CLI independente que consome o núcleo.                                                                                                                      |
+| `bindings/python/`       | Pacote Python, tipos e extensão PyO3.                                                                                                                       |
+| `bindings/typescript/`   | Pacote TypeScript/Node e extensão N-API.                                                                                                                    |
+| `tests/fixtures/`        | Fixtures de contratos compartilhados selecionados.                                                                                                          |
+| `docs/`                  | Arquitetura, desenvolvimento e referências técnicas.                                                                                                        |
+| `utils/`, `SConstruct`   | Instalação, build, validações e manutenção do workspace.                                                                                                    |
+| `.github/workflows/`     | CI e automações de repositório.                                                                                                                             |
 
 O inventário de APIs fica em [capacidades](docs/reference/capabilities.md); o índice completo está em [docs](docs/README.md). A direção planejada não é prova de implementação: planos, análises, specs, auditorias, checklists, templates e orientação do goal loop estão nos documentos guarda-chuva vinculados nesse índice.
 

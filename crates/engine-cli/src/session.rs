@@ -7,12 +7,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use vectora_engine::{
-    chat::{Message, MessageRole},
-    storage::sqlite::{
-        EventDraft, SqliteLedger,
-        sessions::{SessionEntry, SessionInfo},
-    },
+use engine_chat::chat::{Message, MessageRole};
+use engine_storage::storage::sqlite::{
+    EventDraft, SqliteLedger,
+    sessions::{SessionEntry, SessionInfo},
 };
 
 const DEFAULT_SCOPE: &str = "engine-cli";
@@ -54,7 +52,7 @@ fn title(messages: &[Message]) -> String {
         .iter()
         .find_map(|message| {
             if message.role == MessageRole::User
-                && let vectora_engine::chat::MessageContent::Text(text) = &message.content
+                && let engine_chat::chat::MessageContent::Text(text) = &message.content
             {
                 return Some(text.chars().take(60).collect());
             }
@@ -241,10 +239,10 @@ impl Session {
 
     pub(crate) fn loop_store(
         &self,
-    ) -> Result<vectora_engine::storage::sqlite_loop::SqliteModelToolLoopStore, Box<dyn Error>>
+    ) -> Result<engine_storage::storage::sqlite_loop::SqliteModelToolLoopStore, Box<dyn Error>>
     {
         Ok(
-            vectora_engine::storage::sqlite_loop::SqliteModelToolLoopStore::open(
+            engine_storage::storage::sqlite_loop::SqliteModelToolLoopStore::open(
                 &self.path,
                 &self.scope,
             )?,
@@ -327,7 +325,7 @@ impl Session {
 
     pub(crate) fn record_projection(
         &mut self,
-        snapshot: &vectora_engine::context_window::ContextSnapshot,
+        snapshot: &engine_chat::context_window::ContextSnapshot,
     ) -> Result<(), Box<dyn Error>> {
         let projection = &snapshot.projection;
         let key = format!(

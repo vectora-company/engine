@@ -1,12 +1,12 @@
 //! Shared workspace tools.
-pub(crate) use vectora_engine::workspace::{Workspace, contracts, is_tool};
+pub(crate) use engine_workspace::workspace::{Workspace, contracts, is_tool};
 
 /// Explicit operator-initiated writes. Model tools remain read-only by default.
 pub(crate) async fn command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if args.first().map(String::as_str) == Some("test") {
         #[cfg(target_os = "linux")]
         {
-            use vectora_engine::workspace_sandbox::{SandboxPolicy, SandboxRequest};
+            use engine_workspace::workspace_sandbox::{SandboxPolicy, SandboxRequest};
             let root = args.get(1).ok_or("workspace test requires a root")?;
             let executable = std::path::PathBuf::from(
                 args.get(2).ok_or("workspace test requires an executable")?,

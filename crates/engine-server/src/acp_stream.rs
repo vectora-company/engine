@@ -1,5 +1,5 @@
 //! Bounded SSE decoding and correlation for the Engine event stream.
-use vectora_engine::harness::ConversationEvent;
+use engine_harness::harness::ConversationEvent;
 
 const MAX_FRAME: usize = 4 * 1024 * 1024;
 

@@ -1,9 +1,9 @@
 //! Explicit, optional Services commands. Credentials are read from a host-owned file.
-use std::{env, error::Error, path::PathBuf, time::Duration};
-use vectora_engine::services::{
+use engine_services::services::{
     CredentialConsent, LibraryKind, LibraryStore, LocalSyncStore, McpRegistry, ResourceKey,
     ResourceKind, ServicesClient, SqliteSyncStore,
 };
+use std::{env, error::Error, path::PathBuf, time::Duration};
 
 fn required(name: &str) -> Result<String, Box<dyn Error>> {
     env::var(name)
@@ -139,7 +139,7 @@ async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     if operation == "stage-skills" && args.len() == 1 {
-        let skills = vectora_engine::skill_store::SqliteSkillStore::open(
+        let skills = engine_services::skill_store::SqliteSkillStore::open(
             &PathBuf::from(required("ENGINE_SERVICES_SKILL_DB")?),
             Default::default(),
         )?;
@@ -147,7 +147,7 @@ async fn sync(args: &[String]) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     if operation == "activate-skills" && args.len() == 2 && args[1] == "--consent" {
-        let mut skills = vectora_engine::skill_store::SqliteSkillStore::open(
+        let mut skills = engine_services::skill_store::SqliteSkillStore::open(
             &PathBuf::from(required("ENGINE_SERVICES_SKILL_DB")?),
             ["services-sync".to_owned()].into_iter().collect(),
         )?;

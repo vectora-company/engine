@@ -80,7 +80,7 @@ impl ServerMetrics {
             .retain(|(id, _), _| id != run);
     }
 
-    pub(super) fn usage(&self, usage: &vectora_engine::chat::Usage) {
+    pub(super) fn usage(&self, usage: &engine_chat::chat::Usage) {
         self.input_tokens
             .fetch_add(usage.input_tokens, Ordering::Relaxed);
         self.output_tokens
@@ -145,7 +145,7 @@ mod tests {
     fn costs_only_count_finite_reported_values() {
         let metrics = ServerMetrics::default();
         for cost in [Some(0.5), None, Some(f64::NAN), Some(-1.0)] {
-            metrics.usage(&vectora_engine::chat::Usage {
+            metrics.usage(&engine_chat::chat::Usage {
                 input_tokens: 2,
                 output_tokens: 3,
                 total_tokens: 5,

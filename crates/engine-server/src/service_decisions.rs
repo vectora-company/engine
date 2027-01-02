@@ -1,6 +1,6 @@
 //! Decision execution, durable audit and constrained runtime consumers.
 use super::*;
-use vectora_engine::decisions::{
+use engine_chat::decisions::{
     self, DecisionEvaluation, DecisionMode, DecisionPurpose, DecisionValue,
 };
 
@@ -8,7 +8,7 @@ use vectora_engine::decisions::{
 #[serde(deny_unknown_fields)]
 struct EvaluateInput {
     purpose: DecisionPurpose,
-    request: vectora_engine::chat::DecisionRequest,
+    request: engine_chat::chat::DecisionRequest,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -154,7 +154,7 @@ pub(super) async fn consume(
     }
     let id = format!(
         "decision-use:{run}:{}",
-        vectora_engine::chat::sha256_hex(key.as_bytes())
+        engine_chat::chat::sha256_hex(key.as_bytes())
     );
     db.append(EventDraft {
         scope: state.scope.clone(),
@@ -187,7 +187,7 @@ pub(super) async fn cached(
     run: &str,
     key: &str,
     purpose: DecisionPurpose,
-    request: vectora_engine::chat::DecisionRequest,
+    request: engine_chat::chat::DecisionRequest,
 ) -> Result<DecisionEvaluation, ApiError> {
     let bytes = serde_json::to_vec(&(
         state.decisions.configuration_fingerprint(),
@@ -195,7 +195,7 @@ pub(super) async fn cached(
         &request,
     ))
     .map_err(|_| ApiError::bad_request())?;
-    let fingerprint = vectora_engine::chat::sha256_hex(&bytes);
+    let fingerprint = engine_chat::chat::sha256_hex(&bytes);
     let aggregate = format!("decisions:{run}");
     let find = |db: &SqliteLedger| -> Result<(Option<DecisionEvaluation>, u64), ApiError> {
         let (record, version) =
@@ -228,7 +228,7 @@ pub(super) async fn cached(
     if let Some(existing) = existing {
         return Ok(existing);
     }
-    let id = vectora_engine::chat::sha256_hex(key.as_bytes());
+    let id = engine_chat::chat::sha256_hex(key.as_bytes());
     let record = CachedDecision {
         key: key.into(),
         fingerprint,
@@ -309,8 +309,8 @@ pub(super) async fn route(
 
 /// Only path-like fields are disclosed to the decision provider. All other
 /// argument values are represented by their JSON type.
-fn risk_arguments(arguments: &vectora_engine::chat::ToolArguments) -> Result<Value, ApiError> {
-    use vectora_engine::chat::ToolArguments;
+fn risk_arguments(arguments: &engine_chat::chat::ToolArguments) -> Result<Value, ApiError> {
+    use engine_chat::chat::ToolArguments;
     let ToolArguments::Object { value } = arguments else {
         return Err(ApiError::bad_request());
     };
@@ -460,7 +460,7 @@ pub(super) async fn predicate(
 }
 
 pub(super) fn task_text(request: &ChatRequest) -> Value {
-    use vectora_engine::chat::{MessageContent, MessageRole};
+    use engine_chat::chat::{MessageContent, MessageRole};
     request
         .messages
         .iter()
@@ -477,7 +477,7 @@ pub(super) fn task_text(request: &ChatRequest) -> Value {
 
 /// Bounded conversation content sent only to the explicitly authorized provider.
 pub(super) fn message_context(request: &ChatRequest) -> Vec<Value> {
-    use vectora_engine::chat::{MessageContent, MessageRole};
+    use engine_chat::chat::{MessageContent, MessageRole};
     request
         .messages
         .iter()
@@ -500,7 +500,7 @@ pub(super) fn message_context(request: &ChatRequest) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vectora_engine::chat::ToolArguments;
+    use engine_chat::chat::ToolArguments;
 
     #[test]
     fn risk_summary_keeps_paths_and_redacts_other_values() {

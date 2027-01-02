@@ -3,7 +3,7 @@ use super::*;
 use axum::extract::Query;
 #[path = "service_services_sync.rs"]
 mod sync;
-use vectora_engine::services::{LibraryKind, LibraryStore, ServicesClient, ServicesError};
+use engine_services::services::{LibraryKind, LibraryStore, ServicesClient, ServicesError};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,7 +202,7 @@ async fn activate_skill(
                     && a.version.version == input.version
             })
             .ok_or(StatusCode::NOT_FOUND)?;
-        let mut store = vectora_engine::skill_store::SqliteSkillStore::open(&database, trusted)
+        let mut store = engine_services::skill_store::SqliteSkillStore::open(&database, trusted)
             .map(|store| store.with_trusted_signers(signers))
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         store
@@ -215,9 +215,11 @@ async fn activate_skill(
                 &artifact.version,
             )
             .map_err(|error| match error {
-                vectora_engine::skill_store::SkillStoreError::Untrusted => StatusCode::FORBIDDEN,
-                vectora_engine::skill_store::SkillStoreError::Invalid
-                | vectora_engine::skill_store::SkillStoreError::Skill(_) => StatusCode::BAD_REQUEST,
+                engine_services::skill_store::SkillStoreError::Untrusted => StatusCode::FORBIDDEN,
+                engine_services::skill_store::SkillStoreError::Invalid
+                | engine_services::skill_store::SkillStoreError::Skill(_) => {
+                    StatusCode::BAD_REQUEST
+                }
                 _ => StatusCode::SERVICE_UNAVAILABLE,
             })
     })
@@ -259,7 +261,7 @@ async fn register_mcp(
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let database = state.config.sqlite_path.clone();
     let registration = tokio::task::spawn_blocking(move || {
-        vectora_engine::services::McpRegistry::open(&database)?.install(
+        engine_services::services::McpRegistry::open(&database)?.install(
             &scope,
             &item.entry,
             input.allow_process,
@@ -283,7 +285,7 @@ async fn registered_mcp(State(state): State<AppState>) -> Result<Json<Value>, St
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let database = state.config.sqlite_path.clone();
     let entries = tokio::task::spawn_blocking(move || {
-        vectora_engine::services::McpRegistry::open(&database)?.list(&scope)
+        engine_services::services::McpRegistry::open(&database)?.list(&scope)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
