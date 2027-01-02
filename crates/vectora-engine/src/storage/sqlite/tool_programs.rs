@@ -1,10 +1,10 @@
 //! Durable tool-program execution. Interrupted effects require host reconciliation.
 use super::{EventDraft, SqliteLedger};
-use crate::harness::{
+use async_trait::async_trait;
+use engine_harness::harness::{
     ProgramError, ProgramHost, ProgramLimits, ProgramRecord, ToolProgram, encoded_size,
     execute_tool_program,
 };
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -295,7 +295,7 @@ pub async fn reconcile_tool_program_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{ProgramStep, TOOL_PROGRAM_VERSION};
+    use engine_harness::harness::{ProgramStep, TOOL_PROGRAM_VERSION};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

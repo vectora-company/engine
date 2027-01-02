@@ -9,13 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::{
-    chat::ChatCompletion,
-    harness::{
-        ApprovalGrant, ApprovalRequest, PolicyEvaluation, PolicySnapshot, RunLifecycle,
-        TOOL_POLICY_CONTRACT_VERSION, ToolContract, ToolDispatchSettings, ToolPolicyError,
-        authorize_tool_dispatch, validate_approval_grant, validate_policy_snapshot,
-    },
+use crate::chat::ChatCompletion;
+use engine_harness::harness::{
+    ApprovalGrant, ApprovalRequest, PolicyEvaluation, PolicySnapshot, RunLifecycle,
+    TOOL_POLICY_CONTRACT_VERSION, ToolContract, ToolDispatchSettings, ToolPolicyError,
+    authorize_tool_dispatch, validate_approval_grant, validate_policy_snapshot,
 };
 
 use super::sqlite::{EventDraft, LedgerError, SqliteLedger};
@@ -50,7 +48,7 @@ pub enum SqliteToolPolicyStoreError {
     #[error(transparent)]
     Policy(#[from] ToolPolicyError),
     #[error(transparent)]
-    Run(#[from] crate::harness::RunError),
+    Run(#[from] engine_harness::harness::RunError),
     #[error("invalid durable tool policy state")]
     InvalidState,
     #[error("unsupported durable tool policy store contract version: {0}")]
@@ -199,7 +197,7 @@ impl SqliteToolPolicyStore {
         operation_id: &str,
         now_ms: u64,
         resources: Option<(
-            &crate::harness::ResourcePolicy,
+            &engine_harness::harness::ResourcePolicy,
             &std::collections::BTreeMap<String, String>,
         )>,
     ) -> Result<DurablePolicyEvaluation, SqliteToolPolicyStoreError> {
@@ -216,17 +214,19 @@ impl SqliteToolPolicyStore {
         }
 
         let evaluate = |settings, grants: &[ApprovalGrant]| match resources {
-            Some((policy, owners)) => crate::harness::authorize_tool_dispatch_with_resources(
-                run,
-                completion,
-                contracts,
-                settings,
-                &state.snapshot,
-                grants,
-                policy,
-                owners,
-                now_ms,
-            ),
+            Some((policy, owners)) => {
+                engine_harness::harness::authorize_tool_dispatch_with_resources(
+                    run,
+                    completion,
+                    contracts,
+                    settings,
+                    &state.snapshot,
+                    grants,
+                    policy,
+                    owners,
+                    now_ms,
+                )
+            }
             None => authorize_tool_dispatch(
                 run,
                 completion,
@@ -482,7 +482,7 @@ fn approval_requests(evaluation: &PolicyEvaluation) -> Vec<ApprovalRequest> {
         .decisions
         .iter()
         .filter_map(|decision| match decision {
-            crate::harness::ToolAuthorizationDecision::RequireApproval { request } => {
+            engine_harness::harness::ToolAuthorizationDecision::RequireApproval { request } => {
                 Some(request.clone())
             }
             _ => None,
@@ -517,12 +517,10 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::{
-        chat::{CHAT_CONTRACT_VERSION, ToolArguments, ToolCall},
-        harness::{
-            ApprovalMode, RUN_CONTRACT_VERSION, RunIdentity, RunStatus, TOOL_CONTRACT_VERSION,
-            ToolEffect,
-        },
+    use crate::chat::{CHAT_CONTRACT_VERSION, ToolArguments, ToolCall};
+    use engine_harness::harness::{
+        ApprovalMode, RUN_CONTRACT_VERSION, RunIdentity, RunStatus, TOOL_CONTRACT_VERSION,
+        ToolEffect,
     };
 
     use super::*;
@@ -602,7 +600,7 @@ mod tests {
             required_capability: "file.write".into(),
             timeout_ms: 1000,
             effect: ToolEffect::ExternalEffect,
-            idempotency: crate::harness::ToolIdempotency::RequiresKey,
+            idempotency: engine_harness::harness::ToolIdempotency::RequiresKey,
         }
     }
 
@@ -632,7 +630,7 @@ mod tests {
         assert_eq!(store.ledger.pending_outbox_count().unwrap(), 2);
         assert_eq!(
             pending.evaluation.status,
-            crate::harness::PolicyEvaluationStatus::AwaitingApproval
+            engine_harness::harness::PolicyEvaluationStatus::AwaitingApproval
         );
         assert_eq!(pending.state.approval_requests.len(), 1);
         let request = pending.state.approval_requests[0].clone();
@@ -665,7 +663,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ready.evaluation.status,
-            crate::harness::PolicyEvaluationStatus::Ready
+            engine_harness::harness::PolicyEvaluationStatus::Ready
         );
         assert!(ready.evaluation.dispatch.is_some());
         drop(store);
@@ -716,7 +714,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             changed_arguments.evaluation.status,
-            crate::harness::PolicyEvaluationStatus::AwaitingApproval
+            engine_harness::harness::PolicyEvaluationStatus::AwaitingApproval
         );
         assert!(changed_arguments.state.approval_grants.is_empty());
 
@@ -785,7 +783,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             evaluation.evaluation.status,
-            crate::harness::PolicyEvaluationStatus::AwaitingApproval
+            engine_harness::harness::PolicyEvaluationStatus::AwaitingApproval
         );
         drop(store);
         std::fs::remove_file(path).unwrap();

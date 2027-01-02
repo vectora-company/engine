@@ -40,7 +40,10 @@ pub use policy::{
 pub use policy::{
     ResourcePolicy, ResourceRule, ResourceToolRule, authorize_tool_dispatch_with_resources,
 };
-pub(crate) use program::encoded_size;
+/// Compartilhado com o storage, ainda na fachada; visibilidade
+/// mínima entre crates, sem exposição deliberada.
+#[doc(hidden)]
+pub use program::encoded_size;
 pub use program::{
     ProgramError, ProgramHost, ProgramInput, ProgramLimits, ProgramRecord, ProgramStep,
     TOOL_PROGRAM_VERSION, ToolProgram, execute_tool_program,
@@ -60,8 +63,8 @@ pub use verification::{
 
 /// Descritor do módulo `harness` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-harness`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `harness.run-lifecycle`: `RunLifecycle`; teste `creates_versioned_planned_run_and_advances_sequence`.
 /// - `harness.host-identity`: `validate_host_identity_context`; teste `validates_fresh_host_identity_and_scoped_grants`.
@@ -74,7 +77,7 @@ pub use verification::{
 /// - `harness.verification-gate`: `evaluate_verification`; teste `separates_check_status_from_gate_verdict_and_ignores_optional_checks`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "harness",
-    crate_name: None,
+    crate_name: Some("engine-harness"),
     capabilities: &[
         Capability::implemented("harness.run-lifecycle", 1),
         Capability::implemented("harness.host-identity", 1),
@@ -317,7 +320,10 @@ impl RunLifecycle {
         })
     }
 
-    pub(crate) fn validate(&self) -> Result<(), RunError> {
+    /// Validação compartilhada com o storage, ainda na fachada;
+    /// visibilidade mínima entre crates, sem exposição deliberada.
+    #[doc(hidden)]
+    pub fn validate(&self) -> Result<(), RunError> {
         if self.contract_version != RUN_CONTRACT_VERSION {
             return Err(RunError::UnsupportedContractVersion {
                 received: self.contract_version,

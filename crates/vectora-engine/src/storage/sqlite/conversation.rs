@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{EventDraft, LedgerError, SqliteLedger};
-use crate::harness::{
+use engine_harness::harness::{
     CONVERSATION_EVENT_CONTRACT_VERSION, ConversationEvent, ConversationEventError,
     ConversationEventKind,
 };
@@ -818,7 +818,7 @@ mod tests {
         let mut draft = draft(conversation, event_id, "t");
         draft.run_id = Some(run_id.into());
         draft.kind = ConversationEventKind::Terminal {
-            status: crate::harness::ConversationTerminalStatus::Completed,
+            status: engine_harness::harness::ConversationTerminalStatus::Completed,
         };
         draft
     }

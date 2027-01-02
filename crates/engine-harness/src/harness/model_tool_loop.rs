@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::chat::{
+use engine_chat::chat::{
     CHAT_CONTRACT_VERSION, ChatCompletion, ContentPart, MediaPart, MediaRef, Message,
     MessageContent, MessageRole,
 };
@@ -1113,11 +1113,11 @@ fn ordered_results(pending: &[PendingToolResult]) -> Result<Vec<ToolResult>, Mod
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{CHAT_CONTRACT_VERSION, FinishReason, ToolArguments, ToolCall};
     use crate::harness::{
         TOOL_DISPATCH_CONTRACT_VERSION, ToolDecision, ToolDispatch, ToolExecutionMode,
         ToolIdempotency,
     };
+    use engine_chat::chat::{CHAT_CONTRACT_VERSION, FinishReason, ToolArguments, ToolCall};
 
     fn state(max_model_turns: u32, max_tool_calls: u32) -> ModelToolLoopState {
         ModelToolLoopState::new(

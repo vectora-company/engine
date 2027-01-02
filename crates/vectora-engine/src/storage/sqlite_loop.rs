@@ -7,16 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::{
-    chat::{ChatCompletion, Message, MessageRole},
-    harness::{
-        EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDispositionPolicy, GateEvaluation,
-        ModelToolLoopAction, ModelToolLoopError, ModelToolLoopPhase, ModelToolLoopSettings,
-        ModelToolLoopState, ModelToolLoopTransition, ToolDispatch, ToolResult, VerificationError,
-        VerificationReport, advance_model_turn, advance_tool_result, cancel_model_tool_loop,
-        evaluate_verification, reconcile_tool_result, recover_model_tool_loop,
-        validate_model_tool_loop_state,
-    },
+use crate::chat::{ChatCompletion, Message, MessageRole};
+use engine_harness::harness::{
+    EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDispositionPolicy, GateEvaluation, ModelToolLoopAction,
+    ModelToolLoopError, ModelToolLoopPhase, ModelToolLoopSettings, ModelToolLoopState,
+    ModelToolLoopTransition, ToolDispatch, ToolResult, VerificationError, VerificationReport,
+    advance_model_turn, advance_tool_result, cancel_model_tool_loop, evaluate_verification,
+    reconcile_tool_result, recover_model_tool_loop, validate_model_tool_loop_state,
 };
 
 use super::sqlite::{EventDraft, LedgerError, SqliteLedger};
@@ -644,7 +641,7 @@ mod tests {
     }
 
     use crate::chat::{ToolArguments, ToolCall};
-    use crate::harness::{
+    use engine_harness::harness::{
         EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDisposition, FailureDisposition,
         MODEL_TOOL_LOOP_CONTRACT_VERSION, TOOL_RESULT_CONTRACT_VERSION, ToolDecision, ToolEffect,
         ToolEffectState, ToolExecutionMode, ToolIdempotency, ToolResult, ToolResultPart,
@@ -679,7 +676,7 @@ mod tests {
 
     fn empty_dispatch() -> ToolDispatch {
         ToolDispatch {
-            contract_version: crate::harness::TOOL_DISPATCH_CONTRACT_VERSION,
+            contract_version: engine_harness::harness::TOOL_DISPATCH_CONTRACT_VERSION,
             run_id: "run-1".into(),
             turn_id: "turn-1".into(),
             execution_mode: ToolExecutionMode::ConcurrentReadOnly,
@@ -761,7 +758,7 @@ mod tests {
                     ..empty_completion()
                 },
                 ToolDispatch {
-                    contract_version: crate::harness::TOOL_DISPATCH_CONTRACT_VERSION,
+                    contract_version: engine_harness::harness::TOOL_DISPATCH_CONTRACT_VERSION,
                     run_id: run_id.into(),
                     turn_id: turn_id.into(),
                     execution_mode: ToolExecutionMode::Sequential,
@@ -1087,7 +1084,7 @@ mod tests {
         assert_eq!(verified.ledger_sequence, completed.ledger_sequence + 1);
         assert_eq!(
             verified.verification.as_ref().unwrap().evaluation.verdict,
-            crate::harness::GateVerdict::Passed
+            engine_harness::harness::GateVerdict::Passed
         );
         assert_eq!(
             store
@@ -1136,9 +1133,12 @@ mod tests {
         let evaluation = &verified.verification.as_ref().unwrap().evaluation;
         assert_eq!(
             evaluation.verification_status,
-            crate::harness::VerificationStatus::InfraError
+            engine_harness::harness::VerificationStatus::InfraError
         );
-        assert_eq!(evaluation.verdict, crate::harness::GateVerdict::Unverified);
+        assert_eq!(
+            evaluation.verdict,
+            engine_harness::harness::GateVerdict::Unverified
+        );
         drop(store);
         std::fs::remove_file(path).unwrap();
     }

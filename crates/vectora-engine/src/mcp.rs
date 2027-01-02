@@ -1,9 +1,9 @@
 //! MCP client transport and tool adaptation for trusted host registrations.
-use crate::harness::{
-    TOOL_CONTRACT_VERSION, ToolContract, ToolDecision, ToolEffect, ToolIdempotency,
-};
 use async_trait::async_trait;
 use engine_core::{Capability, ModuleDescriptor};
+use engine_harness::harness::{
+    TOOL_CONTRACT_VERSION, ToolContract, ToolDecision, ToolEffect, ToolIdempotency,
+};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -690,7 +690,7 @@ mod tests {
         let denied = ToolDecision::Deny {
             call_id: "1".into(),
             tool_name: "lookup".into(),
-            code: crate::harness::ToolDenialCode::CapabilityNotGranted,
+            code: engine_harness::harness::ToolDenialCode::CapabilityNotGranted,
         };
         assert!(matches!(
             client.invoke(&denied).await,

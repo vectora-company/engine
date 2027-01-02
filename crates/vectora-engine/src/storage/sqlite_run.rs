@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::harness::{
+use engine_harness::harness::{
     CONVERSATION_EVENT_CONTRACT_VERSION, ConversationEvent, ConversationEventKind,
     EVIDENCE_GATE_CONTRACT_VERSION, EvidenceDispositionPolicy, GateEvaluation, GateVerdict,
     RUN_CONTRACT_VERSION, RunIdentity, RunLifecycle, RunStatus, RunTransition, VerificationError,
@@ -68,7 +68,7 @@ pub enum SqliteRunStoreError {
     #[error(transparent)]
     Ledger(#[from] LedgerError),
     #[error(transparent)]
-    Run(#[from] crate::harness::RunError),
+    Run(#[from] engine_harness::harness::RunError),
     #[error("invalid durable run lifecycle state")]
     InvalidState,
     #[error("unsupported durable run store contract version: {0}")]
@@ -571,16 +571,16 @@ mod tests {
 
     fn verification_report(
         run_id: &str,
-        outcome: crate::harness::VerificationOutcome,
+        outcome: engine_harness::harness::VerificationOutcome,
     ) -> VerificationReport {
         VerificationReport {
             contract_version: EVIDENCE_GATE_CONTRACT_VERSION,
             run_id: run_id.into(),
             evaluated_at_unix_ms: 100,
-            checks: vec![crate::harness::VerificationCheck {
+            checks: vec![engine_harness::harness::VerificationCheck {
                 check_id: "tests".into(),
                 outcome,
-                evidence: vec![crate::harness::VerificationEvidence {
+                evidence: vec![engine_harness::harness::VerificationEvidence {
                     evidence_id: "tests-artifact".into(),
                     origin: "test_runner".into(),
                     artifact_ref: "artifact:tests".into(),
@@ -597,8 +597,8 @@ mod tests {
             contract_version: EVIDENCE_GATE_CONTRACT_VERSION,
             required_checks: vec!["tests".into()],
             require_evidence: true,
-            failed_check: crate::harness::FailureDisposition::Blocked,
-            inconclusive: crate::harness::EvidenceDisposition::Unverified,
+            failed_check: engine_harness::harness::FailureDisposition::Blocked,
+            inconclusive: engine_harness::harness::EvidenceDisposition::Unverified,
         }
     }
 
@@ -754,7 +754,7 @@ mod tests {
         assert!(matches!(
             reopened.transition(&cancelled.state, RunStatus::Running, "resume-cancelled"),
             Err(SqliteRunStoreError::Run(
-                crate::harness::RunError::InvalidTransition { .. }
+                engine_harness::harness::RunError::InvalidTransition { .. }
             ))
         ));
         drop(reopened);
@@ -781,8 +781,10 @@ mod tests {
         let path = database_path();
         let mut store = SqliteRunLifecycleStore::open(&path, "workspace-1").unwrap();
         let state = verifying_state(&mut store, "run-verified");
-        let report =
-            verification_report("run-verified", crate::harness::VerificationOutcome::Passed);
+        let report = verification_report(
+            "run-verified",
+            engine_harness::harness::VerificationOutcome::Passed,
+        );
         let policy = verification_policy();
         let first = store
             .verify(&state, report.clone(), policy.clone(), "verify-passed")
@@ -839,7 +841,7 @@ mod tests {
                 &failed_state,
                 verification_report(
                     "run-failed-gate",
-                    crate::harness::VerificationOutcome::Failed,
+                    engine_harness::harness::VerificationOutcome::Failed,
                 ),
                 verification_policy(),
                 "verify-failed",
@@ -863,7 +865,7 @@ mod tests {
                 &unknown_state,
                 verification_report(
                     "run-unverified-gate",
-                    crate::harness::VerificationOutcome::InfraError,
+                    engine_harness::harness::VerificationOutcome::InfraError,
                 ),
                 verification_policy(),
                 "verify-infra-error",
@@ -899,7 +901,7 @@ mod tests {
                 &verifying_again.state,
                 verification_report(
                     "run-unverified-gate",
-                    crate::harness::VerificationOutcome::Passed,
+                    engine_harness::harness::VerificationOutcome::Passed,
                 ),
                 verification_policy(),
                 "verify-after-recovery",
@@ -946,19 +948,27 @@ mod tests {
         assert!(matches!(
             store.verify(
                 &state,
-                verification_report("another-run", crate::harness::VerificationOutcome::Passed),
+                verification_report(
+                    "another-run",
+                    engine_harness::harness::VerificationOutcome::Passed
+                ),
                 verification_policy(),
                 "verify-cross-run",
             ),
             Err(SqliteRunStoreError::VerificationRunMismatch)
         ));
-        let report = verification_report("run-bound", crate::harness::VerificationOutcome::Passed);
+        let report = verification_report(
+            "run-bound",
+            engine_harness::harness::VerificationOutcome::Passed,
+        );
         let policy = verification_policy();
         store
             .verify(&state, report.clone(), policy.clone(), "verify-bound")
             .unwrap();
-        let changed_report =
-            verification_report("run-bound", crate::harness::VerificationOutcome::Failed);
+        let changed_report = verification_report(
+            "run-bound",
+            engine_harness::harness::VerificationOutcome::Failed,
+        );
         assert!(matches!(
             store.verify(&state, changed_report, policy, "verify-bound"),
             Err(SqliteRunStoreError::VerificationOperationConflict)
@@ -1028,7 +1038,7 @@ mod tests {
         assert_eq!(
             kinds[2],
             ConversationEventKind::Terminal {
-                status: crate::harness::ConversationTerminalStatus::Failed
+                status: engine_harness::harness::ConversationTerminalStatus::Failed
             }
         );
         drop(reopened);

@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-use crate::chat::{Message, MessageRole};
+use engine_chat::chat::{Message, MessageRole};
 
 pub const RUN_CONTEXT_CONTRACT_VERSION: u16 = 1;
 const MAX_LAYERS: usize = 64;

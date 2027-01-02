@@ -3,6 +3,7 @@ members = [
   "crates/engine-chat",
   "crates/engine-core",
   "crates/engine-delegation",
+  "crates/engine-harness",
   "crates/engine-llm",
   "crates/engine-media",
   "crates/engine-oauth",

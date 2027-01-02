@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::chat::{CHAT_CONTRACT_VERSION, ChatCompletion, ToolArguments, ToolCall, ToolDefinition};
+use engine_chat::chat::{
+    CHAT_CONTRACT_VERSION, ChatCompletion, ToolArguments, ToolCall, ToolDefinition,
+};
 
 use super::{RunLifecycle, RunStatus};
 
@@ -539,7 +541,7 @@ fn to_json_object(arguments: &ToolArguments) -> Option<Map<String, Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{CHAT_CONTRACT_VERSION, FinishReason};
+    use engine_chat::chat::{CHAT_CONTRACT_VERSION, FinishReason};
     use serde_json::json;
 
     fn active_run(capabilities: Vec<&str>) -> RunLifecycle {

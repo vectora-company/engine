@@ -6,10 +6,8 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::{fs, io::Read};
 
-use crate::{
-    chat::{ToolArguments, ToolCall},
-    harness::{TOOL_CONTRACT_VERSION, ToolContract, ToolEffect, ToolIdempotency},
-};
+use crate::chat::{ToolArguments, ToolCall};
+use engine_harness::harness::{TOOL_CONTRACT_VERSION, ToolContract, ToolEffect, ToolIdempotency};
 #[cfg(target_os = "linux")]
 use serde_json::Value;
 use serde_json::json;

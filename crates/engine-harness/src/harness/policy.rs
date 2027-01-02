@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::chat::{ChatCompletion, ToolArguments, ToolCall};
+use engine_chat::chat::{ChatCompletion, ToolArguments, ToolCall};
 
 use super::{
     HostIdentityContext, HostIdentityError, RunLifecycle, ToolContract, ToolDecision,
@@ -684,11 +684,11 @@ fn canonical_json(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::{CHAT_CONTRACT_VERSION, FinishReason};
     use crate::harness::{
         CapabilityGrant, HOST_IDENTITY_CONTRACT_VERSION, HostIdentityContext, RUN_CONTRACT_VERSION,
         RunIdentity, RunStatus,
     };
+    use engine_chat::chat::{CHAT_CONTRACT_VERSION, FinishReason};
     use serde_json::json;
 
     fn active_run() -> RunLifecycle {

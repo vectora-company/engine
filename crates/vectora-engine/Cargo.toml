@@ -15,6 +15,7 @@ candle = ["engine-chat/candle"]
 engine-chat = { version = "0.0.1", path = "../engine-chat" }
 engine-core = { version = "0.0.1", path = "../engine-core" }
 engine-delegation = { version = "0.0.1", path = "../engine-delegation" }
+engine-harness = { version = "0.0.1", path = "../engine-harness" }
 engine-llm = { version = "0.0.1", path = "../engine-llm" }
 engine-oauth = { version = "0.0.1", path = "../engine-oauth" }
 arrow-array = "59.3.3"
@@ -25,7 +26,6 @@ getrandom = "0.4"
 async-trait = "0.1"
 futures-util.workspace = true
 falkordb = { version = "=0.12.1", default-features = false, features = ["tokio", "serde", "tokio-rustls"] }
-jsonschema.workspace = true
 lancedb = { version = "0.42", default-features = false }
 lance-arrow = "=15.0.0"
 redis = { version = "1.8", features = ["tokio-comp"] }

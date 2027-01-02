@@ -10,14 +10,14 @@ pub const ACP_PROTOCOL_VERSION: u64 = 1;
 
 /// Descritor do módulo `acp` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-harness`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `acp.message-mapping`: `initialize, session_update, AcpPrompt::text`; teste `contract_acp_message_mapping_text_only_portion`.
 /// - `acp.permission-decision`: `permission_request, permission_decision`; teste `negotiation_and_permissions_fail_closed`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "acp",
-    crate_name: None,
+    crate_name: Some("engine-harness"),
     capabilities: &[
         Capability::partial(
             "acp.message-mapping",

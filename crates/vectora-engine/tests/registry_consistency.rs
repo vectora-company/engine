@@ -63,6 +63,8 @@ fn registry_capabilities_are_consistent() {
             assert_eq!(module.crate_name, Some("engine-core"));
         } else if matches!(module.name, "chat" | "context_window" | "decisions") {
             assert_eq!(module.crate_name, Some("engine-chat"));
+        } else if matches!(module.name, "acp" | "harness") {
+            assert_eq!(module.crate_name, Some("engine-harness"));
         } else if module.name == "delegation" {
             assert_eq!(module.crate_name, Some("engine-delegation"));
         } else if module.name == "llm" {
