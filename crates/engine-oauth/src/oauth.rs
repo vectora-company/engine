@@ -15,8 +15,8 @@ use url::Url;
 
 /// Descritor do módulo `oauth` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-oauth`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `oauth.authorization-code`: `OAuthManager::authorize, OAuthManager::callback`; teste `state_is_scoped_and_consumed_before_exchange`.
 /// - `oauth.token-refresh`: `OAuthManager::credential, refresh_rejected`; teste `independent_processes_refresh_a_rotating_token_once`.
@@ -25,7 +25,7 @@ use url::Url;
 /// - `oauth.secret-service-store`: `SecretServiceTokenStore`; teste `contract_oauth_secret_service_store_linux_portion`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "oauth",
-    crate_name: None,
+    crate_name: Some("engine-oauth"),
     capabilities: &[
         Capability::implemented("oauth.authorization-code", 1),
         Capability::implemented("oauth.token-refresh", 1),
@@ -128,7 +128,8 @@ pub struct CredentialScope {
 }
 
 impl CredentialScope {
-    pub(crate) fn validate(&self) -> Result<(), OAuthError> {
+    #[doc(hidden)]
+    pub fn validate(&self) -> Result<(), OAuthError> {
         if [&self.user, &self.integration]
             .iter()
             .any(|s| s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control))
@@ -274,7 +275,8 @@ impl UnpersistedCredential {
 }
 
 /// Save an issued token while preserving it for recovery if persistence fails.
-pub(crate) async fn persist_credential<S: TokenStore>(
+#[doc(hidden)]
+pub async fn persist_credential<S: TokenStore>(
     store: &S,
     scope: &CredentialScope,
     token: &OAuthToken,

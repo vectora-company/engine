@@ -106,7 +106,7 @@ pub enum ServicesError {
     #[error("resource checksum mismatch")]
     Checksum,
     #[error("issued credential could not be persisted")]
-    CredentialPersistence(#[source] crate::oauth::OAuthError),
+    CredentialPersistence(#[source] engine_oauth::OAuthError),
     #[error("Services returned HTTP {0}")]
     Status(u16),
 }

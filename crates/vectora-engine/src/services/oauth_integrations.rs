@@ -1,7 +1,8 @@
 //! Public Services integration broker. No Vectora account or device is required.
 use super::{BrokerConsent, ServicesClient, ServicesError, validate_base};
-use crate::oauth::{CredentialScope, OAuthToken, TokenStore, persist_credential};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use engine_oauth::oauth::persist_credential;
+use engine_oauth::{CredentialScope, OAuthToken, TokenStore};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -481,7 +482,7 @@ impl IntegrationOAuthClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oauth::OAuthError;
+    use engine_oauth::OAuthError;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -692,13 +693,13 @@ mod tests {
     }
     struct MemoryStore(tokio::sync::Mutex<Option<OAuthToken>>);
     struct Lease;
-    impl crate::oauth::TokenLease for Lease {}
+    impl engine_oauth::TokenLease for Lease {}
     #[async_trait::async_trait]
     impl TokenStore for MemoryStore {
         async fn acquire(
             &self,
             _: &CredentialScope,
-        ) -> Result<Box<dyn crate::oauth::TokenLease>, OAuthError> {
+        ) -> Result<Box<dyn engine_oauth::TokenLease>, OAuthError> {
             Ok(Box::new(Lease))
         }
         async fn load(&self, _: &CredentialScope) -> Result<Option<OAuthToken>, OAuthError> {

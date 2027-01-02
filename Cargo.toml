@@ -2,6 +2,7 @@
 members = [
   "crates/engine-core",
   "crates/engine-media",
+  "crates/engine-oauth",
   "crates/vectora-engine",
   "crates/engine-cli",
   "crates/engine-server",

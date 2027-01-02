@@ -1,8 +1,8 @@
 //! Account and device bound OAuth broker. The host obtains consent before starting
 //! and stores returned credentials in its protected token store.
 use super::{ServicesClient, ServicesError};
-use crate::oauth::OAuthToken;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use engine_oauth::OAuthToken;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -196,10 +196,10 @@ impl ServicesClient {
 impl ServicesClient {
     /// Consume a completed broker transaction under the host's credential lease.
     /// Existing credentials require explicit replacement authorization.
-    pub async fn store_broker_result<S: crate::oauth::TokenStore>(
+    pub async fn store_broker_result<S: engine_oauth::TokenStore>(
         &self,
         store: &S,
-        identity: &crate::oauth::CredentialIdentity,
+        identity: &engine_oauth::CredentialIdentity,
         transaction: &BrokerTransaction,
         replace: bool,
     ) -> Result<bool, ServicesError> {
@@ -226,17 +226,17 @@ impl ServicesClient {
         let Some(token) = self.poll_broker_oauth(transaction).await? else {
             return Ok(false);
         };
-        crate::oauth::persist_credential(store, &scope, &token)
+        engine_oauth::oauth::persist_credential(store, &scope, &token)
             .await
             .map_err(ServicesError::CredentialPersistence)?;
         Ok(true)
     }
 
     /// Refresh and persist a rotated token while holding the cross-process lease.
-    pub async fn refresh_broker_credential<S: crate::oauth::TokenStore>(
+    pub async fn refresh_broker_credential<S: engine_oauth::TokenStore>(
         &self,
         store: &S,
-        identity: &crate::oauth::CredentialIdentity,
+        identity: &engine_oauth::CredentialIdentity,
         consent: BrokerConsent,
     ) -> Result<OAuthToken, ServicesError> {
         if consent != BrokerConsent::Allow || self.account().await?.id != identity.account {
@@ -271,7 +271,7 @@ impl ServicesClient {
         if updated.refresh_token.is_none() {
             updated.refresh_token = current.refresh_token;
         }
-        crate::oauth::persist_credential(store, &scope, &updated)
+        engine_oauth::oauth::persist_credential(store, &scope, &updated)
             .await
             .map_err(ServicesError::CredentialPersistence)?;
         Ok(updated)

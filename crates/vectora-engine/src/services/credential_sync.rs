@@ -2,7 +2,7 @@
 use super::{
     BackupContents, CredentialConsent, EncryptedBackup, ResourceKind, ServicesClient, ServicesError,
 };
-use crate::oauth::{CredentialIdentity, OAuthToken, TokenStore};
+use engine_oauth::{CredentialIdentity, OAuthToken, TokenStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -134,7 +134,7 @@ impl ServicesClient {
         {
             return Err(ServicesError::Forbidden);
         }
-        crate::oauth::persist_credential(store, &scope, &bundle.token)
+        engine_oauth::oauth::persist_credential(store, &scope, &bundle.token)
             .await
             .map_err(ServicesError::CredentialPersistence)
     }
@@ -164,8 +164,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an isolated Services account with write permission"]
     async fn restores_encrypted_credential_on_another_device() {
-        use crate::oauth::{CredentialScope, OAuthError, OAuthToken, TokenLease};
         use async_trait::async_trait;
+        use engine_oauth::{CredentialScope, OAuthError, OAuthToken, TokenLease};
         use std::{collections::HashMap, sync::Arc};
         use tokio::sync::Mutex;
 
