@@ -9,15 +9,15 @@ pub const PROJECTION_VERSION: u16 = 1;
 
 /// Descritor do módulo `context_window` no registro da Engine.
 ///
-/// `crate_name` é `None` enquanto o módulo vive na fachada
-/// `vectora-engine`; muda quando o módulo mudar de crate.
+/// O módulo mora nesta crate, `engine-chat`; a fachada
+/// `vectora-engine` só reexporta.
 /// Capacidade, operação concreta e teste de contrato:
 /// - `context_window.projection`: `project_context`; teste `retains_system_and_complete_latest_turn`.
 /// - `context_window.summary-projection`: `project_context_with_summary`; teste `summaries_replay_from_durable_source_without_promoting_instructions`.
 /// - `context_window.byte-bounded-projection`: `project_byte_bounded_request`; teste `byte_counter_rejects_media_without_mutating_request`.
 pub const DESCRIPTOR: ModuleDescriptor = ModuleDescriptor {
     name: "context_window",
-    crate_name: None,
+    crate_name: Some("engine-chat"),
     capabilities: &[
         Capability::implemented("context_window.projection", 1),
         Capability::implemented("context_window.summary-projection", 1),

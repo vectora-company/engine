@@ -1,6 +1,6 @@
 # Chat, providers e mídia
 
-A implementação fica em crates/vectora-engine/src/chat. O contrato inclui mensagens, conteúdo, definições e chamadas de tools, opções de geração, completion, usage e eventos de streaming. A versão está em CHAT_CONTRACT_VERSION.
+A implementação fica em crates/engine-chat/src/chat, reexportada pela fachada como vectora_engine::chat. O contrato inclui mensagens, conteúdo, definições e chamadas de tools, opções de geração, completion, usage e eventos de streaming. A versão está em CHAT_CONTRACT_VERSION.
 
 ## Protocolos de chat
 

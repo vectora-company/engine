@@ -37,6 +37,7 @@ allow = [
     "Zlib",
 ]
 exceptions = [
+    { crate = "engine-chat", allow = ["AGPL-3.0-only"] },
     { crate = "engine-cli", allow = ["AGPL-3.0-only"] },
     { crate = "engine-core", allow = ["AGPL-3.0-only"] },
     { crate = "engine-delegation", allow = ["AGPL-3.0-only"] },
