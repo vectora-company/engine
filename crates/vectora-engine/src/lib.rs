@@ -22,7 +22,7 @@ pub mod acp;
 pub mod chat;
 pub mod context_window;
 pub mod decisions;
-pub mod delegation;
+pub use engine_delegation as delegation;
 pub mod delegation_supervisor;
 pub mod harness;
 pub mod llm;

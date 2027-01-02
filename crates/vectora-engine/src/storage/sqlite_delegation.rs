@@ -1,6 +1,6 @@
 //! Durable delegation transitions on the existing SQLite ledger.
 use super::sqlite::{EventDraft, LedgerError, SqliteLedger};
-use crate::delegation::{DelegationError, DelegationLimits, DelegationTree};
+use engine_delegation::{DelegationError, DelegationLimits, DelegationTree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
